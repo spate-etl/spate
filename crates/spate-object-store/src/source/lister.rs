@@ -19,20 +19,23 @@
 
 use crate::connector::addressable;
 use crate::source::error::store_error;
-use crate::source::fetch::{ObjectEntry, event_time_rfc3339};
+use crate::source::fetch::{MAX_ATTEMPTS, ObjectEntry, RetryBudget, event_time_rfc3339};
 use crate::source::location::{
     LOCATION_OBJECT_MAX_BYTES, Location, compare, io_error, read_error, read_object, starts_with,
 };
 use crate::source::split::{Packing, SplitError};
 use crate::source::unit::{Minted, Packer, alone_units};
 use crate::{ListedObject, UnaddressableKeys};
-use futures_util::StreamExt as _;
+use futures_util::stream::BoxStream;
+use futures_util::{StreamExt as _, TryStreamExt as _};
+use object_store::list::{PaginatedListOptions, PaginatedListStore};
 use object_store::path::Path;
 use object_store::{ObjectStore, ObjectStoreExt as _, PutMode, PutPayload};
-use spate_core::error::SourceError;
+use spate_core::error::{ErrorClass, SourceError};
 use spate_core::feed::{Confirmation, Feed, FeedErrorKind, Unit};
 use spate_core::hash::{QualityMap, QualitySet};
 use std::collections::VecDeque;
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -58,6 +61,9 @@ pub(crate) const LISTER_RETRY_BASE: Duration = super::fetch::RETRY_BASE;
 pub(crate) struct Lister {
     /// The store the source reads.
     pub(crate) store: Arc<dyn ObjectStore>,
+    /// `store`'s client, listing one page per call. `None` lists through
+    /// `store`, whose listing cannot go on after an error.
+    pub(crate) pages: Option<Arc<dyn PaginatedListStore>>,
     /// The listing prefix within `store`.
     pub(crate) prefix: Path,
     /// How each object is cut into units.
@@ -77,7 +83,7 @@ pub(crate) struct Lister {
     /// The job fingerprint this run writes.
     pub(crate) fingerprint: String,
     /// The first wait before a unit the feed rejected as retryable is
-    /// published again.
+    /// published again, and before a failed store request is sent again.
     pub(crate) retry_base: Duration,
 }
 
@@ -117,35 +123,25 @@ impl Lister {
     /// marker, holding an id fresh to this run, once the feed has confirmed
     /// every unit and the last checkpoint is written. A unit the feed rejects
     /// as retryable is published again in its place, up to
-    /// [`LISTER_PUBLISH_ATTEMPTS`] times.
+    /// [`LISTER_PUBLISH_ATTEMPTS`] times. A listing page and a request at the
+    /// location that fail as retryable are sent again, up to [`MAX_ATTEMPTS`]
+    /// times each.
     ///
     /// # Errors
     ///
     /// Fatal when the location holds another fingerprint, when its store
     /// cannot create an object conditionally, and when the checkpoint is not
     /// a key under the listing prefix. A publish the feed refuses or still
-    /// rejects after the last attempt, a listing error, a location error and
-    /// a failed checkpoint or end marker write carry their own class.
+    /// rejects after the last attempt, and a store request that is refused or
+    /// still fails after its last attempt, carry their own class.
     pub(crate) async fn run(self) -> Result<(), SourceError> {
         let mut start = None;
         if let Some((store, location)) = &self.location {
-            // Decided by the read, since a store that ignores `If-None-Match`
-            // answers a create over an existing object 200.
-            let found = match read_object(store.as_ref(), location, &location.fingerprint()).await?
-            {
-                Some(stored) => {
-                    compare(location, &self.fingerprint, &stored)?;
-                    Fingerprint::Matched
-                }
-                None => {
-                    // A checkpoint beside no fingerprint is not this job's. It
-                    // goes before the create, so a run that stops between the
-                    // two never leaves it beside a fingerprint, and a run that
-                    // keeps none still deletes it for a later run that does.
-                    delete_checkpoint(store.as_ref(), location).await?;
-                    write_fingerprint(store.as_ref(), location, &self.fingerprint).await?
-                }
-            };
+            // Repeated from its read, so a repeat finds a fingerprint another
+            // lister wrote since the last attempt.
+            let found = self
+                .retried(|| claim_location(store.as_ref(), location, &self.fingerprint))
+                .await?;
             if !self.resume {
                 tracing::warn!(
                     location = %location.shown(),
@@ -153,16 +149,20 @@ impl Lister {
                      lister run keeps no checkpoint and lists the whole prefix"
                 );
             } else if let Fingerprint::Matched = found {
-                start = read_checkpoint(store.as_ref(), location, &self.prefix).await?;
+                start = self
+                    .retried(|| read_checkpoint(store.as_ref(), location, &self.prefix))
+                    .await?;
             }
             // Before the first publish, so no worker of this run can read a
             // marker an earlier run left.
-            delete_end(store.as_ref(), location).await?;
+            self.retried(|| delete_end(store.as_ref(), location))
+                .await?;
         }
         let published = self.publish_listing(start).await?;
         if let Some((store, location)) = &self.location {
             let run = uuid::Uuid::new_v4().simple().to_string();
-            write_end(store.as_ref(), location, &run).await?;
+            self.retried(|| write_end(store.as_ref(), location, &run))
+                .await?;
             tracing::info!(
                 location = %location.shown(),
                 run = %run,
@@ -187,20 +187,15 @@ impl Lister {
         let mut pending: VecDeque<Pending> = VecDeque::new();
         let mut published = Published::default();
         let mut packer = Packer::new(self.packing);
-        let mut listing = match &start {
-            Some(after) => self.store.list_with_offset(Some(&self.prefix), after),
-            None => self.store.list(Some(&self.prefix)),
-        };
+        let mut listing = self.listing(start.as_ref());
         let mut written = start;
         let mut candidate: Option<Path> = None;
         let mut since_write = 0;
         // Object keys are chosen by whoever writes the bucket.
         let mut unaddressable_seen = QualitySet::default();
         while let Some(meta) = listing.next().await {
-            let meta =
-                meta.map_err(|e| store_error(format_args!("listing {}", self.prefix), &e))?;
-            // `object_store` fetches a page before it yields the page's first
-            // key, so every unaddressable object up to this page is recorded.
+            let meta = meta?;
+            // A page is fetched before its first key is yielded, so every unaddressable object up to this page is recorded.
             self.publish_unaddressable(&mut pending, &mut unaddressable_seen, &mut published)
                 .await?;
             if since_write >= self.checkpoint_every && candidate != written {
@@ -249,6 +244,90 @@ impl Lister {
             self.write_checkpoint(candidate.as_ref()).await?;
         }
         Ok(published)
+    }
+
+    /// Every object under the prefix that lists after `start`, in the order the
+    /// store lists them.
+    fn listing(
+        &self,
+        start: Option<&Path>,
+    ) -> BoxStream<'_, Result<object_store::ObjectMeta, SourceError>> {
+        let Some(pages) = &self.pages else {
+            return match start {
+                Some(after) => self.store.list_with_offset(Some(&self.prefix), after),
+                None => self.store.list(Some(&self.prefix)),
+            }
+            .map_err(|e| self.listing_error(&e))
+            .boxed();
+        };
+        // `ObjectStore::list` ends the prefix it is given with a delimiter,
+        // and `PaginatedListStore` sends it as given.
+        let prefix = (!self.prefix.as_ref().is_empty()).then(|| format!("{}/", self.prefix));
+        let first = PaginatedListOptions {
+            offset: start.map(Path::to_string),
+            ..PaginatedListOptions::default()
+        };
+        futures_util::stream::try_unfold(
+            (prefix, Some(first)),
+            move |(prefix, options)| async move {
+                let Some(options) = options else {
+                    return Ok(None);
+                };
+                let page = self
+                    .retried(|| async {
+                        pages
+                            .list_paginated(prefix.as_deref(), options.clone())
+                            .await
+                            .map_err(|e| self.listing_error(&e))
+                    })
+                    .await?;
+                // An empty token names no page: `object_store` ends there too.
+                let next = page
+                    .page_token
+                    .filter(|token| !token.is_empty())
+                    .map(|token| PaginatedListOptions {
+                        page_token: Some(token),
+                        ..options
+                    });
+                let objects = futures_util::stream::iter(page.result.objects.into_iter().map(Ok));
+                Ok(Some((objects, (prefix, next))))
+            },
+        )
+        .try_flatten()
+        .boxed()
+    }
+
+    fn listing_error(&self, e: &object_store::Error) -> SourceError {
+        store_error(format_args!("listing {}", self.prefix), e)
+    }
+
+    /// Run `request` until it succeeds, fails with an error that is not
+    /// retryable, or has failed [`MAX_ATTEMPTS`] times, on an object read's
+    /// schedule from `retry_base`. The last failure's reason names the count.
+    async fn retried<T, F>(&self, mut request: impl FnMut() -> F) -> Result<T, SourceError>
+    where
+        F: Future<Output = Result<T, SourceError>>,
+    {
+        let mut budget = RetryBudget::new(self.retry_base);
+        loop {
+            let e = match request().await {
+                Err(e) if e.class() == ErrorClass::Retryable => e,
+                done => return done,
+            };
+            let Some(delay) = budget.next_wait() else {
+                return Err(
+                    e.map_reason(|reason| format!("{reason}, after {MAX_ATTEMPTS} attempts"))
+                );
+            };
+            tracing::warn!(
+                attempt = budget.attempt,
+                error = %spate_core::error::chain(&e),
+                "a lister's store request failed; backing off and sending it again"
+            );
+            // Tokio's own timer, so a frozen test clock cannot hold a
+            // retrying lister.
+            tokio::time::sleep(delay).await;
+        }
     }
 
     /// Publish `minted`, settling the oldest publish first when
@@ -375,11 +454,14 @@ impl Lister {
             return Ok(());
         }
         let object = location.checkpoint();
-        store
-            .put(&object, PutPayload::from(key.as_ref().to_owned()))
-            .await
-            .map_err(|e| io_error(location, &object, &e))?;
-        Ok(())
+        self.retried(|| async {
+            store
+                .put(&object, PutPayload::from(key.as_ref().to_owned()))
+                .await
+                .map(|_| ())
+                .map_err(|e| io_error(location, &object, &e))
+        })
+        .await
     }
 }
 
@@ -414,6 +496,27 @@ fn largest_per_key(entries: Vec<ObjectEntry>) -> Vec<ObjectEntry> {
         }
     }
     kept
+}
+
+/// Compare the fingerprint at `location` with `mine`. When there is none,
+/// delete a checkpoint there and create the fingerprint.
+async fn claim_location(
+    store: &dyn ObjectStore,
+    location: &Location,
+    mine: &str,
+) -> Result<Fingerprint, SourceError> {
+    // Decided by the read, since a store that ignores `If-None-Match` answers
+    // a create over an existing object 200.
+    if let Some(stored) = read_object(store, location, &location.fingerprint()).await? {
+        compare(location, mine, &stored)?;
+        return Ok(Fingerprint::Matched);
+    }
+    // A checkpoint beside no fingerprint is not this job's. It goes before the
+    // create, so a run that stops between the two never leaves it beside a
+    // fingerprint, and a run that keeps none still deletes it for a later run
+    // that does.
+    delete_checkpoint(store, location).await?;
+    write_fingerprint(store, location, mine).await
 }
 
 /// Create the fingerprint object, or compare the one already there.
@@ -565,7 +668,7 @@ mod tests {
     use super::*;
     use crate::source::config::ObjectCompression;
     use crate::source::split::{PACK_MEMBERS, PACKED_BODY_MAX_BYTES, SplitDescriptor};
-    use crate::source::testutil::HookStore;
+    use crate::source::testutil::{HookStore, Lost};
     use crate::source::{S3Source, config, error, split, test_servers, testutil};
     use spate_core::clock::tokio::{Stopwatch, SystemClock};
     use spate_core::error::ErrorClass;
@@ -609,6 +712,7 @@ mod tests {
     fn lister(store: Arc<dyn ObjectStore>, feed: Arc<dyn Feed>) -> Lister {
         Lister {
             store,
+            pages: None,
             prefix: Path::from("data"),
             packing: packing(),
             feed,
@@ -953,6 +1057,7 @@ mod tests {
             let location = Location::parse(LOCATION, "s3://data/events/").unwrap();
             Lister {
                 store: Arc::clone(&self.data) as Arc<dyn ObjectStore>,
+                pages: None,
                 prefix: Path::from("data"),
                 packing: packing(),
                 feed,
@@ -1782,7 +1887,8 @@ mod tests {
     }
 
     /// Pins that a run whose fingerprint create was stored but answered with
-    /// an error leaves no earlier checkpoint for the next run to resume from.
+    /// an error goes on with that fingerprint, and lists from the start where
+    /// an earlier checkpoint was.
     #[test]
     fn a_lost_fingerprint_create_reply_leaves_no_foreign_checkpoint() {
         let rt = runtime();
@@ -1802,16 +1908,8 @@ mod tests {
             job.seed_checkpoint(b"data/b").await;
         });
         let feed = KeyedFeed::confirming(&job.events);
-        let err = rt
-            .block_on(job.lister(feed, CHECKPOINT_EVERY).run())
-            .unwrap_err();
-        assert_eq!(err.class(), ErrorClass::Retryable, "{err}");
-
-        let again = job.rerun();
-        let feed = KeyedFeed::confirming(&again.events);
         rt.block_on(
-            again
-                .lister(Arc::clone(&feed) as Arc<dyn Feed>, CHECKPOINT_EVERY)
+            job.lister(Arc::clone(&feed) as Arc<dyn Feed>, CHECKPOINT_EVERY)
                 .run(),
         )
         .unwrap();
@@ -3017,17 +3115,390 @@ mod tests {
         );
     }
 
-    /// A lister over a listing server returning `pages`, recording the keys
-    /// the S3 client cannot address.
+    /// [`lister_at`] a listing server returning `pages`.
     fn served_lister(pages: Vec<String>, feed: Arc<dyn Feed>) -> Lister {
-        let url = test_servers::listing_server(pages);
+        lister_at(&test_servers::listing_server(pages), feed)
+    }
+
+    /// A lister over the S3 stub at `url`, recording the keys the S3 client
+    /// cannot address.
+    fn lister_at(url: &str, feed: Arc<dyn Feed>) -> Lister {
         let keys = UnaddressableKeys::default();
-        let store = stub_store_through(&url, StoreConnector::new(keys.clone()))
+        let store = stub_store_through(url, StoreConnector::new(keys.clone()))
             .build()
             .unwrap();
-        let mut lister = lister(Arc::new(store), feed);
+        let store = Arc::new(store);
+        let mut lister = lister(Arc::clone(&store) as Arc<dyn ObjectStore>, feed);
+        lister.pages = Some(store);
         lister.unaddressable = Some(keys);
         lister
+    }
+
+    /// Pins that each listing page the store throttles is asked for again
+    /// with the query that failed, over the S3 client, and that every key is
+    /// published once. Regression for #2986.
+    #[test]
+    fn a_throttled_page_is_asked_for_again() {
+        let rt = runtime();
+        let (url, heads) = spate_test_support::throttled_listing_server(vec![
+            list_page(&[("data/a", 7), ("data/a//b", 7)], Some("1")),
+            list_page(&[("data/c", 7)], None),
+        ]);
+        let (feed, script) = spate_test::scripted_feed();
+        rt.block_on(lister_at(&url, Arc::new(feed)).run()).unwrap();
+        assert_eq!(
+            members(&script.published()),
+            [vec!["data/a//b"], vec!["data/a", "data/c"]]
+        );
+        let queries = heads.queries();
+        assert_eq!(queries.len(), 4, "{queries:#?}");
+        assert_eq!(queries[0], queries[1]);
+        assert!(!queries[1].contains("continuation-token"), "{queries:#?}");
+        assert_eq!(queries[2], queries[3]);
+        assert!(queries[3].contains("continuation-token=1"), "{queries:#?}");
+    }
+
+    /// One request a [`ScriptedPages`] took.
+    #[derive(Clone, Debug)]
+    struct PageRequest {
+        prefix: Option<String>,
+        offset: Option<String>,
+        token: Option<String>,
+        at: tokio::time::Instant,
+    }
+
+    /// A paged store in process: a request with no token gets the first of
+    /// `pages`, and one with token `N` gets `pages[N]`.
+    #[derive(Default)]
+    struct ScriptedPages {
+        /// Each page's keys and next token.
+        pages: Vec<(Vec<&'static str>, Option<&'static str>)>,
+        /// How many more requests for each page fail as retryable.
+        failing: Mutex<Vec<u32>>,
+        requests: Mutex<Vec<PageRequest>>,
+    }
+
+    impl ScriptedPages {
+        /// `pages`, each failing its first `failures` requests.
+        fn new(
+            pages: Vec<(Vec<&'static str>, Option<&'static str>)>,
+            failures: u32,
+        ) -> Arc<ScriptedPages> {
+            Arc::new(ScriptedPages {
+                failing: Mutex::new(vec![failures; pages.len()]),
+                pages,
+                requests: Mutex::default(),
+            })
+        }
+
+        fn requests(&self) -> Vec<PageRequest> {
+            self.requests.lock().unwrap().clone()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl PaginatedListStore for ScriptedPages {
+        async fn list_paginated(
+            &self,
+            prefix: Option<&str>,
+            opts: PaginatedListOptions,
+        ) -> object_store::Result<object_store::list::PaginatedListResult> {
+            self.requests.lock().unwrap().push(PageRequest {
+                prefix: prefix.map(str::to_owned),
+                offset: opts.offset,
+                token: opts.page_token.clone(),
+                at: tokio::time::Instant::now(),
+            });
+            let page = opts.page_token.map_or(0, |token| token.parse().unwrap());
+            let failing = &mut self.failing.lock().unwrap()[page];
+            if *failing > 0 {
+                *failing -= 1;
+                return Err(testutil::throttled());
+            }
+            let (keys, token) = &self.pages[page];
+            let objects = keys
+                .iter()
+                .map(|key| object_store::ObjectMeta {
+                    location: Path::from(*key),
+                    last_modified: Default::default(),
+                    size: 4,
+                    e_tag: Some(format!("\"{key}\"")),
+                    version: None,
+                })
+                .collect();
+            Ok(object_store::list::PaginatedListResult {
+                result: object_store::ListResult {
+                    common_prefixes: Vec::new(),
+                    objects,
+                    extensions: Default::default(),
+                },
+                page_token: token.map(str::to_owned),
+            })
+        }
+    }
+
+    /// A lister over `pages` with no location, on the production schedule.
+    fn paged_lister(pages: &Arc<ScriptedPages>, feed: Arc<dyn Feed>) -> Lister {
+        let mut lister = lister(Arc::new(HookStore::default()), feed);
+        lister.pages = Some(Arc::clone(pages) as Arc<dyn PaginatedListStore>);
+        lister.retry_base = LISTER_RETRY_BASE;
+        lister
+    }
+
+    /// Pins that each page has an attempt budget of its own: two pages that
+    /// each succeed on their last attempt list completely.
+    #[tokio::test(start_paused = true)]
+    async fn each_page_gets_its_own_attempts() {
+        let pages = ScriptedPages::new(
+            vec![(vec!["data/a"], Some("1")), (vec!["data/b"], None)],
+            MAX_ATTEMPTS - 1,
+        );
+        let (feed, script) = spate_test::scripted_feed();
+        paged_lister(&pages, Arc::new(feed)).run().await.unwrap();
+        assert_eq!(members(&script.published()), [["data/a", "data/b"]]);
+        assert_eq!(pages.requests().len(), 2 * MAX_ATTEMPTS as usize);
+    }
+
+    /// Pins that a page failing on every attempt fails the run as retryable
+    /// after the last one, and that the error names the listing and the
+    /// count.
+    #[tokio::test(start_paused = true)]
+    async fn a_page_failing_every_attempt_fails_the_run() {
+        let pages = ScriptedPages::new(vec![(vec!["data/a"], None)], MAX_ATTEMPTS);
+        let (feed, script) = spate_test::scripted_feed();
+        let err = paged_lister(&pages, Arc::new(feed))
+            .run()
+            .await
+            .unwrap_err();
+        assert_eq!(err.class(), ErrorClass::Retryable, "{err}");
+        assert_eq!(err.reason(), "listing data, after 8 attempts");
+        assert_eq!(pages.requests().len(), MAX_ATTEMPTS as usize);
+        assert!(script.published().is_empty());
+    }
+
+    /// Pins that two listers throttled at the same instants repeat apart, on
+    /// an object read's schedule.
+    #[tokio::test(start_paused = true)]
+    async fn two_listers_retry_apart() {
+        let waits = async || {
+            let pages = ScriptedPages::new(vec![(vec!["data/a"], None)], MAX_ATTEMPTS - 1);
+            let (feed, _script) = spate_test::scripted_feed();
+            paged_lister(&pages, Arc::new(feed)).run().await.unwrap();
+            let at: Vec<_> = pages.requests().iter().map(|r| r.at).collect();
+            testutil::gaps(&at)
+        };
+        let (first, second) = tokio::join!(waits(), waits());
+        testutil::assert_steps(&first, &[200, 400, 800, 1600, 3200, 5000, 5000]);
+        assert_ne!(first, second, "two listers drew alike");
+    }
+
+    /// Pins the prefix a page request sends: ending in `/`, so a sibling
+    /// prefix is left out, and none at the bucket root.
+    #[tokio::test]
+    async fn a_page_request_ends_its_prefix_with_a_delimiter() {
+        for (prefix, sent) in [("", None), ("data", Some("data/")), ("a/b", Some("a/b/"))] {
+            let pages = ScriptedPages::new(vec![(Vec::new(), None)], 0);
+            let (feed, _script) = spate_test::scripted_feed();
+            let mut lister = paged_lister(&pages, Arc::new(feed));
+            lister.prefix = Path::from(prefix);
+            lister.run().await.unwrap();
+            assert_eq!(pages.requests()[0].prefix.as_deref(), sent);
+        }
+    }
+
+    /// Pins that a page with an empty continuation token is the last.
+    #[tokio::test]
+    async fn an_empty_token_ends_the_listing() {
+        let pages = ScriptedPages::new(vec![(vec!["data/a"], Some(""))], 0);
+        let (feed, script) = spate_test::scripted_feed();
+        paged_lister(&pages, Arc::new(feed)).run().await.unwrap();
+        assert_eq!(members(&script.published()), [["data/a"]]);
+        assert_eq!(pages.requests().len(), 1);
+    }
+
+    /// Pins that a resumed run sends the checkpointed key with every page,
+    /// beside the page's token.
+    #[tokio::test]
+    async fn a_resumed_run_sends_its_offset_with_every_page() {
+        let job = Job::new();
+        job.matched().await;
+        job.seed_checkpoint(b"data/a").await;
+        let pages =
+            ScriptedPages::new(vec![(vec!["data/b"], Some("1")), (vec!["data/c"], None)], 0);
+        let feed = KeyedFeed::confirming(&job.events);
+        let mut lister = job.lister(Arc::clone(&feed) as Arc<dyn Feed>, CHECKPOINT_EVERY);
+        lister.pages = Some(Arc::clone(&pages) as Arc<dyn PaginatedListStore>);
+        lister.run().await.unwrap();
+        assert_eq!(feed.keys(), ["data/b", "data/c"]);
+        let sent: Vec<_> = pages
+            .requests()
+            .into_iter()
+            .map(|r| (r.offset, r.token))
+            .collect();
+        let offset = Some("data/a".to_owned());
+        assert_eq!(
+            sent,
+            [(offset.clone(), None), (offset, Some("1".to_owned()))]
+        );
+    }
+
+    /// Pins that a page the store refuses is asked for once and fails the run
+    /// as fatal.
+    #[test]
+    fn a_refused_page_is_asked_for_once() {
+        for (status, body) in [
+            ("403 Forbidden", test_servers::ACCESS_DENIED),
+            ("404 Not Found", "<Error><Code>NoSuchBucket</Code></Error>"),
+        ] {
+            let (url, heads) = test_servers::recording_reply_server(status, body);
+            let (feed, _script) = spate_test::scripted_feed();
+            let err = runtime()
+                .block_on(lister_at(&url, Arc::new(feed)).run())
+                .unwrap_err();
+            assert_eq!(err.class(), ErrorClass::Fatal, "{err}");
+            assert_eq!(heads.queries().len(), 1, "{status}");
+        }
+    }
+
+    /// Pins that each request the lister sends to its location is sent again
+    /// after one failure, whether it creates the fingerprint or resumes from
+    /// a checkpoint, and that each repeat logs one WARN naming its object.
+    #[test]
+    fn each_location_request_is_sent_again() {
+        let rt = runtime();
+        let runs: [(bool, &[testutil::Outage]); 2] = [
+            (
+                false,
+                &[
+                    ("GET", "fingerprint", Lost::Request),
+                    ("HEAD", "checkpoint", Lost::Request),
+                    ("DELETE", "checkpoint", Lost::Request),
+                    ("PUT", "fingerprint", Lost::Request),
+                    ("HEAD", "end", Lost::Request),
+                    ("DELETE", "end", Lost::Request),
+                    ("PUT", "checkpoint", Lost::Request),
+                    ("PUT", "end", Lost::Request),
+                ],
+            ),
+            (true, &[("GET", "checkpoint", Lost::Request)]),
+        ];
+        for (matched, outages) in runs {
+            for &outage in outages {
+                let (method, file, _) = outage;
+                let job = Job::new();
+                rt.block_on(async {
+                    job.put_rows(&["data/a", "data/b"]).await;
+                    job.seed_checkpoint(b"data/a").await;
+                    job.ops
+                        .inner
+                        .put(&Path::from(END), PutPayload::from_static(b"earlier"))
+                        .await
+                        .unwrap();
+                    if matched {
+                        job.matched().await;
+                    }
+                });
+                job.ops.outages.lock().unwrap().push(outage);
+                let feed = KeyedFeed::confirming(&job.events);
+                let lister = job.lister(Arc::clone(&feed) as Arc<dyn Feed>, CHECKPOINT_EVERY);
+                let lines = spate_test::capture_logs(tracing::Level::WARN, || {
+                    rt.block_on(lister.run())
+                        .unwrap_or_else(|e| panic!("{method} {file}: {e}"));
+                });
+                assert!(
+                    job.ops.outages.lock().unwrap().is_empty(),
+                    "{method} {file} was never sent"
+                );
+                let repeats: Vec<&String> = lines
+                    .iter()
+                    .filter(|l| l.contains("sending it again"))
+                    .collect();
+                assert_eq!(repeats.len(), 1, "{method} {file}: {lines:#?}");
+                assert!(
+                    repeats[0].contains("WARN")
+                        && repeats[0].contains("attempt=1")
+                        && repeats[0].contains(&format!("{file} at the job location")),
+                    "{lines:#?}"
+                );
+                let keys: &[&str] = if matched {
+                    &["data/b"]
+                } else {
+                    &["data/a", "data/b"]
+                };
+                assert_eq!(feed.keys(), keys, "{method} {file}");
+                assert_eq!(rt.block_on(job.checkpoint()).as_deref(), Some("data/b"));
+                assert!(is_marker(&rt.block_on(job.end()).unwrap()));
+            }
+        }
+    }
+
+    /// Pins that a run whose store answers every request logs no repeat.
+    #[test]
+    fn a_run_with_no_failure_logs_no_repeat() {
+        let rt = runtime();
+        let job = Job::new();
+        rt.block_on(job.put_rows(&["data/a"]));
+        let lister = job.lister(KeyedFeed::confirming(&job.events), CHECKPOINT_EVERY);
+        let lines = spate_test::capture_logs(tracing::Level::WARN, || {
+            rt.block_on(lister.run()).unwrap();
+        });
+        assert!(lines.is_empty(), "{lines:#?}");
+    }
+
+    /// Pins that every attempt at the end marker writes the same run id, so a
+    /// worker that read the first one sees no other lister run.
+    #[test]
+    fn an_end_marker_written_again_names_the_same_run() {
+        let rt = runtime();
+        let job = Job::new();
+        rt.block_on(job.put_rows(&["data/a"]));
+        let outage = ("PUT", "end", Lost::Reply);
+        job.ops.outages.lock().unwrap().push(outage);
+        rt.block_on(
+            job.lister(KeyedFeed::confirming(&job.events), CHECKPOINT_EVERY)
+                .run(),
+        )
+        .unwrap();
+        let events = job.events.lock().unwrap().clone();
+        let written: Vec<&Vec<u8>> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Put(path, body) if path == END => Some(body),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(written.len(), 2, "{events:#?}");
+        assert_eq!(written[0], written[1]);
+    }
+
+    /// Pins that a fingerprint another lister wrote after a failed create
+    /// refuses the run, on a store that ignores `If-None-Match`, and is left
+    /// as it was.
+    #[test]
+    fn a_rivals_fingerprint_is_found_before_a_create_is_repeated() {
+        let rt = runtime();
+        let job = Job::with_ops(HookStore {
+            creates_overwrite: true,
+            ..HookStore::default()
+        });
+        rt.block_on(job.put_rows(&["data/a"]));
+        let outage = ("PUT", "fingerprint", Lost::ToRival(b"theirs"));
+        job.ops.outages.lock().unwrap().push(outage);
+        let feed = KeyedFeed::confirming(&job.events);
+        let err = rt
+            .block_on(
+                job.lister(Arc::clone(&feed) as Arc<dyn Feed>, CHECKPOINT_EVERY)
+                    .run(),
+            )
+            .unwrap_err();
+        assert_eq!(err.class(), ErrorClass::Fatal, "{err}");
+        assert!(err.to_string().contains("theirs"), "{err}");
+        assert!(feed.keys().is_empty());
+        let stored = rt.block_on(async {
+            let got = job.ops.inner.get(&Path::from("jobs/a/fingerprint")).await;
+            got.unwrap().bytes().await.unwrap()
+        });
+        assert_eq!(stored.as_ref(), b"theirs");
     }
 
     /// A store that answers a page with the continuation token the request

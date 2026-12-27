@@ -271,11 +271,13 @@ fn the_bucket_is_the_built_stores_for_every_s3_url_form() {
 
 /// Pins which built stores a lister resumes over: the S3 client of a
 /// general-purpose bucket, and neither one with `aws_s3_express` set nor
-/// a `file://` store. Building sends nothing.
+/// a `file://` store. Both S3 clients list page by page. Building sends
+/// nothing.
 #[test]
 fn only_an_s3_client_without_s3_express_resumes() {
     let built = build_at(&Url::parse("s3://b/data/").unwrap(), &BTreeMap::new()).unwrap();
     assert!(built.resumable);
+    assert!(built.pages.is_some());
     let express = map(&[("aws_s3_express", "true")]);
     let built = build_at(
         &Url::parse("s3://b--usw2-az1--x-s3/data/").unwrap(),
@@ -283,9 +285,12 @@ fn only_an_s3_client_without_s3_express_resumes() {
     )
     .unwrap();
     assert!(!built.resumable);
+    assert!(built.pages.is_some());
     let dir = tempfile::tempdir().unwrap();
     let file = Url::from_directory_path(dir.path()).unwrap();
-    assert!(!build_at(&file, &BTreeMap::new()).unwrap().resumable);
+    let built = build_at(&file, &BTreeMap::new()).unwrap();
+    assert!(!built.resumable);
+    assert!(built.pages.is_none());
 }
 
 #[test]

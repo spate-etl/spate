@@ -3,10 +3,12 @@
 
 use crate::source::config::COMPONENT_TYPE;
 use crate::source::metrics::S3SourceMetrics;
+use spate_core::backoff::DEFAULT_JITTER;
 use spate_core::framing::RecordFramer;
 use spate_core::metrics::{Meter, MetricRole, SharedString};
 use spate_json::JsonFormat;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 /// `spate-json`'s NDJSON framer under a 1 MiB record cap, which no unit test
 /// reaches.
@@ -25,6 +27,45 @@ pub(crate) fn source_metrics(
         .expect("`s3` scopes a family");
     S3SourceMetrics::new(&meter)
 }
+
+/// The time between consecutive instants.
+pub(crate) fn gaps(instants: &[tokio::time::Instant]) -> Vec<Duration> {
+    instants.windows(2).map(|pair| pair[1] - pair[0]).collect()
+}
+
+/// Asserts that each of `gaps` lies in the jitter window of its step of
+/// `steps_ms`. Tokio rounds a timer up to the next millisecond, which
+/// only lengthens a gap, and a step in whole milliseconds bounds the
+/// rounded wait. The floor gives a nanosecond to the `f64` draw.
+pub(crate) fn assert_steps(gaps: &[Duration], steps_ms: &[u64]) {
+    let within = |gap: Duration, step: Duration| {
+        step.mul_f64(1.0 - DEFAULT_JITTER) - Duration::from_nanos(1) <= gap && gap <= step
+    };
+    assert!(
+        gaps.len() == steps_ms.len()
+            && gaps
+                .iter()
+                .zip(steps_ms)
+                .all(|(&gap, &ms)| within(gap, Duration::from_millis(ms))),
+        "gaps {gaps:?} against steps {steps_ms:?} ms"
+    );
+}
+
+/// What the location holds after a request a [`HookStore`] fails once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Lost {
+    /// The request never reached the store.
+    Request,
+    /// The store applied the request, and its reply was lost.
+    Reply,
+    /// The request never reached the store, and another writer then stored
+    /// these bytes at its path.
+    ToRival(&'static [u8]),
+}
+
+/// One request a [`HookStore`] fails with a retryable error: its method, its
+/// object's file name, and what the store then holds.
+pub(crate) type Outage = (&'static str, &'static str, Lost);
 
 /// Answers a GET for the path, or `None` to read the inner store.
 pub(crate) type GetHook =
@@ -85,8 +126,31 @@ pub(crate) struct HookStore {
     pub(crate) create_calls: AtomicUsize,
     /// The offset of each offset listing, in order.
     pub(crate) offsets: std::sync::Mutex<Vec<object_store::path::Path>>,
+    /// Requests to fail, each once, at the first one that matches.
+    pub(crate) outages: std::sync::Arc<std::sync::Mutex<Vec<Outage>>>,
     /// Where stored PUTs and DELETEs are logged.
     pub(crate) events: Option<EventLog>,
+}
+
+/// Take the first of `outages` that matches a `method` request for `path`.
+fn take_outage(
+    outages: &std::sync::Mutex<Vec<Outage>>,
+    method: &str,
+    path: &object_store::path::Path,
+) -> Option<Lost> {
+    let mut outages = outages.lock().unwrap();
+    let at = outages
+        .iter()
+        .position(|(of, file, _)| *of == method && path.filename() == Some(file))?;
+    Some(outages.remove(at).2)
+}
+
+/// The retryable error of a throttled request.
+pub(crate) fn throttled() -> object_store::Error {
+    object_store::Error::Generic {
+        store: "S3",
+        source: "429 Too Many Requests".into(),
+    }
 }
 
 impl HookStore {
@@ -118,6 +182,22 @@ impl object_store::ObjectStore for HookStore {
                 self.inner.put_opts(location, payload, opts).await?;
                 self.log(Event::Put(location.to_string(), body));
                 return Err(e);
+            }
+            None => {}
+        }
+        match take_outage(&self.outages, "PUT", location) {
+            Some(Lost::Request) => return Err(throttled()),
+            Some(Lost::Reply) => {
+                self.inner.put_opts(location, payload, opts).await?;
+                self.log(Event::Put(location.to_string(), body));
+                return Err(throttled());
+            }
+            Some(Lost::ToRival(theirs)) => {
+                let theirs = object_store::PutPayload::from_static(theirs);
+                self.inner
+                    .put_opts(location, theirs, object_store::PutOptions::default())
+                    .await?;
+                return Err(throttled());
             }
             None => {}
         }
@@ -155,6 +235,10 @@ impl object_store::ObjectStore for HookStore {
         if let Some(answer) = self.get.and_then(|get| get(location)) {
             return answer;
         }
+        let method = if options.head { "HEAD" } else { "GET" };
+        if take_outage(&self.outages, method, location).is_some() {
+            return Err(throttled());
+        }
         self.inner.get_opts(location, options).await
     }
 
@@ -169,10 +253,18 @@ impl object_store::ObjectStore for HookStore {
         use futures_util::StreamExt as _;
         let events = self.events.clone();
         let hook = self.delete;
+        let outages = std::sync::Arc::clone(&self.outages);
         let locations = locations
             .map(move |location| match (hook, location) {
                 (Some(hook), Ok(path)) => hook(&path).map_or(Ok(path), Err),
                 (_, location) => location,
+            })
+            .map(move |location| {
+                let path = location?;
+                match take_outage(&outages, "DELETE", &path) {
+                    Some(_) => Err(throttled()),
+                    None => Ok(path),
+                }
             })
             .boxed();
         self.inner

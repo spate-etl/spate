@@ -135,6 +135,7 @@ use object_store::signer::{Method, Signer as _};
 use spate_core::config::{Secret, UrlRule};
 use spate_core::tls::{SystemRoots, is_https};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 use url::Url;
 
@@ -224,6 +225,7 @@ pub(crate) fn build(
         .map_err(|e| e.to_string())?;
     Ok(BuiltStore {
         bucket: bucket(&store),
+        pages: Some(Arc::new(store.clone())),
         store: Box::new(store),
         prefix,
         unaddressable: Some(unaddressable),

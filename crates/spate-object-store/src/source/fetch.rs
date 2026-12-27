@@ -212,7 +212,8 @@ pub(crate) struct FetcherParams {
     pub(crate) origin: Origin,
 }
 
-/// How many attempts one object GET gets before escalating. Failing fast (a
+/// How many attempts one object GET, listing page or lister request at the
+/// job location gets before escalating. Failing fast (a
 /// poisoned unit) beats a backfill wedged invisibly in an endless retry loop.
 pub(crate) const MAX_ATTEMPTS: u32 = 8;
 /// The first step of the crate's retry schedules.
@@ -362,7 +363,7 @@ impl WindowRead {
     /// Read the window into memory, retrying a transient failure on a budget
     /// of its own.
     async fn fetch(self) -> Window {
-        let mut budget = ReadBudget::new(self.retry_base);
+        let mut budget = RetryBudget::new(self.retry_base);
         loop {
             let options = GetOptions {
                 if_match: Some(self.etag.clone()),
@@ -737,7 +738,7 @@ async fn stream_object_streaming(
 ) -> Result<bool, SplitFailure> {
     let path = object_path(split, entry)?;
     let mut delivered: u64 = 0;
-    let mut budget = ReadBudget::new(retry_base);
+    let mut budget = RetryBudget::new(retry_base);
 
     'attempts: loop {
         // In this fallback `delivered` is always 0: a mid-object stream error
@@ -837,7 +838,7 @@ async fn head_after_overwrite(
     retry_base: Duration,
     counters: Option<&FetchCounters>,
 ) -> SplitFailure {
-    let mut budget = ReadBudget::new(retry_base);
+    let mut budget = RetryBudget::new(retry_base);
     loop {
         match store.head(path).await {
             Ok(meta) => {
@@ -912,28 +913,36 @@ pub(crate) const fn retry_backoff(base: Duration) -> Backoff {
     Backoff::new(base, BACKOFF_CAP)
 }
 
-/// A read's schedule: [`retry_backoff`] with each wait shortened at random
-/// by up to [`DEFAULT_JITTER`] of it, bounded at [`MAX_ATTEMPTS`]. Each read
-/// seeds its own jitter, so the readers of one store that fail together
-/// retry apart.
+/// The schedule of a request to a store: [`retry_backoff`] with each wait
+/// shortened at random by up to [`DEFAULT_JITTER`] of it, bounded at
+/// [`MAX_ATTEMPTS`]. Each request seeds its own jitter, so the clients of one
+/// store that fail together retry apart.
 const fn read_backoff(base: Duration) -> Backoff {
     retry_backoff(base)
         .with_jitter(DEFAULT_JITTER)
         .with_fresh_seed()
 }
 
-/// One read's attempt count and the schedule it paces, started together.
-struct ReadBudget {
-    attempt: u32,
+/// One request's attempt count and the schedule it paces, started together.
+pub(crate) struct RetryBudget {
+    /// The attempts that failed so far.
+    pub(crate) attempt: u32,
     backoff: Backoff,
 }
 
-impl ReadBudget {
-    const fn new(retry_base: Duration) -> Self {
+impl RetryBudget {
+    pub(crate) const fn new(retry_base: Duration) -> Self {
         Self {
             attempt: 0,
             backoff: read_backoff(retry_base),
         }
+    }
+
+    /// Count a failed attempt and return the wait before the next one, or
+    /// `None` when that was the last of [`MAX_ATTEMPTS`].
+    pub(crate) fn next_wait(&mut self) -> Option<Duration> {
+        self.attempt += 1;
+        (self.attempt < MAX_ATTEMPTS).then(|| self.backoff.next_delay())
     }
 }
 
@@ -967,7 +976,7 @@ async fn retry_or_fail(
     entry: &ObjectEntry,
     e: &object_store::Error,
     delivered: u64,
-    budget: &mut ReadBudget,
+    budget: &mut RetryBudget,
     counters: Option<&FetchCounters>,
 ) -> Result<(), SplitFailure> {
     if classify_store_error(e) != ErrorClass::Retryable {
@@ -983,8 +992,7 @@ async fn retry_or_fail(
             poison,
         ));
     }
-    budget.attempt += 1;
-    if budget.attempt >= MAX_ATTEMPTS {
+    let Some(delay) = budget.next_wait() else {
         return Err(SplitFailure::Poison(
             PoisonKind::RetriesExhausted,
             format!(
@@ -994,8 +1002,7 @@ async fn retry_or_fail(
                 super::error::bounded_reason(e)
             ),
         ));
-    }
-    let delay = budget.backoff.next_delay();
+    };
     tracing::warn!(
         split = %split,
         key = %entry.key,
@@ -1022,6 +1029,7 @@ async fn retry_or_fail(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::source::testutil::{assert_steps, gaps};
     use crate::source::{config, error, framer, lane_ctx, split, test_servers, testutil, unit};
     use object_store::memory::InMemory;
     use object_store::{GetResult, GetResultPayload, PutPayload};
@@ -1059,29 +1067,6 @@ mod tests {
             Some(GetRange::Bounded(r)) => RangeKind::Bounded(r.start, r.end),
             Some(GetRange::Suffix(_)) => unreachable!("the fetcher never issues a suffix range"),
         }
-    }
-
-    /// The time between consecutive instants.
-    fn gaps(instants: &[tokio::time::Instant]) -> Vec<Duration> {
-        instants.windows(2).map(|pair| pair[1] - pair[0]).collect()
-    }
-
-    /// Asserts that each of `gaps` lies in the jitter window of its step of
-    /// `steps_ms`. Tokio rounds a timer up to the next millisecond, which
-    /// only lengthens a gap, and a step in whole milliseconds bounds the
-    /// rounded wait. The floor gives a nanosecond to the `f64` draw.
-    fn assert_steps(gaps: &[Duration], steps_ms: &[u64]) {
-        let within = |gap: Duration, step: Duration| {
-            step.mul_f64(1.0 - DEFAULT_JITTER) - Duration::from_nanos(1) <= gap && gap <= step
-        };
-        assert!(
-            gaps.len() == steps_ms.len()
-                && gaps
-                    .iter()
-                    .zip(steps_ms)
-                    .all(|(&gap, &ms)| within(gap, Duration::from_millis(ms))),
-            "gaps {gaps:?} against steps {steps_ms:?} ms"
-        );
     }
 
     /// A store's error that each failed GET of a [`FlakyStore`] shares.

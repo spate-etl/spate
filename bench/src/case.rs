@@ -60,6 +60,11 @@
 //! about the batching rather than about the routine, and a figure that is mostly
 //! harness is worse than none.
 //!
+//! The allocation totals come from a pass of their own. The routine runs again
+//! after the timed pass, over the same setup and for the same iteration count,
+//! with the allocator counting. The timed pass counts nothing, because the cost
+//! of counting depends on the compiler, as [`crate::alloc`] explains.
+//!
 //! # The refusal
 //!
 //! A case whose per-iteration cost does not clear twice an empty loop's is
@@ -515,22 +520,21 @@ impl Case {
     /// clock cannot resolve a loop of this length, or when the case turns out
     /// to be measuring that loop rather than its routine.
     pub(crate) fn measure(&self, opts: &RunOptions) -> Result<Outcome, String> {
-        self.measure_against(opts, empty_loop_ns_per_iter)
+        self.measure_against(opts, alloc::installed(), empty_loop_ns_per_iter)
     }
 
     /// [`Case::measure`], judging the region against the empty-loop floor that
-    /// `floor` returns for the case's iteration count.
+    /// `floor` returns for the case's iteration count. `counting` says whether
+    /// the process's allocator counts; without it there is no counted pass.
     fn measure_against(
         &self,
         opts: &RunOptions,
+        counting: bool,
         floor: impl FnOnce(u64) -> Option<f64>,
     ) -> Result<Outcome, String> {
         let mut corpus = Corpus::new();
         let prepared = (self.prepare)(opts.seed, &mut corpus);
         let iters = opts.iters.max(1);
-
-        // `installed()` allocates, so it is asked before anything is watched.
-        let counting = alloc::installed();
 
         // The resident-set baseline is taken *before* the warm-up rather than
         // after it. `ru_maxrss` is monotonic, and the warm-up runs the same
@@ -541,12 +545,13 @@ impl Case {
         // for is excluding a case whose *corpus building* set the mark, and
         // starting here still does that. Wall, CPU and allocation totals are
         // strictly region-only; they are taken inside `Bencher`.
+        //
+        // The mark is read before the counted pass, so that pass cannot raise
+        // it.
         let watch = PeakWatch::start();
         self.warm_up(&prepared, iters, opts.warmup_ms)?;
 
-        let mut bencher = Bencher::recording(iters);
-        (prepared.exercise)(&mut bencher);
-        let region = bencher.finish_recording(&self.id)?;
+        let region = self.timed(&prepared, iters)?;
 
         let wall_ns = region.wall_ns;
         let cpu_ns = region.cpu_ns;
@@ -644,7 +649,7 @@ impl Case {
         }
 
         if counting {
-            let used = region.alloc;
+            let used = self.counted(&prepared, iters)?;
             metrics.insert(
                 ALLOC_BYTES_PER_ITER.to_owned(),
                 Metric::minimize(used.bytes as f64 / iters_f, "bytes"),
@@ -671,9 +676,29 @@ impl Case {
 
     /// Times one pass without producing metrics, the calibration probe.
     fn time_once(&self, prepared: &Prepared, iters: u64) -> Result<u64, String> {
-        let mut bencher = Bencher::recording(iters);
+        Ok(self.timed(prepared, iters)?.wall_ns)
+    }
+
+    /// Runs the routine once with its region timed and nothing counted.
+    fn timed(&self, prepared: &Prepared, iters: u64) -> Result<Region, String> {
+        self.pass(prepared, iters, Pass::Timed)?
+            .region
+            .ok_or_else(|| format!("case '{}' marked a region nothing timed", self.id))
+    }
+
+    /// Runs the routine once with its region counted and nothing timed.
+    fn counted(&self, prepared: &Prepared, iters: u64) -> Result<alloc::Snapshot, String> {
+        self.pass(prepared, iters, Pass::Counted)?
+            .alloc
+            .ok_or_else(|| format!("case '{}' marked a region nothing counted", self.id))
+    }
+
+    /// Runs the routine once, checking that it marked exactly one region.
+    fn pass(&self, prepared: &Prepared, iters: u64, pass: Pass) -> Result<Bencher, String> {
+        let mut bencher = Bencher::new(iters, pass);
         (prepared.exercise)(&mut bencher);
-        Ok(bencher.finish_recording(&self.id)?.wall_ns)
+        bencher.check_regions(&self.id)?;
+        Ok(bencher)
     }
 
     /// Runs the routine untimed until `warmup_ms` have passed.
@@ -689,9 +714,7 @@ impl Case {
         let clock = Stopwatch::start();
         let budget_ns = warmup_ms.saturating_mul(1_000_000);
         loop {
-            let mut bencher = Bencher::warming(chunk);
-            (prepared.exercise)(&mut bencher);
-            bencher.finish_warm_up(&self.id)?;
+            self.pass(prepared, chunk, Pass::Warm)?;
             if clock.elapsed_ns() >= budget_ns {
                 return Ok(());
             }
@@ -709,18 +732,31 @@ impl Case {
 #[derive(Debug)]
 pub struct Bencher {
     iters: u64,
-    recording: bool,
+    pass: Pass,
     regions: u32,
     batched: bool,
+    /// What a [`Pass::Timed`] region cost.
     region: Option<Region>,
+    /// What a [`Pass::Counted`] region allocated.
+    alloc: Option<alloc::Snapshot>,
 }
 
-/// What one measured region cost.
+/// What a pass of the routine reads from its region.
+#[derive(Debug, Clone, Copy)]
+enum Pass {
+    /// Nothing.
+    Warm,
+    /// Wall and CPU time, with no counting window open.
+    Timed,
+    /// The allocation totals.
+    Counted,
+}
+
+/// What one timed region cost.
 #[derive(Debug, Clone, Copy)]
 struct Region {
     wall_ns: u64,
     cpu_ns: Option<u64>,
-    alloc: alloc::Snapshot,
     /// Whether the routine used [`Bencher::iter_batched`], whose prebuilt
     /// inputs sit inside the resident-set window even though they are outside
     /// the timed region.
@@ -728,23 +764,14 @@ struct Region {
 }
 
 impl Bencher {
-    fn recording(iters: u64) -> Self {
+    fn new(iters: u64, pass: Pass) -> Self {
         Self {
             iters,
-            recording: true,
+            pass,
             regions: 0,
             batched: false,
             region: None,
-        }
-    }
-
-    fn warming(iters: u64) -> Self {
-        Self {
-            iters,
-            recording: false,
-            regions: 0,
-            batched: false,
-            region: None,
+            alloc: None,
         }
     }
 
@@ -812,19 +839,23 @@ impl Bencher {
         drop(outputs);
     }
 
-    /// Opens the measured region around `body`, or runs it bare during warm-up.
+    /// Opens the measured region around `body`, and reads from it what the pass
+    /// asks for. A warm-up pass runs it bare.
     ///
     /// Every instrument starts and stops here rather than around the routine
     /// call, which is what keeps [`Bencher::iter_batched`]'s input building
     /// outside the measurement: the routine has already built its inputs by the
     /// time this is reached.
     fn region(&mut self, body: impl FnOnce()) {
-        if !self.recording {
-            body();
-            return;
+        match self.pass {
+            Pass::Warm => body(),
+            Pass::Timed => self.region = Some(Self::time(self.batched, body)),
+            Pass::Counted => self.alloc = Some(alloc::count(body).1),
         }
+    }
 
-        let alloc_before = alloc::snapshot();
+    /// Runs `body`, reading the clock and the process's CPU time around it.
+    fn time(batched: bool, body: impl FnOnce()) -> Region {
         let cpu_before = crate::rusage::cpu_ns();
         let clock = Stopwatch::start();
 
@@ -832,29 +863,15 @@ impl Bencher {
 
         let wall_ns = clock.elapsed_ns();
         let cpu_after = crate::rusage::cpu_ns();
-        let alloc_after = alloc::snapshot();
 
-        self.region = Some(Region {
+        Region {
             wall_ns,
             cpu_ns: match (cpu_before, cpu_after) {
                 (Some(before), Some(after)) => Some(after.saturating_sub(before)),
                 _ => None,
             },
-            alloc: alloc_after.since(alloc_before),
-            batched: self.batched,
-        });
-    }
-
-    /// Consumes a recording bencher, yielding what its one region cost.
-    fn finish_recording(self, case: &str) -> Result<Region, String> {
-        self.check_regions(case)?;
-        self.region
-            .ok_or_else(|| format!("case '{case}' marked a region that produced no measurement"))
-    }
-
-    /// Consumes a warm-up bencher, checking it exercised the same one region.
-    fn finish_warm_up(self, case: &str) -> Result<(), String> {
-        self.check_regions(case)
+            batched,
+        }
     }
 
     /// Exactly one region, or an error naming which way it went wrong.
@@ -875,10 +892,16 @@ impl Bencher {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
+    use std::alloc::{GlobalAlloc, Layout};
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
 
     use super::{MAX_ITERS, RunOptions, suite};
-    use crate::record::{ALLOC_BYTES_PER_ITER, CPU_NS_PER_ITER, RECORDS_PER_S, WALL_NS_PER_ITER};
+    use crate::alloc::{self, Counting};
+    use crate::record::{
+        ALLOC_BYTES_PER_ITER, ALLOC_COUNT_PER_ITER, CPU_NS_PER_ITER, RECORDS_PER_S,
+        WALL_NS_PER_ITER,
+    };
 
     fn trivial() -> super::Suite {
         suite("spate-bench")
@@ -952,7 +975,8 @@ mod tests {
             .expect("declared")
             .calibrate(1, 5)
             .expect("calibrates");
-        assert!((1..=MAX_ITERS).contains(&settled), "{settled}");
+        // Below the ceiling: a pass that reported no time would grow to it.
+        assert!((1..MAX_ITERS).contains(&settled), "{settled}");
 
         let pinned = suite
             .case("fixed", |_, _| (), |b, ()| b.iter(|| 1u8))
@@ -1034,7 +1058,7 @@ mod tests {
             // One second per iteration: no region reaches twice that.
             let asked = Cell::new(None);
             let err = empty
-                .measure_against(&opts, |n| {
+                .measure_against(&opts, false, |n| {
                     asked.set(Some(n));
                     Some(1e9)
                 })
@@ -1044,15 +1068,106 @@ mod tests {
 
             // Any region the clock resolves is above twice this floor.
             assert!(
-                real.measure_against(&opts, |_| Some(f64::MIN_POSITIVE))
+                real.measure_against(&opts, false, |_| Some(f64::MIN_POSITIVE))
                     .is_ok()
             );
 
             let err = empty
-                .measure_against(&opts, |_| None)
+                .measure_against(&opts, false, |_| None)
                 .expect_err("no floor, no measurement");
             assert!(err.contains("could not resolve"), "{err}");
         }
+    }
+
+    /// Allocates and frees 32 bytes through the counting allocator, which the
+    /// unit tests do not install.
+    fn allocate() {
+        let layout = Layout::from_size_align(32, 8).expect("valid layout");
+        // SAFETY: `layout` has a non-zero size and a power-of-two alignment,
+        // and the pointer is freed once with that layout.
+        unsafe {
+            let ptr = Counting.alloc(layout);
+            assert!(!ptr.is_null());
+            Counting.dealloc(ptr, layout);
+        }
+    }
+
+    /// What `case`, the one case of `suite`, reports as allocated per
+    /// iteration over 16 iterations and a warm-up: bytes, then calls.
+    fn allocated_per_iter(suite: &super::Suite, case: &str) -> (f64, f64) {
+        let _direct = alloc::direct();
+        let opts = RunOptions {
+            seed: 1,
+            iters: 16,
+            warmup_ms: 1,
+        };
+        let outcome = suite
+            .find(case)
+            .expect("declared")
+            .measure_against(&opts, true, |_| Some(f64::MIN_POSITIVE))
+            .expect("measures");
+        (
+            outcome.metrics[ALLOC_BYTES_PER_ITER].value,
+            outcome.metrics[ALLOC_COUNT_PER_ITER].value,
+        )
+    }
+
+    /// The allocation metrics hold one pass at the case's own iteration count,
+    /// and nothing the warm-up or the timed pass allocated.
+    #[test]
+    fn a_record_holds_the_counted_pass_totals() {
+        let suite = suite("spate-bench")
+            .case(
+                "three",
+                |_, _| (),
+                |b, ()| {
+                    b.iter(|| {
+                        for _ in 0..3 {
+                            allocate();
+                        }
+                    });
+                },
+            )
+            .done();
+        assert_eq!(allocated_per_iter(&suite, "three"), (96.0, 3.0));
+    }
+
+    /// A replicate warms up in eighths of its iteration count, then runs the
+    /// whole count once timed and once counted.
+    #[test]
+    fn a_replicate_warms_up_then_times_then_counts() {
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let log = Rc::clone(&asked);
+        let suite = suite("spate-bench")
+            .case(
+                "logged",
+                |_, _| (),
+                move |b, ()| {
+                    log.borrow_mut().push(b.iters());
+                    b.iter(allocate);
+                },
+            )
+            .done();
+        assert_eq!(allocated_per_iter(&suite, "logged"), (32.0, 1.0));
+
+        let asked = asked.borrow();
+        let (warm, measured) = asked.split_at(asked.len() - 2);
+        assert_eq!(measured, [16, 16]);
+        assert!(!warm.is_empty() && warm.iter().all(|&n| n == 2), "{warm:?}");
+    }
+
+    /// `iter_batched` builds its inputs before the region, so what building
+    /// them allocates is not in the totals.
+    #[test]
+    fn batched_inputs_stay_out_of_the_totals() {
+        let suite = suite("spate-bench")
+            .case(
+                "batched",
+                |_, _| (),
+                |b, ()| b.iter_batched(|_| allocate(), |()| allocate()),
+            )
+            .done();
+        assert_eq!(allocated_per_iter(&suite, "batched"), (32.0, 1.0));
     }
 
     /// A case is refused up to and including twice the floor, and measured above

@@ -109,6 +109,9 @@
 //!   record index satisfies the rule at least as strongly, and ignores the seed
 //!   argument entirely. What the rule rules out is anything environmental: a
 //!   hash map's iteration order, a clock, a file on disk.
+//! - **Leave the state so that another pass does the same work.** One
+//!   replicate runs the routine to warm up, again to time it, and again to
+//!   count its allocations, all over one setup.
 //! - **Declare `.items()` or `.bytes()` where an iteration covers a known
 //!   amount.** That is what turns a duration into a throughput.
 //!

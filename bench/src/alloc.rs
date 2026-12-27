@@ -2,29 +2,36 @@
 //!
 //! Allocation totals are the least noisy thing this harness measures: for most
 //! code they are deterministic, which is why their significance floor is one
-//! percent where wall time's is five. Getting them costs two relaxed
-//! `fetch_add`s on the success path of every allocation, on a cache line the
-//! allocating thread has to itself.
+//! percent where wall time's is five. Counting one allocation costs two relaxed
+//! `fetch_add`s, on a cache line the allocating thread has to itself.
+//!
+//! # Why it counts only inside a window
+//!
+//! The cost of those two additions depends on the compiler, so a comparison of
+//! two compilers that timed them would report a change the code under test did
+//! not make. The crate's `count` opens a counting window around a closure, and
+//! the allocator counts only while a window is open. A case is timed with no
+//! window open, and a second pass of its routine is counted. A timed pass still
+//! pays one relaxed load and a branch for each allocation.
+//!
+//! The window is process-wide, because a case's worker threads allocate too.
 //!
 //! # Why it is not behind a feature
 //!
 //! Gating it would mean the wall numbers and the allocation numbers come from
 //! two different binaries, so a build that allocates more, and is therefore
 //! slower, reports the extra allocations from one build and the timing from
-//! another. The counter perturbs both legs identically, and the
-//! comparison is between legs, so the cost is inside the baseline rather than
-//! in the difference.
+//! another. With a window, one binary gives both.
 //!
 //! # Why each thread counts on its own line
 //!
-//! Counters that every thread writes share one cache line, and a case that
-//! allocates from several threads then measures that line moving between
-//! cores, which depends on how often the threads allocate at the same moment.
-//! So the counters are split into [`SHARDS`] padded shards, a thread adds to
-//! its own, and a snapshot sums them all.
+//! Counters that every thread writes share one cache line. A counted pass that
+//! allocates from several threads would then spend most of its time moving that
+//! line between cores. So the counters are split into [`SHARDS`] padded shards,
+//! a thread adds to its own, and a snapshot sums them all.
 //!
-//! A thread takes the next shard round robin at its first allocation and keeps
-//! it until it exits. Shards are never handed back, so two threads share a line
+//! A thread takes the next shard round robin at its first counted allocation and
+//! keeps it until it exits. Shards are never handed back, so two threads share a line
 //! when more than [`SHARDS`] allocating threads are alive at once, or when a
 //! thread whose turn came after the count wrapped meets an older thread still
 //! alive on the same shard. The totals stay exact either way; only the cost of
@@ -79,6 +86,12 @@ static COUNTERS: [Padded<Shard>; SHARDS] = [const {
     })
 }; SHARDS];
 
+/// How many counting windows are open. [`Counting`] counts while there is one.
+///
+/// A number, because `cargo test` runs this crate's tests in one process: one
+/// test closing its window must not stop another's count.
+static WINDOWS: AtomicUsize = AtomicUsize::new(0);
+
 /// How many threads have taken a shard so far.
 static TAKEN: AtomicUsize = AtomicUsize::new(0);
 
@@ -89,7 +102,8 @@ const UNSET: usize = usize::MAX;
 type Slot = Cell<usize>;
 
 thread_local! {
-    /// The shard this thread adds to, or [`UNSET`] before its first allocation.
+    /// The shard this thread adds to, or [`UNSET`] before its first counted
+    /// allocation.
     static SLOT: Slot = const { Cell::new(UNSET) };
 }
 
@@ -119,7 +133,8 @@ fn shard() -> &'static Shard {
     &COUNTERS[thread_shard()].0
 }
 
-/// A `System` allocator that counts what it hands out.
+/// A `System` allocator that counts what it hands out while a counting window
+/// is open.
 ///
 /// Install it with [`crate::bench_main!`], which is the only supported way:
 /// a process may have exactly one global allocator, and the macro is where
@@ -174,11 +189,15 @@ unsafe impl GlobalAlloc for Counting {
 }
 
 fn record(size: usize) {
-    // Relaxed on both: the additions cannot be lost at any ordering. A
-    // *snapshot* sees another thread's additions only through the case's own
-    // synchronisation, which any case with a defined total already has; its
-    // measured region cannot close until the threads it spans have reported.
+    // Relaxed throughout: the additions cannot be lost at any ordering. The
+    // case's own synchronization is what shows another thread the open window,
+    // and shows a *snapshot* that thread's additions. Any case with a defined
+    // total has it, because its measured region cannot close until the threads
+    // it spans have reported.
     // `crates/spate-core/benches/support/ack_traffic.rs` is the worked example.
+    if WINDOWS.load(Ordering::Relaxed) == 0 {
+        return;
+    }
     let shard = shard();
     shard.bytes.fetch_add(size as u64, Ordering::Relaxed);
     shard.count.fetch_add(1, Ordering::Relaxed);
@@ -187,9 +206,9 @@ fn record(size: usize) {
 /// The counters at one instant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Snapshot {
-    /// Bytes handed out since the process started.
+    /// Bytes handed out while a counting window was open.
     pub bytes: u64,
-    /// Allocations made since the process started.
+    /// Allocations made while a counting window was open.
     pub count: u64,
 }
 
@@ -219,39 +238,57 @@ pub fn snapshot() -> Snapshot {
         })
 }
 
+/// Runs `f` in a counting window, and returns its value and what the process
+/// allocated meanwhile.
+///
+/// Every thread's allocations count, and so do those of any other window open
+/// at the same time.
+pub(crate) fn count<T>(f: impl FnOnce() -> T) -> (T, Snapshot) {
+    WINDOWS.fetch_add(1, Ordering::Relaxed);
+    let before = snapshot();
+    let value = f();
+    let after = snapshot();
+    WINDOWS.fetch_sub(1, Ordering::Relaxed);
+    (value, after.since(before))
+}
+
 /// Whether this process's global allocator is the counting one.
 ///
-/// Answered by allocating and watching the counter, not by a flag; see the
-/// module documentation. There is no false positive to worry about: if another
-/// thread's allocation is what moved the counter, the counting allocator is
-/// installed either way.
+/// Answered by allocating in a window and watching the counter, not by a flag;
+/// see the module documentation. There is no false positive to worry about: if
+/// another thread's allocation is what moved the counter, the counting
+/// allocator is installed either way.
 #[must_use]
 pub fn installed() -> bool {
-    let before = snapshot();
-    // `with_capacity` rather than a literal, so nothing can constant-fold the
-    // allocation away, and `black_box` so the vector is observably used.
-    let probe: Vec<u8> = Vec::with_capacity(64);
-    std::hint::black_box(&probe);
-    let after = snapshot();
+    let (probe, counted) = count(|| {
+        // `with_capacity` rather than a literal, so nothing can constant-fold
+        // the allocation away, and `black_box` so the vector is observably
+        // used.
+        let probe: Vec<u8> = Vec::with_capacity(64);
+        std::hint::black_box(&probe);
+        probe
+    });
     drop(probe);
-    after.count > before.count
+    counted.count > 0
+}
+
+/// Held by every test that calls [`Counting`] directly. Their assertions are
+/// exact deltas on process-wide counters, which `cargo test` shares between the
+/// tests of one binary.
+#[cfg(test)]
+pub(crate) fn direct() -> std::sync::MutexGuard<'static, ()> {
+    static DIRECT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    DIRECT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 #[cfg(test)]
 mod tests {
     use std::alloc::{GlobalAlloc, Layout};
-    use std::sync::{Barrier, Mutex, MutexGuard, PoisonError};
+    use std::sync::Barrier;
 
-    use super::{Counting, SHARDS, Snapshot, installed, shard, snapshot};
-
-    /// Held by every test that calls `Counting` directly. Their assertions are
-    /// exact deltas on process-wide counters, which `cargo test` shares between
-    /// the tests of one binary.
-    static DIRECT: Mutex<()> = Mutex::new(());
-
-    fn direct() -> MutexGuard<'static, ()> {
-        DIRECT.lock().unwrap_or_else(PoisonError::into_inner)
-    }
+    use super::{Counting, SHARDS, Snapshot, count, direct, installed, shard, snapshot};
 
     /// The allocator itself, called directly. The unit tests run under a
     /// harness that does not install it, so the only way to exercise `Counting`
@@ -261,12 +298,11 @@ mod tests {
     fn the_allocator_counts_what_it_hands_out() {
         let _direct = direct();
         let layout = Layout::from_size_align(4096, 8).expect("valid layout");
-        let before = snapshot();
-
         // SAFETY: `layout` has a non-zero size and a power-of-two alignment,
         // and every pointer below is freed exactly once with the layout it was
         // last allocated or reallocated under.
-        unsafe {
+        let ((), counted) = count(|| unsafe {
+            let before = snapshot();
             let ptr = Counting.alloc(layout);
             assert!(!ptr.is_null());
             let after_alloc = snapshot();
@@ -293,11 +329,17 @@ mod tests {
                 shrunk,
                 Layout::from_size_align(2048, 8).expect("valid layout"),
             );
-        }
+        });
 
-        // Freeing is not counted either. These are totals handed out, not a
-        // live figure.
-        assert!(snapshot().count > before.count);
+        // Freeing is not counted either. These are totals handed out while the
+        // window was open, not a live figure.
+        assert_eq!(
+            counted,
+            Snapshot {
+                bytes: 8192,
+                count: 2,
+            }
+        );
     }
 
     /// A zeroed allocation counts once at its full size, as `alloc` does, and
@@ -306,21 +348,48 @@ mod tests {
     fn a_zeroed_allocation_counts_its_full_size() {
         let _direct = direct();
         let layout = Layout::from_size_align(256, 8).expect("valid layout");
-        let before = snapshot();
-
         // SAFETY: `layout` has a non-zero size and a power-of-two alignment.
         // The read covers only the `layout.size()` bytes just allocated, and
         // the pointer is freed once with that layout.
-        unsafe {
+        let ((), counted) = count(|| unsafe {
             let ptr = Counting.alloc_zeroed(layout);
             assert!(!ptr.is_null());
-            let after = snapshot();
-            assert_eq!(after.count, before.count + 1);
-            assert_eq!(after.bytes, before.bytes + 256);
             let block = std::slice::from_raw_parts(ptr, layout.size());
             assert!(block.iter().all(|&b| b == 0));
             Counting.dealloc(ptr, layout);
-        }
+        });
+        assert_eq!(
+            counted,
+            Snapshot {
+                bytes: 256,
+                count: 1,
+            }
+        );
+    }
+
+    /// Closing one window leaves another open one counting.
+    #[test]
+    fn one_window_closing_leaves_another_open() {
+        let _direct = direct();
+        let layout = Layout::from_size_align(32, 8).expect("valid layout");
+        let ((), counted) = count(|| {
+            let ((), inner) = count(|| {});
+            assert_eq!(inner, Snapshot { bytes: 0, count: 0 });
+            // SAFETY: `layout` has a non-zero size and a power-of-two
+            // alignment, and the pointer is freed once with that layout.
+            unsafe {
+                let ptr = Counting.alloc(layout);
+                assert!(!ptr.is_null());
+                Counting.dealloc(ptr, layout);
+            }
+        });
+        assert_eq!(
+            counted,
+            Snapshot {
+                bytes: 32,
+                count: 1,
+            }
+        );
     }
 
     /// The unit tests run under this crate's own `bench_main!`-free harness, so
@@ -332,15 +401,16 @@ mod tests {
     #[test]
     fn the_probe_agrees_with_the_global_counters() {
         let counting = installed();
-        let before = snapshot();
-        let ballast: Vec<u8> = Vec::with_capacity(4096);
-        std::hint::black_box(&ballast);
-        let after = snapshot();
+        let (ballast, counted) = count(|| {
+            let ballast: Vec<u8> = Vec::with_capacity(4096);
+            std::hint::black_box(&ballast);
+            ballast
+        });
         drop(ballast);
 
         if counting {
             assert!(
-                after.count > before.count && after.bytes > before.bytes,
+                counted.count > 0 && counted.bytes > 0,
                 "the allocator reports itself installed but the counters did not move"
             );
         }
@@ -387,28 +457,28 @@ mod tests {
         let threads = SHARDS + 1;
         let calls = 100;
         let layout = Layout::from_size_align(48, 8).expect("valid layout");
-        let before = snapshot();
-
-        std::thread::scope(|scope| {
-            for _ in 0..threads {
-                scope.spawn(|| {
-                    for _ in 0..calls {
-                        // SAFETY: `layout` has a non-zero size and a
-                        // power-of-two alignment, and the pointer is freed once
-                        // with the layout it was allocated under.
-                        unsafe {
-                            let ptr = Counting.alloc(layout);
-                            assert!(!ptr.is_null());
-                            Counting.dealloc(ptr, layout);
+        let ((), counted) = count(|| {
+            std::thread::scope(|scope| {
+                for _ in 0..threads {
+                    scope.spawn(|| {
+                        for _ in 0..calls {
+                            // SAFETY: `layout` has a non-zero size and a
+                            // power-of-two alignment, and the pointer is freed
+                            // once with the layout it was allocated under.
+                            unsafe {
+                                let ptr = Counting.alloc(layout);
+                                assert!(!ptr.is_null());
+                                Counting.dealloc(ptr, layout);
+                            }
                         }
-                    }
-                });
-            }
+                    });
+                }
+            });
         });
 
         let total = (threads * calls) as u64;
         assert_eq!(
-            snapshot().since(before),
+            counted,
             Snapshot {
                 bytes: total * 48,
                 count: total,

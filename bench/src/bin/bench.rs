@@ -53,7 +53,7 @@
 //! | `--exclude` | none | Every target except those this package declares |
 //! | `--filter` | none | Only cases whose id contains this substring |
 //! | `--seed` | `20260804` | Corpus seed, identical on both legs and across replicates |
-//! | `--target-ms` | `50` | How long one calibrated measured region should take |
+//! | `--target-ms` | `50` | How long one calibrated measured region should take; a replicate runs it a second time to count allocations |
 //! | `--warmup-ms` | `50` | Unmeasured warm-up before each region |
 //! | `--out` | under the bench cache | Where to write the leg or legs |
 //!

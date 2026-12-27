@@ -4,4 +4,4 @@
 # It must ship libssl-dev, libssl3, ca-certificates and the `openssl` tool.
 # Dependabot takes Rust releases on Debian 12. ../README.md has the account.
 
-FROM rust:1.100.1-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85
+FROM rust:1.100.1-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d

@@ -4,7 +4,7 @@
 use crate::encoder::ClickHouseFormatEncoder;
 use crate::native::NativeSchema;
 use crate::schema::{RowCheck, RowSchema, Wire};
-use crate::types::Decimal64;
+use crate::types::{DateTime64Millis, Decimal64};
 use bytes::BytesMut;
 use serde::ser::{Error as _, SerializeStruct};
 use serde::{Serialize, Serializer};
@@ -532,6 +532,128 @@ fn a_newtype_stays_open_until_its_inside_is_seen() {
     assert!(!settled("Array(UInt8)", &[Mine(vec![])]));
     assert!(settled("Array(UInt8)", &[Mine(vec![]), Mine(vec![1])]));
     assert!(settled("Decimal(18, 4)", &[scale_4()]));
+}
+
+#[derive(Clone, Serialize)]
+struct Id(u8);
+
+#[derive(Clone, Serialize)]
+struct Half(u64);
+
+#[derive(Clone, Serialize)]
+struct Score(Option<u8>);
+
+#[derive(Clone, Serialize)]
+struct Taken(Option<DateTime64Millis>);
+
+/// In both formats, a column of type `ty` takes `wrapped` and writes the bytes
+/// that it writes for `plain`.
+#[track_caller]
+fn writes_as<W, P>(ty: &str, wrapped: W, plain: P)
+where
+    W: Serialize + Send + Clone + 'static,
+    P: Serialize + Send + Clone + 'static,
+{
+    fn written<T: Serialize + Send + 'static>(mut enc: Encoder<T>, row: T) -> BytesMut {
+        let mut buf = BytesMut::new();
+        enc.encode(&record(row), &mut buf)
+            .unwrap_or_else(|e| panic!("{enc:?}: {e}"));
+        enc.finish_chunk(&mut buf).expect("the chunk is whole");
+        buf
+    }
+    let cols = [("a", ty)];
+    for (mine, theirs) in both(&cols).into_iter().zip(both(&cols)) {
+        let want = written(theirs, One { a: plain.clone() });
+        assert_eq!(written(mine, One { a: wrapped.clone() }), want, "{ty}");
+    }
+}
+
+/// `value` is a fatal mismatch for a column of type `ty`.
+#[track_caller]
+fn refuses<T: Serialize + Send + Clone + 'static>(ty: &str, value: T) {
+    refuses_after(&[("a", ty)], &[], &One { a: value });
+}
+
+#[test]
+fn a_newtype_around_an_option_is_written_as_the_option() {
+    #[derive(Clone, Serialize)]
+    struct Outer(Score);
+    #[derive(Clone, Serialize)]
+    struct Label(Option<String>);
+    for v in [None, Some(7)] {
+        writes_as("Nullable(UInt8)", Score(v), v);
+        writes_as("Nullable(UInt8)", Outer(Score(v)), v);
+        writes_as("Array(Nullable(UInt8))", vec![Score(v)], vec![v]);
+        writes_as(
+            "Map(String, Nullable(UInt8))",
+            BTreeMap::from([("k".to_owned(), Score(v))]),
+            BTreeMap::from([("k".to_owned(), v)]),
+        );
+        writes_as("Tuple(UInt8, Nullable(UInt8))", (1u8, Score(v)), (1u8, v));
+        writes_as(
+            "SimpleAggregateFunction(anyLast, Nullable(UInt8))",
+            Score(v),
+            v,
+        );
+    }
+    for v in [None, Some("x".to_owned())] {
+        writes_as("LowCardinality(Nullable(String))", Label(v.clone()), v);
+    }
+    for v in [None, Some(DateTime64Millis(1))] {
+        writes_as("Nullable(DateTime64(3))", Taken(v), v);
+    }
+}
+
+/// What a newtype holds is still compared when a later record shows it, and a
+/// wire wrapper in there keeps its scale.
+#[test]
+fn the_inside_of_a_newtype_around_an_option_is_checked_on_its_first_value() {
+    refuses_after(
+        &[("a", "Nullable(DateTime64(6))")],
+        &[One { a: Taken(None) }],
+        &One {
+            a: Taken(Some(DateTime64Millis(1))),
+        },
+    );
+}
+
+#[test]
+fn a_newtype_does_not_hide_whether_it_holds_an_option() {
+    refuses("Nullable(UInt8)", Id(7));
+    refuses("Nullable(DateTime64(3))", DateTime64Millis(1));
+    refuses("UInt8", Score(Some(7)));
+    refuses("Nullable(UInt8)", Some(Score(Some(7))));
+}
+
+/// Native lays out no type the parser does not know, so only `rowbinary` can
+/// meet one.
+#[test]
+fn a_newtype_around_an_option_is_refused_for_a_type_the_parser_does_not_know() {
+    #[track_caller]
+    fn refused<T: Serialize + Send + 'static>(ty: &str, a: T) {
+        let err = encode(&mut row_binary(&[("a", ty)]), One { a }).unwrap_err();
+        assert_eq!(err.class(), ErrorClass::Fatal, "{err}");
+        assert!(err.reason().contains("is not compatible with"), "{err}");
+    }
+    refused("SomeFutureType(1)", Score(Some(7)));
+    refused("Nullable(SomeFutureType(1))", Some(Score(Some(7))));
+}
+
+#[test]
+fn newtype_elements_of_a_fixed_width_value_are_written_as_what_they_hold() {
+    fn ids<const N: usize>() -> [Id; N] {
+        std::array::from_fn(|i| Id(i as u8))
+    }
+    fn bytes<const N: usize>() -> [u8; N] {
+        std::array::from_fn(|i| i as u8)
+    }
+    writes_as("FixedString(2)", ids::<2>(), bytes::<2>());
+    writes_as("IPv6", ids::<16>(), bytes::<16>());
+    for ty in ["Int256", "UInt256"] {
+        writes_as(ty, ids::<32>(), bytes::<32>());
+    }
+    writes_as("UUID", (Half(1), Half(2)), (1u64, 2u64));
+    refuses("FixedString(2)", (Half(1), Half(2)));
 }
 
 /// While one column stays empty, only the unsettled ones are visited, inside

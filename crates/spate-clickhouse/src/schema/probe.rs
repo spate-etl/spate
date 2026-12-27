@@ -12,6 +12,9 @@
 //! rules apply. The `Nullable` prefix byte is a wire-format difference, so
 //! `Option`-ness must match exactly in both directions. A nested struct's
 //! field names must equal the names of its `Tuple`'s elements, in order.
+//!
+//! A user's newtype is checked as the value it holds. This crate's wire
+//! wrappers are newtypes too, and each one is checked by its name.
 
 use super::typeparse::{ChType, TupleElement};
 use serde::ser::{self, Serialize};
@@ -73,6 +76,21 @@ pub(crate) enum Shape {
     /// Nothing seen yet (inside an empty container or a `None`). Always
     /// compatible.
     Unknown,
+}
+
+impl Shape {
+    /// The shape that is encoded for this one. A newtype encodes as the value
+    /// it holds. A wire wrapper is returned as it is, because its name says
+    /// which columns it fits.
+    fn written(&self) -> &Shape {
+        let mut shape = self;
+        while let Shape::Newtype(name, inner) = shape
+            && !is_wire_wrapper(name)
+        {
+            shape = inner;
+        }
+        shape
+    }
 }
 
 /// The name a tuple's elements are recorded under.
@@ -608,6 +626,9 @@ pub(crate) enum Misfit {
 ///
 /// The first [`Misfit`] in field order.
 pub(crate) fn compatible(shape: &Shape, ty: &ChType, wire: Wire) -> Result<(), Misfit> {
+    // Every rule below reads the shape, so a newtype is looked through first.
+    let shape = shape.written();
+
     // LowCardinality is wire-transparent on insert.
     if let ChType::LowCardinality(inner) = ty {
         return compatible(shape, inner, wire);
@@ -636,17 +657,13 @@ pub(crate) fn compatible(shape: &Shape, ty: &ChType, wire: Wire) -> Result<(), M
         return Ok(());
     }
 
-    // Wire wrapper newtypes carry their intended column class in the
-    // name; unknown newtype names are transparent.
-    if let Shape::Newtype(name, inner) = shape {
+    // Wire wrapper newtypes carry their intended column class in the name.
+    if let Shape::Newtype(name, _) = shape {
         if let Some((precision, scale)) = decimal_wrapper(name) {
             return fits(matches!(ty, ChType::Decimal { precision: p, scale: s }
                 if precision.contains(p) && *s == scale));
         }
-        return match newtype_rule(name) {
-            Some(rule) => fits(rule(ty)),
-            None => compatible(inner, ty, wire),
-        };
+        return fits(newtype_rule(name).is_some_and(|rule| rule(ty)));
     }
 
     // Geo columns are structural aliases over tuples and arrays.
@@ -720,7 +737,7 @@ fn tuple_compatible(
     ty: &ChType,
     wire: Wire,
 ) -> Result<(), Misfit> {
-    let all_u8 = || elems.iter().all(|e| matches!(e.shape, Shape::U8));
+    let all_u8 = || elems.iter().all(|e| matches!(e.shape.written(), Shape::U8));
     fits(match ty {
         ChType::Tuple(ts) => {
             fits(elems.len() == ts.len())?;
@@ -744,7 +761,10 @@ fn tuple_compatible(
         ChType::Named(n) if n == "IPv6" => elems.len() == 16 && all_u8(),
         // serde::uuid writes the two 64-bit halves as a tuple.
         ChType::Named(n) if n == "UUID" => {
-            elems.len() == 2 && elems.iter().all(|e| matches!(e.shape, Shape::U64))
+            elems.len() == 2
+                && elems
+                    .iter()
+                    .all(|e| matches!(e.shape.written(), Shape::U64))
         }
         // Raw 32-byte arrays may feed the 256-bit integers.
         ChType::Named(n) if n == "Int256" || n == "UInt256" => elems.len() == 32 && all_u8(),
@@ -756,7 +776,8 @@ fn tuple_compatible(
 /// of it is still [`Shape::Unknown`]. Returns whether `shape` itself is open.
 ///
 /// Call it on a shape [`compatible`] accepted. A type this parser does not know
-/// refuses only an `Option`, so any value recorded for it closes the part.
+/// refuses only an `Option`, bare or in a newtype, so any value recorded for it
+/// closes the part.
 pub(crate) fn mark_open(shape: &mut Shape, ty: &ChType) -> bool {
     if matches!(shape, Shape::Unknown) {
         return true;
@@ -778,9 +799,7 @@ pub(crate) fn mark_open(shape: &mut Shape, ty: &ChType) -> bool {
             mark_open(inner, t)
         }
         // A wire wrapper is checked by its name alone.
-        (Shape::Newtype(name, inner), _) => {
-            decimal_wrapper(name).is_none() && newtype_rule(name).is_none() && mark_open(inner, ty)
-        }
+        (Shape::Newtype(name, inner), _) => !is_wire_wrapper(name) && mark_open(inner, ty),
         (Shape::Map(k, v), ChType::Map(kt, vt)) => {
             let key = mark_open(k, kt);
             mark_open(v, vt) || key
@@ -919,6 +938,11 @@ fn newtype_rule(name: &str) -> Option<fn(&ChType) -> bool> {
         "UInt256" => |ty| is_named(ty, &["UInt256"]),
         _ => return None,
     })
+}
+
+/// Whether `name` is one of this crate's wire wrappers.
+fn is_wire_wrapper(name: &str) -> bool {
+    decimal_wrapper(name).is_some() || newtype_rule(name).is_some()
 }
 
 /// A decimal wrapper's name carries its scale (`Decimal64<4>`): the backing

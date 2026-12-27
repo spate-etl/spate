@@ -120,6 +120,21 @@ fn rowbinary_encodes_every_schema() {
     );
 }
 
+/// `rowbinary_sparse` measures a checked encoder, and an unchecked one writes
+/// the same bytes for a row that matches.
+#[test]
+fn a_rowbinary_encoder_over_columns_checks_its_row() {
+    #[derive(serde::Serialize)]
+    struct Row {
+        id: u64,
+    }
+    let mut enc = ClickHouseRowBinaryEncoder::<Owned<Row>>::from_columns(&[("id", "String")]);
+    let err = enc
+        .encode(&record(Row { id: 1 }), &mut BytesMut::new())
+        .expect_err("a u64 does not fit a String column");
+    assert!(err.reason().contains("is not compatible with"), "{err}");
+}
+
 /// The encoded sizes and bytes, pinned.
 ///
 /// An instruction count only compares across two legs that encoded identical

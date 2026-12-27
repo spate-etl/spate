@@ -4,4 +4,4 @@
 # a server change reaches CI first. The version matrix runs no separate job while
 # it resolves to the same image as the `lts` lane. ../README.md has the account.
 
-FROM clickhouse/clickhouse-server:26.11.25.11@sha256:4f474ff215a7c996cc6d780ec13d371fac5ebbd72a3109c20a355256cb685699
+FROM clickhouse/clickhouse-server:26.12.1.2964@sha256:09752fcff42ad5e71c0f1f4db2048557633225f81a0b55aa5cdd4b96937cbf45

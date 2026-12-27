@@ -2,7 +2,7 @@
 
 The block's top edge rises one step at a time over s, p, a and t, and drops
 back at e. Its bottom edge is where the descender of the `p` ends. The icon is
-the `s` alone on a square with the same steps.
+the `s` alone on a square with two steps.
 
 Coordinates are font units with the baseline at 0 and y pointing down, unless a
 function says otherwise.

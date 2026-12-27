@@ -23,8 +23,9 @@ SVGs, names what it could not refresh, and exits non-zero.
 The mark is the word `spate` in white on an orange block with a stepped top
 edge. The steps rise over s, p, a and t and drop at e. The block's bottom edge
 is where the descender of the `p` ends. The icon is the `s` alone on a 32-unit
-square with the same steps. [`mark.py`](mark.py) holds every measurement of
-both, and one drawing serves light and dark grounds.
+square with two steps. [`mark.py`](mark.py) holds every measurement of both, and
+one drawing serves light and dark grounds. The social card, the 404 art and the
+slides set their own steps in `brandgen.py` and `slides.py`.
 
 The wordmark's viewBox is the block, so a CSS height sets the height of the
 block. The x-height of the letters is about 0.4 of it. Use the

@@ -20,7 +20,9 @@ The workspace's minimum supported Rust version is the `rust-version` in the root
 CI's `Check (MSRV)` job type-checks the workspace on that version, so code you write must build there.
 
 The repository has no `rust-toolchain.toml` at its root.
-The pins under `toolchains/` are for CI jobs that need one particular release.
+The pins under `toolchains/` are for commands that need one particular release.
+Install the release that `toolchains/stable/rust-toolchain.toml` names as well, because `cargo xtask ci` runs `cargo xtask public-deps` on it.
+If it is missing, that command stops and prints the `rustup` command that installs it.
 
 ## Install the tools the gates call
 

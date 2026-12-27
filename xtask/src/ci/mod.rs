@@ -2,7 +2,7 @@
 
 pub(crate) mod classify;
 mod event;
-mod graph;
+pub(crate) mod graph;
 pub(crate) mod outputs;
 mod scope;
 

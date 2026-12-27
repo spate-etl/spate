@@ -22,7 +22,9 @@ use clap::{Subcommand, ValueEnum};
 use crate::checks::container_image::{
     Capability, Mode, pull_all, selected_capabilities, selected_is_primary,
 };
-use crate::checks::{adr, attribution, changelog, docsrs, site_check, subject, sync_labels};
+use crate::checks::{
+    adr, attribution, changelog, docsrs, public_deps, site_check, subject, sync_labels,
+};
 use crate::release::version::version_lt;
 use crate::run::{self, Error, Outcome, Step};
 
@@ -69,6 +71,9 @@ pub(crate) enum Command {
 
     /// Rustdoc for every crate, warnings denied
     Doc,
+
+    /// No 0.x dependency type in a public API, outside INV-6's exceptions
+    PublicDeps,
 
     /// Rustdoc as docs.rs builds it: per crate, on nightly
     Docsrs {
@@ -321,6 +326,7 @@ pub(crate) fn dispatch(root: &Path, explain: bool, cmd: Command) -> Outcome {
         Command::Test => test(root, explain, &Select::Workspace),
         Command::Doctest => doctest(root, explain, &Select::Workspace),
         Command::Doc => doc(root, explain, &Select::Workspace),
+        Command::PublicDeps => public_deps::run(root, explain),
         Command::Docsrs { toolchain } => docsrs::run(root, explain, toolchain.nightly()),
         Command::Miri { toolchain } => miri::run(root, explain, toolchain.nightly()),
         Command::IntegrationTest => {
@@ -506,6 +512,7 @@ fn full_ci(root: &Path, explain: bool) -> Outcome {
     dispatch(root, explain, Command::Test)?;
     dispatch(root, explain, Command::Doctest)?;
     dispatch(root, explain, Command::Doc)?;
+    dispatch(root, explain, Command::PublicDeps)?;
     dispatch(root, explain, Command::Hack { part: None })?;
     // The blocking half first. Locally an advisory is reported, as on a pull
     // request that leaves the dependency inputs alone.
@@ -551,6 +558,7 @@ fn scoped_ci(root: &Path, explain: bool, base: &str, pkgs: &BTreeSet<String>) ->
         test(root, explain, &sel)?;
         doctest(root, explain, &sel)?;
         doc(root, explain, &sel)?;
+        dispatch(root, explain, Command::PublicDeps)?;
         hack(root, explain, &sel, None)?;
     }
     tidy_gates(root, explain)?;

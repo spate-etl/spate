@@ -210,6 +210,23 @@ jobs:
           # with the stable trees and would evict them from the 10 GB budget.
       - run: cargo xtask docsrs
 
+  public-deps:
+    name: Public API dependencies
+    runs-on: ubuntu-latest
+    # INV-6. The rustdoc JSON this reads changes format between Rust releases,
+    # so it builds on the pinned stable toolchain.
+    if: inputs.rust == 'true'
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+        with:
+          toolchain-file: toolchains/stable/rust-toolchain.toml
+          shared-key: public-deps
+      - run: cargo xtask public-deps
+
   miri:
     name: Miri over unsafe code
     runs-on: ubuntu-latest

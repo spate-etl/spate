@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 
 use super::graph::Graph;
 use super::outputs::{BrokerLane, Lane, Outputs, Shard, StoreLane};
+use crate::checks::public_deps::INVARIANTS;
 
 /// The webhook event a run was started from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,8 +60,11 @@ fn any_glob(path: &str, patterns: &[&str]) -> bool {
     patterns.iter().any(|p| glob(path, p))
 }
 
-/// The root README, which `spate` compiles as a doctest.
-pub(super) const SPATE_README: &str = "README.md";
+/// Pages a Rust gate reads, each with the crate it reads them for. `spate`
+/// compiles the root README as a doctest, and `cargo xtask public-deps` holds
+/// `spate-core` to the exceptions INV-6 names.
+pub(super) const GATED_PAGES: [(&str, &str); 2] =
+    [("README.md", "spate"), (INVARIANTS, "spate-core")];
 
 /// The crate a `crates/<name>/...` path belongs to.
 pub(super) fn crate_of(path: &str) -> Option<&str> {
@@ -322,7 +326,7 @@ pub(crate) fn classify(
             out.macos |= is_macos_input(path);
             // Outside `kind_of` because `scope` widens any crate-less Rust path
             // to the whole workspace.
-            out.rust |= path == SPATE_README;
+            out.rust |= GATED_PAGES.iter().any(|(page, _)| *page == path);
             match kind_of(path) {
                 Kind::Skip => continue,
                 Kind::SiteOnly => {
@@ -595,7 +599,7 @@ mod tests {
 
     #[test]
     fn documentation_needs_no_build() {
-        let out = run(&["docs/INVARIANTS.md", ".github/labels.yml"]);
+        let out = run(&["docs/METRICS.md", ".github/labels.yml"]);
         assert!(!out.rust, "prose compiles nothing");
         assert!(!out.fuzz);
         assert!(out.container_pkgs.is_empty());
@@ -608,6 +612,17 @@ mod tests {
         let out = run(&["README.md"]);
         assert!(out.rust);
         assert!(!out.site);
+        assert!(out.container_pkgs.is_empty());
+        assert!(out.semver_pkgs.is_empty());
+    }
+
+    /// `cargo xtask public-deps` reads INV-6's exceptions, so an edit there
+    /// selects the Rust jobs and nothing tied to a crate.
+    #[test]
+    fn the_invariants_select_the_rust_jobs() {
+        let out = run(&["docs/INVARIANTS.md"]);
+        assert!(out.rust);
+        assert!(out.site);
         assert!(out.container_pkgs.is_empty());
         assert!(out.semver_pkgs.is_empty());
     }

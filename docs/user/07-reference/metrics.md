@@ -152,8 +152,9 @@ states are therefore distinguished by value, not by presence:
   double-counting a partition that has moved.
 - **stale** — cannot happen for a partition a member lost, which is what the
   zeroing buys. A frozen non-zero value means the member still owns the
-  partition and librdkafka has stopped measuring it (a leader change, say), or
-  it is a
+  partition and the source has stopped measuring it
+  ([Kafka source](../04-connectors/sources/kafka/README.mdx#alerting)), or it is
+  a
   [reading that holds still](../04-connectors/sources/kafka/README.mdx#transaction-markers);
   the last known value is held deliberately, because dropping it to `0` would
   look like a drain that never happened.
@@ -206,13 +207,13 @@ Consequences worth stating outright:
   original still runs) leaves the newcomer a permanent shadow: on the assembly
   path it fails to build; on the direct path it runs gauge-silent for its whole
   life. In-process blue-green is therefore drop-then-build, not build-then-drop.
-- **A close left running keeps the claims it holds.** When a source or feed
-  has not closed by the time `run` gives up on it, the close goes on in the
+- **A close left running keeps the claims it holds.** When a source or feed has
+  not closed by the time `run` gives up on it, the close goes on in the
   background. It keeps the feed's series claimed, and the source's when the
-  source kept the `SourceMetricsCtx::stage_metrics` handle, as the Kafka
-  source does. It also keeps any gauge the source or the feed claimed.
-  A pipeline rebuilt in the same process with the same name fails to start
-  until that close ends.
+  source kept the `SourceMetricsCtx::stage_metrics` handle
+  ([Kafka source](../04-connectors/sources/kafka/README.mdx#metrics)). It also
+  keeps any gauge the source or the feed claimed. A pipeline rebuilt in the same
+  process with the same name fails to start until that close ends.
 - **Ownership is process-local.** Horizontal replicas never collide: each pod is
   its own recorder and Prometheus attaches `instance` at scrape, so identical
   label sets from different pods are different TSDB series. The one way to
@@ -282,7 +283,7 @@ series carry its name as the `component` label (a single sink uses
 | `spate_sink_batch_bytes` | histogram | | Bytes per sealed batch, counted before the sink's frame codec. |
 | `spate_sink_flushes_total` | counter | `shard`, `reason` (`rows`\|`bytes`\|`linger`\|`drain`) | Flushes by trigger. |
 | `spate_sink_flush_duration_seconds` | histogram | `shard` | **Seal→settle** per durably written batch: the wait for an `inflight.max_per_shard` slot, every attempt, every retry-backoff sleep and quarantine probe wait, and the write that finally succeeded. The right input for a commit-lag budget and the **wrong** first reach for "is the sink slow" — see [What a flush contains](#what-a-flush-contains). Only settled batches are observed; an abandoned one is counted by `spate_sink_abandoned_batches_total` instead. |
-| `spate_sink_write_duration_seconds` | histogram | `shard`, `outcome` (`ok`\|`error`) | One **attempt**, wrapping the sink write and nothing else *of the framework's* — no permit wait, no retry backoff, no probe wait. This is the "how fast is the sink system" signal. Note what that does include: a connector that sleeps *inside* its write puts that sleep here (the Kafka sink does, on a full producer queue), and the wall-clock charges whatever the sink's I/O runtime was busy with at each await point. Every attempt is observed, retries included, so the count is per attempt rather than per batch. Split by outcome because a fatal reject in a millisecond and a timeout after thirty seconds are both attempts, and mixing them moves the distribution in opposite directions; the error's taxonomy class stays on `spate_sink_errors_total{error_type}`. An attempt aborted at the drain deadline is never observed — but attempts that completed before the abort are. |
+| `spate_sink_write_duration_seconds` | histogram | `shard`, `outcome` (`ok`\|`error`) | One **attempt**, wrapping the sink write and nothing else *of the framework's* — no permit wait, no retry backoff, no probe wait. This is the "how fast is the sink system" signal. Note what that does include: a connector that sleeps *inside* its write puts that sleep here ([Kafka sink](../04-connectors/sinks/kafka/README.mdx#how-a-batch-becomes-durable)), and the wall-clock charges whatever the sink's I/O runtime was busy with at each await point. Every attempt is observed, retries included, so the count is per attempt rather than per batch. Split by outcome because a fatal reject in a millisecond and a timeout after thirty seconds are both attempts, and mixing them moves the distribution in opposite directions; the error's taxonomy class stays on `spate_sink_errors_total{error_type}`. An attempt aborted at the drain deadline is never observed — but attempts that completed before the abort are. |
 | `spate_sink_permit_wait_duration_seconds` | histogram | `shard` | Time a sealed batch waited for one of its shard's `inflight.max_per_shard` slots before its first write attempt — the queueing share of a flush. Observed for every sealed batch **that starts a write**, the healthy near-zero case included: a family that appeared only under contention would read as absent exactly when you want to confirm there is none. A batch the drain deadline drops before it ever gets a permit is not observed, so during a rough shutdown this count runs *below* the number of batches sealed. The queue is FIFO and normally holds one batch, in which case the wait is roughly one in-flight write's remaining time; it can hold more — up to one intake pass, plus the drain force-seal — and a batch behind others is then observed with a wait spanning several write completions. Reaching more than one requires a single chunk to cross `batch.max_bytes` on its own, so on a sane `chunk.target_bytes` this stays at one. |
 | `spate_sink_retries_total` | counter | `shard` | Flush attempts beyond the first. |
 | `spate_sink_retry_backoff_seconds` | gauge | `shard` | Retry backoff the shard is currently sleeping between write attempts **on an available replica**; `0` when no write is backing off. The step being served, **not** the time left in it — it does not count down, and jitter puts it in `[(1 - retry.jitter) × step, step]`. A shard writes up to `inflight.max_per_shard` batches at once, each backing off independently, so this is the max across them: it answers "is this shard asleep right now, and for how long", which the counters cannot (`spate_sink_retries_total` only moves on an *attempt*, so a shard parked in a long backoff looks flat and idle). A shard whose every replica is quarantined also sleeps — waiting for the earliest of a probe window and an in-flight probe reporting — and reads `0` here, because no attempt is being backed off; `spate_sink_shard_healthy == 0` covers that state. The implication runs one way: the write loop waits only when no replica is circuit-closed, but a shard with none can still be handing out a half-open probe rather than waiting. That is the safe direction — alerting on shard health cannot miss a parked shard. |
@@ -293,7 +294,7 @@ series carry its name as the `component` label (a single sink uses
 | `spate_sink_breaker_opens_total` | counter | `shard`, `replica` | Circuit-breaker open transitions. |
 | `spate_sink_replica_errors_total` | counter | `shard`, `replica` | Failed write attempts attributed to a replica — which endpoint is erroring (`spate_sink_errors_total` gives the class breakdown per shard). |
 | `spate_sink_shard_healthy` | gauge | `shard` | 1 = the shard has ≥1 circuit-closed replica; 0 = no replica is circuit-closed (every one quarantined or half-open probing) — intake stalls and the shard back-pressures the source while recovery probes keep firing. The probe cadence is `open_for` **plus** the probe's own duration — the re-open deadline is stamped when a failure is reported, not when the attempt began. Concurrency while half-open is budgeted by `breaker.half_open_probes` (default 1) per probe episode, not globally: a failure reported by an earlier attempt re-opens the replica and ends the episode, so a probe still in flight from it can overlap the next one. Size a replica's capacity for that, not for exactly one. While the shard writes, this gauge decides the shard's half of `/readyz`: `0` reads not ready. A shard that no write has reached for 30 seconds reads its readiness probe instead. |
-| `spate_sink_check_failing` | gauge | | 1 while the sink's check cannot tell whether its remote still matches what the sink read at build, 0 once a round passes. Published as `0` from build, and only by a sink that attaches a check, such as a ClickHouse sink with a `distributed` block. A check that finds a change refuses the sink and fails the run, and leaves this gauge as its last round set it. `/readyz` does not follow it: a check that cannot tell leaves the sink writing and ready. |
+| `spate_sink_check_failing` | gauge | | 1 while the sink's check cannot tell whether its remote still matches what the sink read at build, 0 once a round passes. Published as `0` from build, and only by a sink that attaches a check ([ClickHouse sink](../04-connectors/sinks/clickhouse/distributed-parity.mdx)). A check that finds a change refuses the sink and fails the run, and leaves this gauge as its last round set it. `/readyz` does not follow it: a check that cannot tell leaves the sink writing and ready. |
 | `spate_sink_abandoned_batches_total` | counter | `shard` | Batches whose acknowledgments failed, so the data replays after restart — a fatal error class, exhausted `retry.max_attempts`, a panicking write task, a sink check that stopped the sink, or a drain deadline expiring at shutdown. Only the last is a shutdown event; see [What a flush contains](#what-a-flush-contains). |
 | `spate_sink_drain_overruns_total` | counter | `shard` | Shard workers force-aborted for failing to return by the drain deadline. **Non-zero is a framework bug, not an operating condition** — a worker is supposed to abandon at the deadline under its own power. Shutdown still terminated and the data still replays (the acknowledgments fail with the worker), but that shard's batches are missing from `abandoned` above and from the `ExitReport`'s drain counts, so the two disagree by an unknown amount. Alert on `> 0`. |
 
@@ -321,9 +322,7 @@ budgeting end-to-end freshness rather than commit lag,
 
 So a rising flush p99 is not evidence about the sink. It is equally consistent
 with a sink that has not slowed down at all while the shard queues behind its
-`inflight.max_per_shard` cap. That is how a healthy ClickHouse cluster
-(40% CPU, merges keeping up) came to be investigated as a slow one. Ask the
-questions separately:
+`inflight.max_per_shard` cap. Ask the questions separately:
 
 ```promql
 # Is the sink slow? Successful attempts only, so a fast fatal reject cannot
@@ -401,9 +400,9 @@ the life of the process, so scrape size and memory both grow by one series per
 retired lane and never shrink, and the figure to budget against is the number
 of lanes a job retires rather than the number it holds at once.
 `spate_source_lag_records` is ungated, so a source that both publishes lag and
-mints monotonic partition ids would grow without bound. No shipped source does
-(Kafka's partitions are bounded by the topic; the S3 source publishes no lag),
-but a new connector must not.
+mints monotonic partition ids would grow without bound. No shipped source
+does: each has a bounded set of partitions or publishes no lag. A new connector
+must not either.
 
 ## Feed (`spate_feed_*`)
 
@@ -490,8 +489,8 @@ Configured on the exporter, by name suffix or full name:
 - `max by (pipeline) (spate_feed_dead_letter_units) > 0` — work units have
   reached the feed's dead-letter destination and are not delivered again. A
   bounded job ends stalled over them, and a job that runs until a shutdown keeps
-  running past them. On Apache Kafka, while a broker is cut off from its
-  cluster, this gauge and the job's dead-letter read can both miss them
+  running past them. On some backends this gauge and the job's dead-letter
+  read can both miss them for a time
   ([Kafka feed](../04-connectors/feeds/kafka/README.mdx#a-broker-cut-off-from-its-cluster)).
   A run on a seeded in-process feed can end `Completed` with them. On a backend
   whose count never falls, alert on a rise instead.

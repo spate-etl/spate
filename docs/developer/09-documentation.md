@@ -213,6 +213,7 @@ Each exemption is a decision, and nothing else is exempt:
 | `06-extending/**` | Teaching someone to write a connector needs a real one to point at. | Shipped connectors appear as marked worked references (`worked reference: [spate-kafka/src/metrics.rs](repo:crates/spate-kafka/src/metrics.rs)`), never as the normative prose. |
 | Index pages: `04-connectors/README.mdx`, the role card indexes, `docs/user/README.mdx`, `07-reference/README.mdx`, the appendix's component mapping table | Indexing connectors and crates by name is their entire job. | Name and one-line summary; no behavior. |
 | `03-guides/securing-connections.mdx` | It is the security hub, and a hub's content *is* the per-connector matrix. | Matrix rows and the framework-wide model. The mechanism lives on each connector page. |
+| `07-reference/metrics.md` | A metrics reference lists the families each connector registers, and the values a label takes. | The connector table and example label values. The prose follows the rule. |
 | `07-reference/glossary.mdx` | Definitions need anchors. | The mapping line above, nothing looser. |
 
 `docs/adr/` sits outside `docs/user/` and outside this rule, because a decision about a connector cannot be stated in neutral vocabulary without becoming a different decision.

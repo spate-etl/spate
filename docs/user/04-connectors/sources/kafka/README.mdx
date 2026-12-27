@@ -668,6 +668,10 @@ keeps its series, with `broker_up` and its latency gauges at `0`.
 Standard labels (`pipeline`, `component`, `component_type`) are on all of
 them; extras, `broker` among them, are noted per family.
 
+This source keeps its stage metrics handle, so a close that is still running
+holds its `spate_source_*` series. See
+[Series ownership](../../../07-reference/metrics.md#series-ownership).
+
 | Metric | Type | Extra labels | Description |
 |---|---|---|---|
 | `spate_kafka_source_tx_requests_total` | counter | | Requests sent to brokers. |

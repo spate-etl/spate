@@ -39,7 +39,7 @@ use serde::Deserialize;
 use spate_core::backoff::{Backoff, DEFAULT_JITTER};
 use spate_core::clock::SyncClock;
 use spate_core::config::{ConfigError, Secret, SectionPath, UrlRule};
-use spate_core::error::{DeserError, REPLY_TEXT_MAX_CHARS, chain, cut_text, cut_to};
+use spate_core::error::{DeserError, REPLY_TEXT_MAX_CHARS, chain, cut_middle, cut_to};
 use spate_core::hash::{QualityMap, QualitySet};
 use spate_core::telemetry::{Decision, RateLimit};
 use spate_core::tls::{CertificateDer, ClientRoots, SystemRoots, TrustError, client_roots};
@@ -311,11 +311,10 @@ impl Endpoint {
         }
         let body = response.bytes().await.map_err(|e| self.client_error(e))?;
         serde_json::from_slice(&body).map_err(|e| {
-            // serde quotes a value of the wrong type whole.
-            const PREFIX: &str = "unreadable registry response: ";
-            let mut reason = format!("{PREFIX}{e}");
-            cut_text(&mut reason, PREFIX.len(), REPLY_TEXT_MAX_CHARS);
-            Failure::Transient(reason)
+            // serde quotes a string of the wrong type whole, then names the
+            // type it expected.
+            let error = cut_middle(&e.to_string(), REPLY_TEXT_MAX_CHARS);
+            Failure::Transient(format!("unreadable registry response: {error}"))
         })
     }
 
@@ -1187,7 +1186,8 @@ mod tests {
     }
 
     /// A success response that does not parse names the parser's text cut to
-    /// the bound: serde quotes a wrong-typed string whole.
+    /// the bound. The cut keeps the type serde expected, which follows the
+    /// wrong-typed string it quotes whole.
     #[tokio::test]
     async fn an_unreadable_response_quotes_at_most_the_bound() {
         let reply = format!(r#"{{"id":"{}","schema":"{{}}"}}"#, "x".repeat(1000));
@@ -1208,7 +1208,10 @@ mod tests {
         let detail = reason
             .strip_prefix("unreadable registry response: invalid type: string \"xxx")
             .unwrap_or_else(|| panic!("{reason}"));
-        assert!(detail.ends_with('…'), "{reason}");
+        assert!(
+            detail.ends_with("xxx\", expected u32 at line 1 column 1008"),
+            "{reason}"
+        );
         let prefix = "unreadable registry response: ".chars().count();
         assert_eq!(
             reason.chars().count(),

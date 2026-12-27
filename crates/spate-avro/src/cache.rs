@@ -4,7 +4,7 @@
 use apache_avro::Schema;
 use spate_core::clock::Clock;
 use spate_core::clock::SyncClock;
-use spate_core::error::{REPLY_TEXT_MAX_CHARS, cut_text};
+use spate_core::error::{REPLY_TEXT_MAX_CHARS, cut_middle};
 use spate_core::hash::QualityMap;
 use spate_core::telemetry::RateLimit;
 use std::collections::VecDeque;
@@ -199,8 +199,10 @@ impl CompiledSchema {
     /// so. The check runs before the parser, which clones a nested named type
     /// once per level, so a refused schema costs its JSON and no more.
     ///
-    /// Each reason is cut to [`REPLY_TEXT_MAX_CHARS`] characters: the
-    /// parser's text can quote the schema the registry served whole.
+    /// Each reason is cut to [`REPLY_TEXT_MAX_CHARS`] characters, because it
+    /// can quote the schema the registry served whole. The cut keeps the
+    /// reason's start and its end, because the text after a quoted schema
+    /// names the refused value or the deserializer to use.
     pub(crate) fn compile_for_cache(id: u32, json: &str) -> Self {
         let mut compiled = Self::compile_within(id, json, MAX_READY_BYTES);
         let reasons = [
@@ -208,7 +210,7 @@ impl CompiledSchema {
             compiled.datum.as_mut().err(),
         ];
         for reason in reasons.into_iter().flatten() {
-            cut_text(reason, 0, REPLY_TEXT_MAX_CHARS);
+            *reason = cut_middle(reason, REPLY_TEXT_MAX_CHARS);
         }
         compiled
     }
@@ -800,12 +802,14 @@ mod tests {
     }
 
     /// A registry schema that parses but that the datum path refuses keeps
-    /// a datum reason cut to the bound.
+    /// a datum reason cut to the bound, which ends with the deserializers to
+    /// use.
     #[test]
     fn a_registry_schema_refused_on_the_datum_path_quotes_at_most_the_bound() {
-        let name = format!("d{}", "x".repeat(1000));
-        let json =
-            format!(r#"{{"type":"fixed","name":"{name}","size":12,"logicalType":"duration"}}"#);
+        let doc = "x".repeat(1000);
+        let json = format!(
+            r#"{{"type":"fixed","name":"d","doc":"{doc}","size":12,"logicalType":"duration"}}"#
+        );
         let compiled = CompiledSchema::compile_for_cache(9, &json);
         assert!(compiled.unusable_reason().is_none(), "the schema parses");
         let reason = compiled
@@ -816,8 +820,30 @@ mod tests {
             reason.starts_with("schema 9 is not usable on the datum path: "),
             "{reason}"
         );
-        assert!(reason.contains("dxxx"), "{reason}");
-        assert!(reason.ends_with('…'), "{reason}");
+        assert!(
+            reason.ends_with(" (use value_deserializer or serde_deserializer for this schema)"),
+            "{reason}"
+        );
+        assert_eq!(reason.chars().count(), REPLY_TEXT_MAX_CHARS + 1, "{reason}");
+    }
+
+    /// A registry schema refused for a field's default keeps the field and
+    /// the default, though the parser quotes the field's schema between them.
+    #[test]
+    fn a_cut_parse_error_keeps_the_field_and_its_default() {
+        let fields: Vec<String> = (0..20)
+            .map(|i| format!(r#"{{"name":"customer_attribute_{i}","type":"string"}}"#))
+            .collect();
+        let json = format!(
+            r#"{{"type":"record","name":"Order","fields":[{{"name":"details","type":{{"type":"record","name":"Details","fields":[{}]}},"default":null}}]}}"#,
+            fields.join(",")
+        );
+        let reason = CompiledSchema::compile_for_cache(9, &json)
+            .unusable_reason()
+            .expect("null is no default for a record");
+        assert!(reason.starts_with("schema 9 is not usable: "), "{reason}");
+        assert!(reason.contains("`details` in `Order`"), "{reason}");
+        assert!(reason.ends_with("Got: Null"), "{reason}");
         assert_eq!(reason.chars().count(), REPLY_TEXT_MAX_CHARS + 1, "{reason}");
     }
 
@@ -833,7 +859,9 @@ mod tests {
             .expect("an invalid name");
         assert!(reason.starts_with("schema 9 is not usable: "), "{reason}");
         assert!(reason.contains("my-recordxxx"), "{reason}");
-        assert!(reason.ends_with('…'), "{reason}");
+        let (_, end) = reason.split_once('…').expect("a cut reason");
+        assert!(end.starts_with("xxx"), "{reason}");
+        assert!(end.contains("x. It must match the regex '"), "{reason}");
         assert_eq!(reason.chars().count(), REPLY_TEXT_MAX_CHARS + 1, "{reason}");
         let whole = CompiledSchema::compile(9, &json)
             .unusable_reason()
@@ -871,7 +899,7 @@ mod tests {
             "{reason}"
         );
         assert!(reason.contains("dxxx"), "{reason}");
-        assert!(reason.ends_with('…'), "{reason}");
+        assert!(reason.ends_with("xxx."), "{reason}");
         assert_eq!(reason.chars().count(), REPLY_TEXT_MAX_CHARS + 1, "{reason}");
     }
 

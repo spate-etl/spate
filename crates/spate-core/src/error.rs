@@ -648,8 +648,8 @@ pub fn cut_to(text: &str, max_chars: usize) -> String {
 /// A copy of `text` cut to `max_chars` characters, half from its start and
 /// half from its end with `…` between, or whole when it holds no more than
 /// that. An odd bound keeps one character more at the start. It is for an
-/// error's [`chain`], a client's error known to end with its cause, or a log
-/// value of unknown origin. It does not panic.
+/// error's [`chain`], a client's or a parser's error known to end with its
+/// cause, or a log value of unknown origin. It does not panic.
 #[doc(hidden)]
 #[must_use]
 pub fn cut_middle(text: &str, max_chars: usize) -> String {

@@ -197,4 +197,47 @@ mod tests {
             }
         }
     }
+
+    /// Each code with a row is `Fatal`, and every other code up to `u16::MAX`,
+    /// past the last code the server defines, is `Retryable`.
+    #[test]
+    fn each_fatal_code_is_fatal_and_no_other_is() {
+        let fatal = [
+            (6, "CANNOT_PARSE_TEXT"),
+            (16, "NO_SUCH_COLUMN_IN_TABLE"),
+            (20, "NUMBER_OF_COLUMNS_DOESNT_MATCH"),
+            (27, "CANNOT_PARSE_INPUT_ASSERTION_FAILED"),
+            (50, "UNKNOWN_TYPE"),
+            (53, "TYPE_MISMATCH"),
+            (60, "UNKNOWN_TABLE"),
+            (62, "SYNTAX_ERROR"),
+            (73, "UNKNOWN_FORMAT"),
+            (81, "UNKNOWN_DATABASE"),
+            (115, "UNKNOWN_SETTING"),
+            (117, "INCORRECT_DATA"),
+            (128, "TOO_LARGE_ARRAY_SIZE"),
+            (131, "TOO_LARGE_STRING_SIZE"),
+            (192, "UNKNOWN_USER"),
+            (271, "CANNOT_DECOMPRESS"),
+            (452, "SETTING_CONSTRAINT_VIOLATION"),
+            (467, "CANNOT_PARSE_BOOL"),
+            (497, "ACCESS_DENIED"),
+            (516, "AUTHENTICATION_FAILED"),
+        ];
+        for code in 0..=u32::from(u16::MAX) {
+            let name = fatal.iter().find(|(c, _)| *c == code).map(|(_, name)| name);
+            let class = if name.is_some() {
+                ErrorClass::Fatal
+            } else {
+                ErrorClass::Retryable
+            };
+            let err =
+                clickhouse::error::Error::BadResponse(format!("Code: {code}. DB::Exception: x"));
+            assert_eq!(
+                classify_client_error(&err, ErrorClass::Fatal),
+                class,
+                "{code} {name:?}"
+            );
+        }
+    }
 }

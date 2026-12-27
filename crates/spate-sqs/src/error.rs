@@ -832,39 +832,70 @@ mod tests {
         );
     }
 
-    /// Pins each code on the Retryable list as Retryable at 400 and 403, so
-    /// dropping one turns that throttle into a sticky Fatal.
+    /// Pins the class of each listed code and whether it is a batch-shape
+    /// code, at a status that gives an unlisted code the other class. That is
+    /// 404 for a Fatal code, since any coded 400 and any 401 or 403 that is
+    /// not throttling is Fatal without a list. For a Retryable code it is 400
+    /// and 403. Every listed code needs a row.
     #[test]
-    fn every_retryable_code_is_retryable_at_400_and_403() {
-        for status in [400, 403] {
-            for code in [
-                "Throttling",
-                "ThrottlingException",
-                "ThrottledException",
-                "RequestThrottledException",
-                "TooManyRequestsException",
-                "ProvisionedThroughputExceededException",
-                "TransactionInProgressException",
-                "RequestLimitExceeded",
-                "BandwidthLimitExceeded",
-                "LimitExceededException",
-                "RequestThrottled",
-                "SlowDown",
-                "PriorRequestNotComplete",
-                "EC2ThrottledException",
-                "RequestTimeout",
-                "RequestTimeoutException",
-                "KMS.ThrottlingException",
-                "OverLimit",
-            ] {
+    fn each_listed_code_has_its_class() {
+        use ErrorClass::{Fatal, Retryable};
+        let rows = [
+            ("QueueDoesNotExist", Fatal, false),
+            ("NonExistentQueue", Fatal, false),
+            ("BatchRequestTooLong", Fatal, true),
+            ("TooManyEntriesInBatchRequest", Fatal, true),
+            ("BatchEntryIdsNotDistinct", Fatal, true),
+            ("EmptyBatchRequest", Fatal, true),
+            ("InvalidBatchEntryId", Fatal, true),
+            ("AccessDenied", Fatal, false),
+            ("InvalidAttributeName", Fatal, false),
+            ("UnsupportedOperation", Fatal, false),
+            ("InvalidClientTokenId", Fatal, false),
+            ("SignatureDoesNotMatch", Fatal, false),
+            ("ExpiredToken", Fatal, false),
+            ("InvalidAddress", Fatal, false),
+            ("InvalidSecurity", Fatal, false),
+            ("KMS.AccessDeniedException", Fatal, false),
+            ("KMS.DisabledException", Fatal, false),
+            ("KMS.NotFoundException", Fatal, false),
+            ("KMS.InvalidStateException", Fatal, false),
+            ("KMS.OptInRequired", Fatal, false),
+            ("KMS.InvalidKeyUsageException", Fatal, false),
+            ("Throttling", Retryable, false),
+            ("ThrottlingException", Retryable, false),
+            ("ThrottledException", Retryable, false),
+            ("RequestThrottledException", Retryable, false),
+            ("TooManyRequestsException", Retryable, false),
+            ("ProvisionedThroughputExceededException", Retryable, false),
+            ("TransactionInProgressException", Retryable, false),
+            ("RequestLimitExceeded", Retryable, false),
+            ("BandwidthLimitExceeded", Retryable, false),
+            ("LimitExceededException", Retryable, false),
+            ("RequestThrottled", Retryable, false),
+            ("SlowDown", Retryable, false),
+            ("PriorRequestNotComplete", Retryable, false),
+            ("EC2ThrottledException", Retryable, false),
+            ("RequestTimeout", Retryable, false),
+            ("RequestTimeoutException", Retryable, false),
+            ("KMS.ThrottlingException", Retryable, false),
+            ("OverLimit", Retryable, false),
+        ];
+        for (code, class, batch_shape) in rows {
+            let statuses: &[u16] = if class == Fatal { &[404] } else { &[400, 403] };
+            for &status in statuses {
                 let meta = ErrorMetadata::builder().code(code).build();
                 let e = service(ReceiveMessageError::generic(meta), status);
+                let e = call_error("ReceiveMessage", e, None);
                 assert_eq!(
-                    call_error("ReceiveMessage", e, None).class,
-                    ErrorClass::Retryable,
+                    (e.class, e.batch_shape),
+                    (class, batch_shape),
                     "{code} at {status}"
                 );
             }
+        }
+        for code in [MISSING_QUEUE, BATCH_SHAPE, REJECTED, KMS_KEY, RETRYABLE].concat() {
+            assert!(rows.iter().any(|row| row.0 == code), "{code} has no row");
         }
     }
 

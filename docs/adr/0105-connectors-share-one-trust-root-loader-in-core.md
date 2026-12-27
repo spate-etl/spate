@@ -119,7 +119,7 @@ stay one version. The behaviour is pinned by the unit tests in
 - [ADR-0081](0081-a-rejected-credential-or-tls-handshake-is-fatal-unless-throttled.md)
   — a rejected TLS handshake is fatal, and carries the `tls_reason!` text.
 - [ADR-0011](0011-msrv-and-dependency-policy.md) and
-  [INV-6](../developer/invariants.md#inv-6) — where a dependency type may appear in a
-  public signature.
+  [INV-6](../developer/invariants.md#inv-6) — where a dependency type may appear
+  in a public signature.
 - [Building a vendor client](../user/06-extending/vendor-clients.mdx#trust-roots)
   — the trust-root rule for a connector author.

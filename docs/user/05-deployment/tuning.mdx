@@ -186,11 +186,11 @@ floor of 1.
 
 Read `spate_pipeline_io_busy_ratio` before raising `io_threads`: a value that
 stays near 1 means the I/O workers are saturated
-([Metrics](../07-reference/metrics.md#pipeline--process)). It averages the last 5 minutes
-(since start while shorter) and updates every 5 seconds. A worker records its
-busy time about every 31 polls, so once the window is full a reading can be off
-by up to that much busy time: a few percent for polls under about 500 ms and
-about 10% at 1 s polls. Longer polls read late and unevenly.
+([Metrics](../07-reference/metrics.md#pipeline--process)). It averages the last
+5 minutes (since start while shorter) and updates every 5 seconds. A worker
+records its busy time about every 31 polls, so once the window is full a reading
+can be off by up to that much busy time: a few percent for polls under about 500
+ms and about 10% at 1 s polls. Longer polls read late and unevenly.
 
 ## Sink batching: `batch.max_rows` / `batch.max_bytes` / `batch.linger`
 
@@ -411,25 +411,26 @@ full queue has three causes, and they read differently:
   near zero. The shard worker is not taking chunks off the queue as fast as
   bursts arrive. The pipeline threads retry the rejected chunks, so the source
   keeps reading while the counter climbs. Raise `queue.max_bytes` to cut the
-  retries; at high rates across many threads, 256 MiB stopped the rejections
-  in the same measurements. When `spate_pipeline_io_busy_ratio`
-  stays above 0.9, raise `pipeline.io_threads` first, as the
-  [starting alerts](../07-reference/metrics.md#alerting-starting-points) say. If the
-  source also pauses here, look for another shard, in this sink or another,
+  retries; at high rates across many threads, 256 MiB stopped the rejections in
+  the same measurements. When `spate_pipeline_io_busy_ratio` stays above 0.9,
+  raise `pipeline.io_threads` first, as the
+  [starting alerts](../07-reference/metrics.md#alerting-starting-points) say. If
+  the source also pauses here, look for another shard, in this sink or another,
   whose in-flight batches sit at the cap: one shard waiting for a permit makes
-  every rejection pause at once. Otherwise a thread's pushes stayed rejected
-  for `backpressure.min_pause`, because a worker has stopped taking chunks or
-  the queue is too shallow for this many threads.
+  every rejection pause at once. Otherwise a thread's pushes stayed rejected for
+  `backpressure.min_pause`, because a worker has stopped taking chunks or the
+  queue is too shallow for this many threads.
 - **Permits busy, store keeping up on average.** In-flight batches sit at the
   cap and permit wait rises. Yet the shard's rate stays well below
   `inflight.max_per_shard` times the mean batch size (`spate_sink_batch_bytes`)
   divided by the mean write time, and write p99 is several times the median. A
   few slow writes hold every permit while rows keep arriving. Size the queue by
-  the rule above. More permits would also absorb a slow write, but the rule
-  does not cover them. First check that the permits are writing: a batch asleep
-  in retry backoff (`spate_sink_retry_backoff_seconds`) or parked on a
-  quarantined shard (`spate_sink_shard_healthy == 0`) holds its permit too. The
-  [starting alerts](../07-reference/metrics.md#alerting-starting-points) cover both.
+  the rule above. More permits would also absorb a slow write, but the rule does
+  not cover them. First check that the permits are writing: a batch asleep in
+  retry backoff (`spate_sink_retry_backoff_seconds`) or parked on a quarantined
+  shard (`spate_sink_shard_healthy == 0`) holds its permit too. The
+  [starting alerts](../07-reference/metrics.md#alerting-starting-points) cover
+  both.
 - **Rate near capacity.** In-flight batches sit at the cap and the shard's rate
   is close to that capacity, so the sink is behind. Add shards or
   `inflight.max_per_shard`. A deeper queue buys throughput here only by adding

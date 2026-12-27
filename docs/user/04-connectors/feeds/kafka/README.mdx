@@ -260,9 +260,10 @@ batch it cannot read stops the feed in the same cases.
 
 Kafka deletes a message when its topic's retention ends, whether or not the
 group has read it. A unit deleted before it is read is lost, which INV-1 places
-outside its property (see [the invariants](../../../../developer/invariants.md#inv-1)).
-A unit a worker already holds when its message is deleted keeps a bounded job
-open until the worker finishes it, and is lost if a rebalance moves it first
+outside its property (see
+[the invariants](../../../../developer/invariants.md#inv-1)). A unit a worker
+already holds when its message is deleted keeps a bounded job open until the
+worker finishes it, and is lost if a rebalance moves it first
 ([When retention deletes a unit's message](#when-retention-deletes-a-units-message)).
 A work topic whose retention outlasts the job avoids both.
 

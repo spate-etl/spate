@@ -78,6 +78,7 @@ cannot be held without a live recorder.
 - Landed in `c8973e6`.
 - [ADR-0011](0011-msrv-and-dependency-policy.md) — the dependency policy this is
   the exception to.
-- [`docs/user/07-reference/metrics.md`](../user/07-reference/metrics.md) — the taxonomy and the reserved roots.
+- [`docs/user/07-reference/metrics.md`](../user/07-reference/metrics.md) — the
+  taxonomy and the reserved roots.
 - [Instrumenting connectors](../user/06-extending/instrumenting-connectors.mdx)
   — registering a family through a `Meter`.

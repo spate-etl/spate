@@ -47,8 +47,9 @@ issued, so a read from the controller thread can pass a record the tracker has
 not heard of. That rules out the second option, and with it the statistics
 snapshot's `app_offset`, which is a stale copy of the same figure. Correcting
 the figure alone leaves the broker's group lag reporting the same offsets, which
-`docs/user/07-reference/metrics.md` calls comparable with the framework's, and a restart reading
-high until the lane is polled. Documenting the reading leaves the alert firing.
+`docs/user/07-reference/metrics.md` calls comparable with the framework's, and a
+restart reading high until the lane is polled. Documenting the reading leaves
+the alert firing.
 
 ### Consequences
 

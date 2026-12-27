@@ -87,7 +87,8 @@ rig.
 ## More information
 
 - Landed with the pull request that closes #1903.
-- [INV-6](../developer/invariants.md#inv-6) — the rule and its exceptions, stated once.
+- [INV-6](../developer/invariants.md#inv-6) — the rule and its exceptions,
+  stated once.
 - [ADR-0011](0011-msrv-and-dependency-policy.md) — the dependency policy this
   record adds an exception to.
 - [ADR-0008](0008-metrics-facade.md) — the first exception, for the `metrics`

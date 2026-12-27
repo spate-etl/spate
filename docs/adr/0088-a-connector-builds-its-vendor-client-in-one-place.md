@@ -131,8 +131,8 @@ of their own. The other connectors' construction points rest on nothing yet;
 - [ADR-0081](0081-a-rejected-credential-or-tls-handshake-is-fatal-unless-throttled.md)
   — how a client's errors are classified once it is built.
 - [ADR-0011](0011-msrv-and-dependency-policy.md) and
-  [INV-6](../developer/invariants.md) — where a vendor type may appear in a public
-  signature, unchanged by this record.
+  [INV-6](../developer/invariants.md) — where a vendor type may appear in a
+  public signature, unchanged by this record.
 - #1537 — one `spate-core` check for refusing reserved passthrough keys.
 - #1542 — where the shared TLS trust-store code lives, decided in its own
   record: [ADR-0105](0105-connectors-share-one-trust-root-loader-in-core.md).

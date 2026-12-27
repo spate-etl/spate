@@ -423,10 +423,10 @@ it.
 
 ## Redriving dead-lettered units
 
-A job with no `location` keeps running past the units in its dead-letter
-queue, which `spate_feed_dead_letter_units` counts
-([Metrics](../../../07-reference/metrics.md#feed-spate_feed_)). A unit there is read
-again only once it is moved back to the queue with SQS's dead-letter queue
+A job with no `location` keeps running past the units in its dead-letter queue,
+which `spate_feed_dead_letter_units` counts
+([Metrics](../../../07-reference/metrics.md#feed-spate_feed_)). A unit there is
+read again only once it is moved back to the queue with SQS's dead-letter queue
 redrive
 ([AWS](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-configure-dead-letter-queue-redrive.html)):
 **Start DLQ redrive** in the console, or `StartMessageMoveTask` with the
@@ -482,8 +482,8 @@ retention, counted from the unit's first send, leaves no trace, and the job ends
 completed over it. Keep a bounded job shorter than the dead-letter queue's
 retention, and alert on the dead-letter queue's depth while the job runs, which
 each instance publishes as `spate_feed_dead_letter_units`
-([Metrics](../../../07-reference/metrics.md#feed-spate_feed_)), whether or not the job
-names a `location`.
+([Metrics](../../../07-reference/metrics.md#feed-spate_feed_)), whether or not
+the job names a `location`.
 
 Give each bounded job a queue and a dead-letter queue of its own. A dead-letter
 queue that holds an earlier job's messages fails a later job as stalled, and a

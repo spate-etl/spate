@@ -6603,28 +6603,44 @@ fn a_finished_thread_drops_a_retired_lane() {
     shut_down(h);
 }
 
+/// Wait for a `poll_events` call after this one. The messages of every event
+/// delivered before this call are then on the threads' control channels.
+#[track_caller]
+fn wait_for_a_later_event_poll(h: &Harness, what: &str) {
+    let calls = h.shared.lock().unwrap().poll_timeouts.len();
+    wait_until(HANG, what, || {
+        h.shared.lock().unwrap().poll_timeouts.len() > calls
+    });
+}
+
 /// Pins that a lane-set change between skipped lanes does not carry the skip
 /// streak into the smaller rotation and park the thread while a sibling lane
 /// still holds batches.
 #[test]
 fn a_retire_between_skips_does_not_park_a_flowing_thread() {
-    let h = start_finishing(parked_options(), None, &[0, 1], || ChainMode::Ok);
+    let h = start_finishing(parked_options(), None, &[0, 1, 2], || ChainMode::Ok);
     let (reached_tx, reached_rx) = mpsc::channel();
     let (go_tx, go_rx) = mpsc::channel();
     h.shared.lock().unwrap().finished_hook = Some(FinishedHook {
-        polled: LaneId(2),
+        polled: LaneId(3),
         after: LaneId(0),
         lane: LaneId(1),
         reached: reached_tx,
         go: go_rx,
     });
-    // One lane per message, each read before the next is sent, so the
-    // thread holds the lanes in the order 0, 1, 2.
+    // The thread is held inside its first poll until every other lane is on
+    // its control channel, so it takes them in one pass and holds the lanes in
+    // the order 0, 1, 2, 3.
+    let (polling_tx, polling_rx) = mpsc::channel();
+    let (poll_tx, poll_rx) = mpsc::channel();
+    h.shared
+        .lock()
+        .unwrap()
+        .held_polls
+        .insert(LaneId(0), (polling_tx, poll_rx));
     assign(&h, &[(0, 1)]);
-    for (id, count) in [(1, 1), (2, 200)] {
-        wait_until(HANG, "the previous lane is read", || {
-            polls_of(&h, id - 1) >= 1
-        });
+    polling_rx.recv_timeout(HANG).unwrap();
+    for (id, count) in [(1, 1), (2, 1), (3, 200)] {
         h.script
             .lock()
             .unwrap()
@@ -6634,10 +6650,16 @@ fn a_retire_between_skips_does_not_park_a_flowing_thread() {
                 batches: tens(count),
             }]));
     }
+    wait_until(HANG, "every lane is delivered", || {
+        h.script.lock().unwrap().is_empty()
+    });
+    wait_for_a_later_event_poll(&h, "the last lane is sent to the thread");
+    poll_tx.send(()).unwrap();
     // The driver is inside lane 1's read straight after skipping finished
-    // lane 0, so the streak counts lane 0.
+    // lane 0, so the streak counts lane 0. Finished lane 2 comes before
+    // lane 3, so a streak carried over the retire parks the thread at lane 2.
     reached_rx.recv_timeout(HANG).unwrap();
-    assert!(h.chain.consumed.load(Ordering::Relaxed) < 2020);
+    assert!(h.chain.consumed.load(Ordering::Relaxed) < 2030);
     h.script
         .lock()
         .unwrap()
@@ -6645,15 +6667,10 @@ fn a_retire_between_skips_does_not_park_a_flowing_thread() {
     wait_until(HANG, "the retire is delivered", || {
         logged(&h, "retire-delivered")
     });
-    // A `poll_events` call after the delivering one means the retire's
-    // `DropLanes` is on the control channel.
-    let calls = h.shared.lock().unwrap().poll_timeouts.len();
-    wait_until(HANG, "the retire is sent to the thread", || {
-        h.shared.lock().unwrap().poll_timeouts.len() > calls
-    });
+    wait_for_a_later_event_poll(&h, "the retire is sent to the thread");
     go_tx.send(()).unwrap();
-    wait_until(HANG, "lane 2 is read to its end", || {
-        h.chain.consumed.load(Ordering::Relaxed) == 2020
+    wait_until(HANG, "lane 3 is read to its end", || {
+        h.chain.consumed.load(Ordering::Relaxed) == 2030
     });
     shut_down(h);
 }

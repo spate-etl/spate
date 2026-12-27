@@ -614,12 +614,15 @@ mod tests {
         );
     }
 
-    /// Pins that a line within the limit is the library's own, unparsed: a
+    /// Pins that a line at the limit is the library's own, unparsed: a
     /// rewrite changes the last digit of this number.
     #[test]
-    fn a_short_json_line_is_not_rewritten() {
-        let log = || tracing::info!(value = -1.6797147598904503, text = "a\nb", "msg");
-        assert_eq!(json_lines(log), uncut_json_lines(log));
+    fn a_json_line_at_the_limit_is_not_rewritten() {
+        let log = |pad: &str| tracing::info!(value = -1.6797147598904503, pad, "a\nb");
+        let line_feed = 1;
+        let unpadded = uncut_json_lines(|| log(""))[0].len() + line_feed;
+        let pad = "p".repeat(VALUE_MAX_CHARS - unpadded);
+        assert!(json_lines(|| log(&pad)) == uncut_json_lines(|| log(&pad)));
     }
 
     /// Pins that a line that is not a JSON object is left for the caller to
@@ -628,6 +631,8 @@ mod tests {
     fn a_line_that_does_not_parse_is_not_cut() {
         assert_eq!(cut_json_line("{\"value\":"), None);
         assert_eq!(cut_json_line("[1]"), None);
+        let refused = serde_json::from_str::<Entries>("[1]").err().unwrap();
+        assert!(refused.to_string().contains("expected a JSON object"));
     }
 
     /// Pins that a text line cuts the message, each kind of text field and a
@@ -659,10 +664,13 @@ mod tests {
         let (whole, _) = long('a', 'b');
         let half = VALUE_MAX_CHARS / 2;
         let short = linked(&["outer", "inner"]);
+        let at_limit = "c".repeat(VALUE_MAX_CHARS - "outer".len());
+        let most = linked(&["outer", &at_limit]);
         let long = linked(&["outer", &whole]);
         let lines = pretty_lines(|| {
             tracing::info!(error = &short as &(dyn std::error::Error + 'static));
             tracing::info!(error = &long as &(dyn std::error::Error + 'static));
+            tracing::info!(error = &most as &(dyn std::error::Error + 'static));
         });
         assert_eq!(
             lines[0],
@@ -674,6 +682,7 @@ mod tests {
             "{} characters",
             lines[1].chars().count()
         );
+        assert!(lines[2].ends_with(&format!(" error=outer error.sources=[{at_limit}]")));
     }
 
     /// Pins that a window past the clock's range arms the fast path, which

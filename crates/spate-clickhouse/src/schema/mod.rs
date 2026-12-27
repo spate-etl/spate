@@ -1,7 +1,7 @@
 //! Startup schema validation: fetch the target table's columns from every
 //! replica, fail fast (with a readable diff) when the row type's declared
 //! columns cannot work, and hand the encoders a parsed, struct-ordered schema
-//! for their first-record check and their wire header.
+//! for their row check and their wire header.
 //!
 //! Two moments, two checks:
 //!
@@ -11,17 +11,18 @@
 //!   inter-replica drift.
 //!   Declaration order differing from *table* order is not an error: the
 //!   `INSERT` column list maps by name.
-//! - **First record** (`check_first_record`, driven by both encoders): the
-//!   row struct's probed field names, order and type classes against the
+//! - **As values appear** ([`RowCheck`], driven by both encoders): the row
+//!   struct's recorded field names, order and type classes against the
 //!   declared columns, and a nested struct's field names against its named
 //!   `Tuple`. The type check covers a wire wrapper's scale against the
 //!   column's declared parameters (`DateTime64Millis` into `DateTime64(6)`,
-//!   or `Decimal64<4>` into `Decimal(18, 2)`, fail here). This still needs a
-//!   real record: `COLUMNS` is names and order alone, and a shape needs a
-//!   value to record. It also still catches a hand-written
-//!   `ClickHouseRowFamily` impl (see [`crate::ClickHouseRowFamily`]) or a
-//!   hand-written `Serialize` whose emission order disagrees with the
-//!   columns it declared.
+//!   or `Decimal64<4>` into `Decimal(18, 2)`, fail here). This still needs
+//!   real records: `COLUMNS` is names and order alone, and a shape needs a
+//!   value to record. The first record settles most of it, and what is inside
+//!   a `None` or an empty `Vec` waits for the first record that holds one. It
+//!   also still catches a hand-written `ClickHouseRowFamily` impl (see
+//!   [`crate::ClickHouseRowFamily`]) or a hand-written `Serialize` whose
+//!   emission order disagrees with the columns it declared.
 //!
 //! The server never sees the struct's types, only the table's, so the type
 //! check has no server-side counterpart: a `Decimal64<2>` field against a
@@ -35,7 +36,7 @@ use crate::native::leaf::{put_leb128, put_string};
 use crate::writer::ClickHouseEndpoint;
 use bytes::{Bytes, BytesMut};
 pub(crate) use probe::Wire;
-use probe::{FieldShape, Misfit, Shape, compatible};
+use probe::{FieldShape, Misfit, ProbeError, Shape, compatible};
 use serde::{Deserialize, Serialize};
 use spate_core::error::{SinkError, capped_list, cut_to};
 use spate_core::sink::REPLICAS_AT_ONCE;
@@ -103,11 +104,11 @@ pub enum SchemaError {
 }
 
 /// The validated, struct-ordered expected schema, produced by
-/// [`connect`](crate::ClickHouseSinkBuilder::connect). The encoders' first-record
-/// check and the writer's wire header read it.
+/// [`connect`](crate::ClickHouseSinkBuilder::connect). The encoders' row check
+/// and the writer's wire header read it.
 #[derive(Debug)]
 pub(crate) struct RowSchema {
-    /// Which encoder's rules the first-record check applies.
+    /// Which encoder's rules the row check applies.
     pub(crate) wire: Wire,
     pub(crate) table: String,
     /// `(column name, parsed type, raw type string)` in **struct** order.
@@ -494,10 +495,102 @@ pub(crate) async fn validate(
     }))
 }
 
-/// The first-record struct check: field names and order against the declared
-/// columns, plus class-based type compatibility per position. A nested
-/// struct's field names are held to its named `Tuple` column the same way. A
-/// mismatch fails `Fatal`, with the pre-formatted diff as its reason.
+/// One encoder's check of its rows against the table.
+///
+/// It holds the shape recorded so far and compares it each time a record adds
+/// to it, so each part of a column is compared on the first record that holds
+/// a value for it. Once every part is seen, [`check`](Self::check) is one
+/// branch.
+#[derive(Debug)]
+pub(crate) struct RowCheck {
+    /// [`Shape::Unknown`] until a record is recorded whole.
+    row: Shape,
+    /// Nothing is left to compare.
+    done: bool,
+    /// The recorded row does not match, so every record is refused.
+    refused: bool,
+}
+
+impl RowCheck {
+    /// A check that has seen no record, or one that never runs when `enabled`
+    /// is false.
+    pub(crate) fn new(enabled: bool) -> RowCheck {
+        RowCheck {
+            row: Shape::Unknown,
+            done: !enabled,
+            refused: false,
+        }
+    }
+
+    /// Compare what `row` is the first to show, before it is encoded.
+    ///
+    /// # Errors
+    ///
+    /// `Fatal` when the row does not match `schema`. Also `Fatal`, under
+    /// [`Wire::RowBinary`], when the first record is no struct or holds a type
+    /// the format cannot write. The Native encoder takes tuple rows and
+    /// refuses what it cannot write itself, so there the check stops instead.
+    ///
+    /// An error of the row's own `Serialize` is not returned: encoding the
+    /// same record meets it again and classes it.
+    #[inline]
+    pub(crate) fn check<T: Serialize + ?Sized>(
+        &mut self,
+        schema: &RowSchema,
+        row: &T,
+    ) -> Result<(), SinkError> {
+        if self.done {
+            return Ok(());
+        }
+        self.see(schema, row)
+    }
+
+    #[inline(never)]
+    fn see<T: Serialize + ?Sized>(&mut self, schema: &RowSchema, row: &T) -> Result<(), SinkError> {
+        let first = matches!(self.row, Shape::Unknown);
+        let (added, result) = probe::record(&mut self.row, row);
+        let fields = match (&mut self.row, result) {
+            // The failed record left the row unrecorded, so the next one is
+            // the first.
+            (_, Err(ProbeError::Custom(_))) if first => return Ok(()),
+            (_, Err(e)) if first => return self.unreadable(schema, &e),
+            // A later record that failed is still compared for what it added.
+            (Shape::Struct(fields), _) => fields,
+            (other, _) => {
+                let e = ProbeError::NotAStruct(probe::kind_name(other));
+                return self.unreadable(schema, &e);
+            }
+        };
+        if !added && !self.refused {
+            return Ok(());
+        }
+        self.refused = true;
+        check_row(schema, fields)?;
+        self.refused = false;
+        let types = schema.columns.iter().map(|(_, ty, _)| ty);
+        self.done = !probe::mark_open_fields(fields, types);
+        Ok(())
+    }
+
+    /// The outcome of a first record with no field shapes to compare.
+    fn unreadable(&mut self, schema: &RowSchema, e: &ProbeError) -> Result<(), SinkError> {
+        self.row = Shape::Unknown;
+        match schema.wire {
+            Wire::RowBinary => Err(SinkError::fatal(format!(
+                "schema validation could not probe the row struct: {e}"
+            ))),
+            Wire::Native => {
+                self.done = true;
+                Ok(())
+            }
+        }
+    }
+}
+
+/// Field names and order against the declared columns, plus class-based type
+/// compatibility per position. A nested struct's field names are held to its
+/// named `Tuple` column the same way. A mismatch fails `Fatal`, with the
+/// pre-formatted diff as its reason.
 ///
 /// This is not made redundant by `ClickHouseRow::COLUMNS` being a compile-time
 /// const: it compares that declared list against what the struct's `Serialize`
@@ -506,10 +599,7 @@ pub(crate) async fn validate(
 /// order, a hand-written `ClickHouseRowFamily` impl (see
 /// [`crate::ClickHouseRowFamily`]), or a nested struct, which no column list
 /// describes.
-pub(crate) fn check_first_record(
-    schema: &RowSchema,
-    fields: &[FieldShape],
-) -> Result<(), SinkError> {
+pub(crate) fn check_row(schema: &RowSchema, fields: &[FieldShape]) -> Result<(), SinkError> {
     let mut findings = Vec::new();
     if fields.len() != schema.columns.len() {
         findings.push(format!(
@@ -608,7 +698,11 @@ fn shape_desc(shape: &Shape) -> String {
         Shape::Map(k, v) => format!("Map<{}, {}>", shape_desc(k), shape_desc(v)),
         Shape::Tuple(elems) => format!(
             "({})",
-            elems.iter().map(shape_desc).collect::<Vec<_>>().join(", ")
+            elems
+                .iter()
+                .map(|e| shape_desc(&e.shape))
+                .collect::<Vec<_>>()
+                .join(", ")
         ),
         Shape::Struct(fields) => format!(
             "struct {{ {} }}",
@@ -619,9 +713,13 @@ fn shape_desc(shape: &Shape) -> String {
                 .join(", ")
         ),
         Shape::Newtype(name, _) => (*name).to_string(),
+        Shape::Variant => "enum variant".into(),
         Shape::Unknown => "_".into(),
     }
 }
+
+#[cfg(test)]
+mod check_tests;
 
 #[cfg(test)]
 mod tests {
@@ -631,14 +729,7 @@ mod tests {
     use spate_core::error::ErrorClass;
 
     fn schema(cols: &[(&str, &str)]) -> RowSchema {
-        RowSchema {
-            wire: Wire::RowBinary,
-            table: "`orders`".into(),
-            columns: cols
-                .iter()
-                .map(|(n, t)| ((*n).to_string(), typeparse::parse(t), (*t).to_string()))
-                .collect(),
-        }
+        RowSchema::from_columns(Wire::RowBinary, "`orders`", cols)
     }
 
     #[derive(Serialize)]
@@ -660,13 +751,13 @@ mod tests {
     #[test]
     fn matching_struct_passes() {
         let s = schema(&[("id", "UInt64"), ("amount", "Int64"), ("name", "String")]);
-        assert!(check_first_record(&s, &fields()).is_ok());
+        assert!(check_row(&s, &fields()).is_ok());
     }
 
-    /// The reason `check_first_record` fails `s` with, after asserting it is
+    /// The reason `check_row` fails `s` with, after asserting it is
     /// `Fatal`.
     fn mismatch(s: &RowSchema) -> String {
-        let err = check_first_record(s, &fields()).unwrap_err();
+        let err = check_row(s, &fields()).unwrap_err();
         assert_eq!(err.class(), ErrorClass::Fatal, "{err}");
         err.reason().to_owned()
     }

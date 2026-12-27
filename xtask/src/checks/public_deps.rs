@@ -95,9 +95,9 @@ fn libraries(root: &Path) -> Result<Vec<String>, Error> {
 
 /// A target directory of its own. Build scripts rerun when `RUSTC_BOOTSTRAP`
 /// changes, so in a shared one this build and the others would each undo the
-/// other's cache. An empty variable reads as an unset one.
+/// other's cache.
 fn target_dir(inherited: Option<&str>) -> PathBuf {
-    Path::new(inherited.filter(|t| !t.is_empty()).unwrap_or("target")).join("public-deps")
+    Path::new(run::cargo_target(inherited)).join("public-deps")
 }
 
 /// The build that writes one JSON file per crate. `RUSTC_BOOTSTRAP` lets a
@@ -354,6 +354,7 @@ impl Walk<'_> {
                 }
                 return Ok(());
             }
+            "extern_crate" => return self.note_crate(body, &path),
             // Rustdoc writes a copy of each blanket impl, foreign ones
             // included, on every type. The original is on its trait.
             "impl" if body["is_synthetic"] == true || !body["blanket_impl"].is_null() => {
@@ -397,7 +398,8 @@ impl Walk<'_> {
                 Ok(())
             } else {
                 Err(format!(
-                    "{item} names id {id}, which rustdoc does not describe"
+                    "{item} names an item that rustdoc's JSON leaves out (id {id}). It leaves \
+                     out a `#[doc(hidden)]` item, so document that item or hide {item} too"
                 ))
             };
         };
@@ -408,12 +410,42 @@ impl Walk<'_> {
             .external_crates
             .get(&summary.crate_id)
             .ok_or_else(|| format!("{item} names a crate rustdoc does not describe"))?;
+        self.record(krate, summary.path.join("::"), item, bound)
+    }
+
+    /// Notes the crate a `pub extern crate` re-exports. Rustdoc gives its name
+    /// and no id, so each version of a crate by that name is recorded.
+    fn note_crate(&mut self, body: &Value, item: &str) -> Result<(), String> {
+        let doc = self.doc;
+        let name = body["name"].as_str().unwrap_or_default();
+        let mut described = false;
+        for krate in doc.external_crates.values().filter(|k| k.name == name) {
+            described = true;
+            self.record(krate, name.to_owned(), item, false)?;
+        }
+        if described {
+            Ok(())
+        } else {
+            Err(format!(
+                "{item} re-exports `{name}`, a crate rustdoc does not describe"
+            ))
+        }
+    }
+
+    /// Records `foreign` when `krate` is a third-party one.
+    fn record(
+        &mut self,
+        krate: &External,
+        foreign: String,
+        item: &str,
+        bound: bool,
+    ) -> Result<(), String> {
         match self.versions.get(&krate.path) {
             Some(Origin::Workspace) => {}
             Some(Origin::Version(version)) => {
                 self.found.insert(Reference {
                     item: item.to_owned(),
-                    foreign: summary.path.join("::"),
+                    foreign,
                     krate: krate.name.clone(),
                     version: version.clone(),
                     bound,

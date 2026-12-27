@@ -369,6 +369,42 @@ fn an_item_the_root_does_not_reach_is_not_judged() {
     assert_eq!(judged(CORE, &listed), foldhash("krate::leak", API));
 }
 
+/// Rustdoc gives a re-exported crate by name, with no id. Two versions of a
+/// crate share the name, so each is judged.
+#[test]
+fn a_re_exported_crate_is_judged() {
+    let naming = |name: &str| {
+        doc(
+            &[1],
+            &[(
+                1,
+                "alias",
+                json!({"extern_crate": {"name": name, "rename": "alias"}}),
+            )],
+        )
+    };
+    assert_eq!(
+        judged(CORE, &naming("foldhash")),
+        [
+            "krate::alias names foldhash in its public API, from foldhash 0.2.0, a 0.x crate \
+             (INV-6)"
+        ]
+    );
+    assert_eq!(judged("spate-kafka", &naming("foldhash")), [""; 0]);
+    assert_eq!(judged(CORE, &naming("metrics")), [""; 0]);
+    assert_eq!(judged(CORE, &naming("core")), [""; 0]);
+    let versions: Vec<String> = read(&naming("metrics"))
+        .unwrap()
+        .into_iter()
+        .map(|r| r.version)
+        .collect();
+    assert_eq!(versions, ["0.24.6", "1.0.0"]);
+    assert_eq!(
+        read(&naming("absent")),
+        Err("krate::alias re-exports `absent`, a crate rustdoc does not describe".to_owned())
+    );
+}
+
 /// Rustdoc writes auto traits and copies of blanket impls on every type.
 #[test]
 fn a_generated_impl_is_not_judged() {
@@ -497,7 +533,12 @@ fn an_id_rustdoc_does_not_describe_is_an_error() {
     );
     assert_eq!(
         read(&returned),
-        Err("krate::f names id 999, which rustdoc does not describe".to_owned())
+        Err(
+            "krate::f names an item that rustdoc's JSON leaves out (id 999). It \
+             leaves out a `#[doc(hidden)]` item, so \
+             document that item or hide krate::f too"
+                .to_owned()
+        )
     );
 
     let implemented = |trait_id, target| {
@@ -518,7 +559,12 @@ fn an_id_rustdoc_does_not_describe_is_an_error() {
     assert_eq!(read(&implemented(FOLDHASH, boxed)), Ok(BTreeSet::new()));
     assert_eq!(
         read(&implemented(MISSING, typed(RECORD))),
-        Err("krate::Local names id 999, which rustdoc does not describe".to_owned())
+        Err(
+            "krate::Local names an item that rustdoc's JSON leaves out (id 999). It \
+             leaves out a `#[doc(hidden)]` item, so \
+             document that item or hide krate::Local too"
+                .to_owned()
+        )
     );
 }
 

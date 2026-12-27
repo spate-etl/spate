@@ -351,9 +351,14 @@ The router reproduces these sharding expressions, as ClickHouse prints them in
 | `rand()` | Each record's key hash, the value `KeyHashRouter` places by, spread over the shards by weight, as ClickHouse spreads its own `rand()` inserts. |
 
 A hash call takes at most 8 columns. A column name may be bare, in backticks
-or in double quotes. Any other expression is refused at `connect`, naming the
-expression and the forms above. Function names are case-sensitive, as they
-are in ClickHouse.
+or in double quotes. It must also be a name that a `ClickHouseRow` can use:
+letters, digits and underscores, not starting with a digit, or several such
+names joined by dots. The sink refuses a table sharded by any other column.
+`connect` refuses it when ClickHouse prints the name with an escape, as it does
+for a name that holds a backslash. `router()` refuses the rest, such as `a-b`,
+naming the column. Any other expression is refused at `connect`, naming the
+expression and the forms above. Function names are case-sensitive, as they are
+in ClickHouse.
 
 Each column the expression names must have a type the form takes:
 

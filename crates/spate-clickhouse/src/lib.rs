@@ -87,6 +87,11 @@
 //! `Serialize` impl writes them. A row struct that disagrees with its list
 //! stops the pipeline with a fatal error on the first record.
 //!
+//! Under `format: native` that check skips a row it cannot read field names
+//! from, such as a tuple struct or a row holding a sequence of unknown length.
+//! A list in the wrong order then stores values in the wrong columns with no
+//! error. `format: rowbinary` refuses such a row.
+//!
 //! A struct nested inside a row is also written by position, and nothing
 //! checks its field names. [Row types](#row-types) has the full type mapping.
 //!
@@ -163,7 +168,7 @@
 //! | maps | LEB128 entry count + alternating key, value (`Map(K, V)`) |
 //! | newtype structs | transparent |
 //! | newtype enum variants | 1 discriminant byte (serde `variant_index`) + value (`Variant`) |
-//! | `char`, `()`, unit structs/variants, struct/tuple variants, `Option<Option<T>>` | **unsupported** — record-level error |
+//! | `char`, `()`, unit structs/variants, struct/tuple variants, `Option<Option<T>>` | **unsupported** — a fatal error on the first record, and under `format: rowbinary` a record-level error when only a later record holds one |
 //!
 //! ## Column-type coverage beyond the primitives
 //!
@@ -202,13 +207,16 @@
 //! - **`#[serde(skip)]` and `#[serde(skip_serializing)]`** — the derive leaves
 //!   the field out of the column list, and serde leaves it out of the row. A
 //!   hand-written list that still names the field is a fatal error on the
-//!   first record. So is a skip in a nested struct, when the `Tuple` has that
-//!   element.
+//!   first record. Leave neither attribute on a nested struct's field when the
+//!   `Tuple` has that element. The first record is a fatal error if it holds a
+//!   value of the struct. If its `Vec` or map is empty there, the check passes,
+//!   and under `format: rowbinary` later rows can be stored with wrong values
+//!   and no error.
 //! - **`#[serde(skip_serializing_if = "...")]`** — the derive refuses it. A
 //!   skipped value leaves that one row short, so later values line up with the
-//!   wrong column. The check on the first record misses this
-//!   when the value is present there, which a hand-written list or a nested
-//!   struct allows. Use an `Option<T>` field against a `Nullable` column
+//!   wrong column. A hand-written list or a nested struct lets the attribute
+//!   through, and the check on the first record then misses it unless the value
+//!   is skipped there. Use an `Option<T>` field against a `Nullable` column
 //!   instead.
 //! - **`#[serde(flatten)]`** — the derive refuses it. On a row with a
 //!   hand-written list it is a fatal error on the first record. Write the
@@ -217,10 +225,11 @@
 //!   the tag as a phantom string column. Map enums to an explicit integer or
 //!   `String` column, or use a newtype-variant `Variant` (below).
 //!
-//! A hand-written `Serialize` impl must write as many fields as it declares. A
-//! short first record is a fatal error. A short record after it is a
-//! record-level error under `format: rowbinary`, and fatal under
-//! `format: native`.
+//! A row's hand-written `Serialize` impl must write one field per listed
+//! column. Any other number is a fatal error on the first record. It must also
+//! write as many fields as it declares to serde. Under `format: rowbinary` a
+//! difference between those two is a record-level error, and
+//! `format: native` does not check it.
 //!
 //! ## `Variant` discriminant ordering
 //!

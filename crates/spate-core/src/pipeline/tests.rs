@@ -17,7 +17,7 @@ use crate::error::{ErrorClass, SinkError, SourceError};
 use crate::feed::memory::MemoryFeed;
 use crate::framing::FramingContract;
 use crate::metrics::names;
-use crate::ops::tests::VecEncoder;
+use crate::ops::tests::{VecEncoder, drain_rows};
 use crate::ops::{PushOutcome, RunnableChain, sealed::Sealed};
 use crate::pipeline::controller::{wait_barrier, wait_drivers};
 use crate::pipeline::runtime::{PipelineRuntime, default_thread_count, metrics_settings};
@@ -10765,6 +10765,242 @@ fn an_assignment_over_a_blocked_lane_counts_a_timeout() {
         h.shared.lock().unwrap().flush_commits_calls > 0
     });
     assert_eq!(timeouts_at_exit(h, &handle, name), Some(1.0));
+}
+
+// ------------------------------------- a revocation during a not-ready hold --
+
+/// A run whose one thread holds a batch as not ready, on a frozen stop clock.
+struct HeldRevocation {
+    name: &'static str,
+    h: Harness,
+    handle: crate::metrics::MetricsHandle,
+    answers: Arc<AtomicUsize>,
+    end: Arc<Mutex<Option<HoldEnd>>>,
+}
+
+impl HeldRevocation {
+    /// Assign lane 0 on partition 0, whose batch the thread holds, and
+    /// `others` beside it. Returns once the thread holds the batch.
+    fn start(name: &'static str, others: Vec<LaneSpec>) -> HeldRevocation {
+        let answers = Arc::new(AtomicUsize::new(0));
+        let end = Arc::new(Mutex::new(None));
+        let mode = (Arc::clone(&answers), Arc::clone(&end));
+        let clock = crate::clock::TestClock::frozen();
+        let (h, handle) = start_revoking(name, &clock, move |shared, log| FakeChain {
+            shared,
+            log,
+            mode: ChainMode::NotReady {
+                answers: Arc::clone(&mode.0),
+                end: Arc::clone(&mode.1),
+            },
+            batches_seen: 0,
+        });
+        let mut lanes = vec![lane(0, 0, std::slice::from_ref(&(0..10)))];
+        lanes.extend(others);
+        h.script.lock().unwrap().push_back(Script::Assign(lanes));
+        let held = HeldRevocation {
+            name,
+            h,
+            handle,
+            answers,
+            end,
+        };
+        held.wait_for_answers(1);
+        held
+    }
+
+    /// Wait for `n` more not-ready answers.
+    fn wait_for_answers(&self, n: usize) {
+        let target = self.answers.load(Ordering::Relaxed) + n;
+        wait_until(HANG, "not-ready answers", || {
+            self.answers.load(Ordering::Relaxed) >= target
+        });
+    }
+
+    fn script(&self, event: Script) {
+        self.h.script.lock().unwrap().push_back(event);
+    }
+
+    /// Revoke `lane`, and return once the thread has read the revocation and
+    /// still holds its batch.
+    fn revoke_through_the_hold(&self, lane: u32) {
+        self.script(Script::Revoke(vec![LaneId(lane)]));
+        wait_for_revocation_wait(&self.h);
+        // The thread reads its messages after each answer, so the second
+        // answer from here follows a read that found the revocation.
+        self.wait_for_answers(2);
+    }
+
+    fn end_hold(&self, end: HoldEnd) {
+        *self.end.lock().unwrap() = Some(end);
+    }
+
+    fn wait_for_the_revocation(&self) {
+        wait_until(HANG, "the revocation's flush", || {
+            self.h.shared.lock().unwrap().flush_commits_calls > 0
+        });
+    }
+
+    fn committed(&self) -> Option<i64> {
+        let log = self.h.shared.lock().unwrap();
+        log.committed.get(&PartitionId(0)).copied()
+    }
+
+    fn abandoned_lines(&self) -> usize {
+        warn_lines(self.h.logs.lines())
+            .iter()
+            .filter(|line| line.contains("revocation during a blocked batch; abandoning it"))
+            .count()
+    }
+
+    /// Stop the run and return the revocation timeouts it counted.
+    fn timeouts(self) -> Option<f64> {
+        timeouts_at_exit(self.h, &self.handle, self.name)
+    }
+}
+
+/// A revocation that takes the lane of a batch held as not ready ends the
+/// hold, and commits nothing for the batch.
+#[test]
+fn a_revocation_ends_the_hold_of_a_lane_it_takes() {
+    let run = HeldRevocation::start("revoked-hold", vec![]);
+    run.script(Script::Revoke(vec![LaneId(0)]));
+    run.wait_for_the_revocation();
+    assert_eq!(run.committed(), None);
+    assert_eq!(run.abandoned_lines(), 1);
+    assert_eq!(run.timeouts(), Some(0.0));
+}
+
+/// A revocation of another lane leaves a not-ready hold in place, and the
+/// drain ends once the batch is taken.
+#[test]
+fn a_revocation_of_another_lane_keeps_the_hold() {
+    let run = HeldRevocation::start("kept-hold", vec![lane(1, 1, &[])]);
+    run.revoke_through_the_hold(1);
+    run.end_hold(HoldEnd::Take);
+    run.wait_for_the_revocation();
+    assert_eq!(run.committed(), Some(10));
+    assert_eq!(run.abandoned_lines(), 0);
+    assert_eq!(run.timeouts(), Some(0.0));
+}
+
+/// A revocation that takes the held lane and leaves another lane on its
+/// partition keeps the hold, because failing the batch would stall a partition
+/// that stays assigned.
+#[test]
+fn a_revocation_that_leaves_a_lane_on_the_partition_keeps_the_hold() {
+    let run = HeldRevocation::start("kept-partition", vec![lane(1, 0, &[])]);
+    run.revoke_through_the_hold(0);
+    run.end_hold(HoldEnd::Take);
+    run.wait_for_the_revocation();
+    assert_eq!(run.committed(), Some(10));
+    assert_eq!(run.abandoned_lines(), 0);
+    assert_eq!(run.timeouts(), Some(0.0));
+}
+
+/// Messages that arrive during a not-ready hold are served in the order they
+/// were sent: a lane added and then revoked is stopped once.
+#[test]
+fn messages_read_during_a_hold_are_served_in_order() {
+    let run = HeldRevocation::start("hold-order", vec![]);
+    run.script(Script::Add(vec![lane(1, 1, &[])]));
+    run.revoke_through_the_hold(1);
+    run.end_hold(HoldEnd::Take);
+    run.wait_for_the_revocation();
+    assert_eq!(run.timeouts(), Some(0.0));
+}
+
+/// A thread that fails while it holds a batch answers the revocation and the
+/// stop it read during the hold. The stop clock is frozen, so a run that waits
+/// for a deadline never returns.
+#[test]
+fn a_hold_that_ends_fatally_answers_the_messages_it_read() {
+    for (name, end) in [
+        ("fatal-hold", HoldEnd::Fatal),
+        ("panicked-hold", HoldEnd::Panic),
+    ] {
+        let run = HeldRevocation::start(name, vec![lane(1, 1, &[])]);
+        run.revoke_through_the_hold(1);
+        run.end_hold(end);
+        joined(&run.h);
+        let report = run.h.join.join().unwrap().unwrap();
+        assert!(matches!(report.state, ExitState::Failed(_)), "{report:?}");
+        let timeouts = revocation_timeouts(&run.handle.render(), name);
+        assert_eq!(timeouts, Some(0.0), "{name}");
+    }
+}
+
+/// Passes payloads through, and answers not ready to each `wait`.
+struct HoldsWait(Arc<AtomicUsize>);
+
+impl crate::deser::Deserializer<crate::deser::Owned<Vec<u8>>> for HoldsWait {
+    fn component_type(&self) -> &str {
+        "test"
+    }
+
+    fn deserialize<'buf>(
+        &mut self,
+        raw: &crate::record::RawPayload<'buf>,
+        ack: &crate::checkpoint::AckRef,
+        out: &mut dyn crate::deser::EmitRecord<'buf, Vec<u8>>,
+    ) -> Result<(), crate::error::DeserError> {
+        if raw.bytes == b"wait" {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            return Err(crate::error::DeserError::not_ready("scripted"));
+        }
+        crate::deser::BytesPassthrough.deserialize(raw, ack, out)
+    }
+}
+
+/// After a revocation abandons a batch partway, the thread's next batch
+/// delivers its own records alone. The batch is held at its second payload, so
+/// a cursor left behind also shows.
+#[test]
+fn a_thread_reads_on_after_a_revocation_abandons_its_batch() {
+    let clock = crate::clock::TestClock::frozen();
+    let answers = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&answers);
+    let (queues, mut receivers) = shard_queues(1, 64);
+    let h = start_chains(
+        stop_config(REVOKE_DRAIN),
+        test_options(),
+        |_| {},
+        move |runtime, _| runtime.with_stop_clock(clock),
+        move |_, _, _| {
+            crate::ops::chain_owned(HoldsWait(Arc::clone(&counted)), "test", "main")
+                .sink(
+                    VecEncoder,
+                    crate::sink::KeyHashRouter,
+                    crate::ops::ChunkConfig::default(),
+                    queues.clone(),
+                    Arc::new(crate::backpressure::InflightBudget::new()),
+                )
+                .build()
+        },
+    );
+    let batch = |first: &[u8], second: &[u8]| vec![vec![(0, first.to_vec()), (1, second.to_vec())]];
+    assign_one_lane_scripted(&h, batch(b"one", b"wait"));
+    wait_until(HANG, "the batch is held", || {
+        answers.load(Ordering::Relaxed) > 0
+    });
+    h.script
+        .lock()
+        .unwrap()
+        .push_back(Script::Revoke(vec![LaneId(0)]));
+    assign_one_lane_scripted(&h, batch(b"three", b"four"));
+
+    let mut rows = Vec::new();
+    wait_until(HANG, "the second batch's records", || {
+        rows.extend(drain_rows(&mut receivers[0]));
+        rows.iter().any(|row| row == b"four")
+    });
+    h.shutdown.trigger();
+    joined(&h);
+    rows.extend(drain_rows(&mut receivers[0]));
+    let report = h.join.join().unwrap().unwrap();
+    assert_eq!(report.state, ExitState::Completed);
+    assert_eq!(rows, [b"one".to_vec(), b"three".to_vec(), b"four".to_vec()]);
+    assert_eq!(report.final_watermarks, [(PartitionId(0), 2)]);
 }
 
 // -------------------------------------------------- what a stop leaves --

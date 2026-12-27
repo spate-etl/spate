@@ -22,6 +22,7 @@ use crate::record::{PartitionId, RawPayload};
 use crate::sink::ShardQueues;
 use crate::source::{LaneId, PayloadBatch, SourceLane};
 use crate::telemetry::RateLimit;
+use std::collections::VecDeque;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -117,7 +118,8 @@ pub(crate) struct DriverContext<L> {
     pub source_metrics: SourceMetrics,
     /// The drain's flag, set once the drain begins: checked inside
     /// long-running inner loops (blocked-batch retries) so a wedged batch
-    /// cannot defer shutdown to the barrier timeout.
+    /// cannot defer shutdown to the barrier timeout. A revocation sets no
+    /// flag: a batch held as not ready reads it from `control`.
     pub shutdown: Arc<AtomicBool>,
     /// Drives the idle flush and, through `bp`, the minimum pause.
     pub clock: SharedClock,
@@ -210,9 +212,10 @@ pub(crate) fn run_driver<L: SourceLane>(ctx: DriverContext<L>) -> DriverExit {
     // Consecutive empty or failed lane polls since the last batch; a skipped
     // lane does not count.
     let mut empty_polls: usize = 0;
-    // A control message received while parked with no lanes (see the
-    // lane-less wait below); handled by the drain at the top of the loop.
-    let mut parked: Option<ThreadControl<L>> = None;
+    // Control messages received outside the drain at the top of the loop: by a
+    // park with nothing to poll, or by a batch held as not ready. They are
+    // older than any message still in the channel, so they are served first.
+    let mut parked: VecDeque<ThreadControl<L>> = VecDeque::new();
     // The pending-ceiling gate per owned partition: `issued` counts the
     // batches this thread registered, `advanced` is the controller's
     // retirement counter. A lane is skipped while the difference is at
@@ -226,7 +229,7 @@ pub(crate) fn run_driver<L: SourceLane>(ctx: DriverContext<L>) -> DriverExit {
         health.heartbeat(params.thread);
 
         // 1. Control messages (never block).
-        while let Some(msg) = parked.take().or_else(|| control.try_recv().ok()) {
+        while let Some(msg) = parked.pop_front().or_else(|| control.try_recv().ok()) {
             match msg {
                 ThreadControl::AddLane { lane, gate } => {
                     if let Some(gate) = gate {
@@ -442,7 +445,7 @@ pub(crate) fn run_driver<L: SourceLane>(ctx: DriverContext<L>) -> DriverExit {
         // The poll result borrows the lane's buffers, so the fatal is latched
         // here and acted on once this block ends.
         let (fatal_reported, polled_batch) = {
-            let (lane, owned) = split_for_poll(&mut lanes, lane_idx);
+            let (lane, rotation) = split_for_poll(&mut lanes, lane_idx);
             let poll_started = Stopwatch::start(&SystemClock);
             let polled = lane
                 .poll(params.max_records, lane_timeout)
@@ -472,11 +475,19 @@ pub(crate) fn run_driver<L: SourceLane>(ctx: DriverContext<L>) -> DriverExit {
                         &queues,
                         &params,
                         &events,
-                        &owned,
+                        &|| rotation.ids(),
                         &health,
                         &bp_metrics,
                         &mut pause_started,
                         &shutdown,
+                        &mut || {
+                            let seen = parked.len();
+                            parked.extend(control.try_iter());
+                            parked.range(seen..).any(|msg| {
+                                matches!(msg, ThreadControl::StopLanes { lanes, .. }
+                                    if rotation.loses_polled_partition(lanes))
+                            })
+                        },
                     );
                     source_metrics.batch(counting.records, counting.bytes);
                     // A batch with no payloads gives the chain nothing to hold,
@@ -541,7 +552,7 @@ pub(crate) fn run_driver<L: SourceLane>(ctx: DriverContext<L>) -> DriverExit {
             // Dropping the chain closes this thread's shard-queue senders and
             // fails any parked acks (the terminal's Drop contract).
             drop(chain);
-            return park_until_shutdown(&control, lanes, &health, params.thread);
+            return park_until_shutdown(&control, parked, lanes, &health, params.thread);
         }
     }
 }
@@ -634,11 +645,11 @@ fn request_for_partition<L: SourceLane>(
 /// received message is stashed for the drain at the top of the loop.
 fn park_on_control<L>(
     control: &crossbeam_channel::Receiver<ThreadControl<L>>,
-    parked: &mut Option<ThreadControl<L>>,
+    parked: &mut VecDeque<ThreadControl<L>>,
     poll_timeout: Duration,
 ) {
     match control.recv_timeout(poll_timeout) {
-        Ok(msg) => *parked = Some(msg),
+        Ok(msg) => parked.push_back(msg),
         Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
         Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
             // The controller is gone and no message can arrive; keep the
@@ -658,16 +669,21 @@ fn prune_gates<L: SourceLane>(gates: &mut FastMap<PartitionId, GateState>, lanes
 /// by thread count, so a driver that returned early would force every
 /// fatal-initiated shutdown to burn the full drain timeout waiting on an
 /// arrival that can never come. Park here (chain already dropped, lanes
-/// released on request) until `Shutdown` arrives, then join the barrier.
+/// released on request) until `Shutdown` arrives, then join the barrier. The
+/// messages in `parked` are served before the channel's.
 fn park_until_shutdown<L: SourceLane>(
     control: &crossbeam_channel::Receiver<ThreadControl<L>>,
+    mut parked: VecDeque<ThreadControl<L>>,
     mut lanes: Vec<L>,
     health: &HealthState,
     thread: usize,
 ) -> DriverExit {
     loop {
         health.heartbeat(thread);
-        match control.recv_timeout(Duration::from_millis(50)) {
+        let next = parked
+            .pop_front()
+            .map_or_else(|| control.recv_timeout(Duration::from_millis(50)), Ok);
+        match next {
             // A lane assigned in the fatal→shutdown race: accept and drop
             // it; the failure is already latched, nothing polls it again.
             Ok(ThreadControl::AddLane { lane, .. }) => drop(lane),
@@ -703,7 +719,12 @@ fn park_until_shutdown<L: SourceLane>(
 }
 
 /// Push one batch through the chain, retrying blocked pushes with the
-/// resume cursor until the batch completes.
+/// resume cursor until the batch completes or is abandoned for replay.
+///
+/// A blocked batch is abandoned once `shutdown` is set. A batch held as not
+/// ready is also abandoned once `revoked` reports that a revocation takes its
+/// partition. A batch blocked on capacity is not, because the drain's flush
+/// waits on the same full queue.
 ///
 /// The batch borrows the lane's buffers, so the retry loop must hold it.
 /// While blocked, the loop records each rejection with the backpressure
@@ -729,6 +750,7 @@ fn drive_batch(
     bp_metrics: &BackpressureMetrics,
     pause_started: &mut Option<Stopwatch>,
     shutdown: &AtomicBool,
+    revoked: &mut dyn FnMut() -> bool,
 ) -> Result<(), FatalError> {
     // Cloned before the first push. If the chain panics the batch may be
     // in an arbitrary state, but this handle can still fail it.
@@ -746,18 +768,26 @@ fn drive_batch(
             Ok(PushOutcome::Blocked { resume_at, reason }) => {
                 debug_assert!(resume_at >= from, "resume cursor must not go backwards");
                 from = resume_at;
-                // Abandon a batch that cannot unblock rather than hold shutdown
-                // to the barrier deadline; failing its acknowledgment replays
-                // the data after restart.
-                if shutdown.load(Ordering::Relaxed) {
+                // Abandon a batch that cannot unblock rather than hold a
+                // shutdown or a revocation to its deadline.
+                let cause = if shutdown.load(Ordering::Relaxed) {
+                    Some("shutdown")
+                } else if reason == BlockReason::NotReady && revoked() {
+                    Some("revocation")
+                } else {
+                    None
+                };
+                if let Some(cause) = cause {
                     tracing::warn!(
                         thread = params.thread,
-                        "shutdown during a blocked batch; abandoning it for replay"
+                        "{cause} during a blocked batch; abandoning it for replay"
                     );
+                    // The failed acknowledgment keeps the batch's positions
+                    // uncommitted, so its records are read again.
                     ack.fail();
                     // Discard the chain's mid-batch cursor and not-ready stash;
-                    // otherwise the Shutdown-triggered flush trips the resume
-                    // asserts or replays the stale payload.
+                    // otherwise the drain's flush or the next batch trips the
+                    // resume asserts or replays the stale payload.
                     chain.abandon_batch();
                     return Ok(());
                 }
@@ -943,33 +973,58 @@ fn idle_flush(
     }
 }
 
-/// The lane at `idx`, borrowed for its poll, and a function that lists every
-/// lane's ID in rotation order.
+/// A thread's lanes in rotation order while one of them is polled.
 ///
-/// The poll's batch holds the lane mutably, so a transition raised while the
-/// batch is pushed reads the other lanes through this split, and only when it
-/// fires.
+/// The poll's batch holds its lane mutably, so code that runs while the batch
+/// is pushed reads the lanes through this split.
+struct Rotation<'a, L> {
+    before: &'a [L],
+    polled: (LaneId, PartitionId),
+    after: &'a [L],
+}
+
+impl<L: SourceLane> Rotation<'_, L> {
+    /// Every lane's ID.
+    fn ids(&self) -> Vec<LaneId> {
+        self.before
+            .iter()
+            .map(SourceLane::id)
+            .chain(std::iter::once(self.polled.0))
+            .chain(self.after.iter().map(SourceLane::id))
+            .collect()
+    }
+
+    /// Whether stopping `stop` leaves this thread no lane on the polled lane's
+    /// partition.
+    ///
+    /// Failing a batch stalls its partition for as long as the partition stays
+    /// assigned, so a revocation that leaves a lane on it does not count.
+    fn loses_polled_partition(&self, stop: &[LaneId]) -> bool {
+        let (polled, partition) = self.polled;
+        stop.contains(&polled)
+            && self
+                .before
+                .iter()
+                .chain(self.after)
+                .filter(|l| l.partition() == partition)
+                .all(|l| stop.contains(&l.id()))
+    }
+}
+
+/// The lane at `idx`, borrowed for its poll, and the rotation it is part of.
 ///
 /// # Panics
 ///
 /// When `idx` is not below `lanes.len()`.
-fn split_for_poll<L: SourceLane>(
-    lanes: &mut [L],
-    idx: usize,
-) -> (&mut L, impl Fn() -> Vec<LaneId> + '_) {
+fn split_for_poll<L: SourceLane>(lanes: &mut [L], idx: usize) -> (&mut L, Rotation<'_, L>) {
     let (before, rest) = lanes.split_at_mut(idx);
     let (lane, after) = rest.split_first_mut().expect("idx is below lanes.len()");
-    let polled = lane.id();
-    let (before, after): (&[L], &[L]) = (before, after);
-    let ids = move || {
-        before
-            .iter()
-            .map(SourceLane::id)
-            .chain(std::iter::once(polled))
-            .chain(after.iter().map(SourceLane::id))
-            .collect()
+    let rotation = Rotation {
+        before,
+        polled: (lane.id(), lane.partition()),
+        after,
     };
-    (lane, ids)
+    (lane, rotation)
 }
 
 /// Whether every shard queue of every installed sink is at or below `ratio`
@@ -1755,10 +1810,10 @@ mod tests {
     fn split_for_poll_lists_every_lane_at_every_split() {
         let mut held = lanes(&[0, 1, 2]);
         for idx in 0..held.len() {
-            let (lane, ids) = split_for_poll(&mut held, idx);
+            let (lane, rotation) = split_for_poll(&mut held, idx);
             assert_eq!(lane.id(), LaneId(u32::try_from(idx).unwrap()));
             assert_eq!(
-                ids(),
+                rotation.ids(),
                 vec![LaneId(0), LaneId(1), LaneId(2)],
                 "split at {idx}"
             );

@@ -406,6 +406,7 @@ mod tests {
     use super::*;
     use crate::sink::context::tests::on_test_clock;
     use crate::sink::frame::write_message;
+    use crate::testutil::codes_where;
     use crate::testutil::meter::runtime_meter;
     use spate_core::clock::tokio::SystemClock as IoSystemClock;
     use spate_core::error::ErrorClass;
@@ -422,56 +423,16 @@ mod tests {
         )
     }
 
+    /// Pins that a failed produce keeps the class the producer table gives
+    /// its code, whatever remedy its reason adds.
     #[test]
-    fn classify_table() {
-        use RDKafkaErrorCode as C;
-        let fatal = [
-            C::UnknownTopicOrPartition,
-            C::TopicAuthorizationFailed,
-            C::ClusterAuthorizationFailed,
-            C::Authentication,
-            C::SaslAuthenticationFailed,
-            C::InvalidRequiredAcks,
-            C::MessageSizeTooLarge,
-            C::PolicyViolation,
-            C::InvalidTopic,
-            C::Fatal,
-            C::OutOfOrderSequenceNumber,
-            C::InvalidProducerEpoch,
-            C::InvalidProducerIdMapping,
-            C::UnknownProducerId,
-            C::Fenced,
-            C::Inconsistent,
-            C::GaplessGuarantee,
-        ];
-        for code in fatal {
-            assert_eq!(
-                producer_error(Some(code), "x").class(),
-                ErrorClass::Fatal,
-                "{code:?} must be fatal"
-            );
-        }
-        let retryable = [
-            C::MessageTimedOut,
-            C::BrokerTransportFailure,
-            C::AllBrokersDown,
-            C::NotEnoughReplicas,
-            C::NotEnoughReplicasAfterAppend,
-            C::QueueFull,
-            C::PurgeQueue,
-            C::PurgeInflight,
-            C::InvalidMessage,
-            C::RequestTimedOut,
-        ];
-        for code in retryable {
-            assert_eq!(
-                producer_error(Some(code), "x").class(),
-                ErrorClass::Retryable,
-                "{code:?} must be retryable"
-            );
-        }
-        // Unknown / uncoded errors stay retryable (conservative: replays
-        // duplicate, never lose).
+    fn a_produce_error_keeps_the_class_of_the_producer_table() {
+        assert_eq!(
+            codes_where(|code| {
+                producer_error(Some(code), "x").class() != classify_producer_error(Some(code))
+            }),
+            []
+        );
         assert_eq!(producer_error(None, "x").class(), ErrorClass::Retryable);
     }
 
@@ -527,28 +488,17 @@ mod tests {
         }
     }
 
-    /// A report other than a timeout keeps its code's class while a
-    /// rejection is in the window.
+    /// Pins that a rejection in the window changes the class of a timed-out
+    /// report alone.
     #[test]
     fn other_reports_keep_their_class_after_a_rejection() {
         let rejection = Some((Duration::from_secs(2), "rejected".to_owned()));
-        for (code, class) in [
-            (
-                RDKafkaErrorCode::BrokerTransportFailure,
-                ErrorClass::Retryable,
-            ),
-            (RDKafkaErrorCode::MessageSizeTooLarge, ErrorClass::Fatal),
-        ] {
-            assert_eq!(
-                report_error(Some(code), "x", rejection.clone()).class(),
-                class,
-                "{code:?}"
-            );
-        }
+        let class = |code| report_error(code, "x", rejection.clone()).class();
         assert_eq!(
-            report_error(None, "x", rejection).class(),
-            ErrorClass::Retryable
+            codes_where(|code| class(Some(code)) != classify_producer_error(Some(code))),
+            [RDKafkaErrorCode::MessageTimedOut]
         );
+        assert_eq!(class(None), ErrorClass::Retryable);
     }
 
     #[test]

@@ -618,10 +618,12 @@ pub(crate) async fn bounded<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::classify_consumer_error;
     use crate::feed::config::Trusted;
+    use crate::testutil::codes_where;
     use RDKafkaErrorCode as C;
     use spate_core::clock::TestClock;
-    use spate_core::error::ConnectErrorKind;
+    use spate_core::error::{ConnectErrorKind, ErrorClass};
     use spate_test::{HANG, wait_until};
     use std::sync::mpsc;
 
@@ -1169,6 +1171,31 @@ mod tests {
                 other => panic!("{code:?}: expected unavailable, got {other:?}"),
             }
         }
+    }
+
+    /// Pins the codes that refuse a metadata read: one reports the topic as
+    /// missing, and the rest are the codes the consumer table calls fatal
+    /// before startup.
+    #[test]
+    fn a_metadata_read_is_refused_on_exactly_these_codes() {
+        let failed = |code| {
+            let mut admin = Scripted::all();
+            admin
+                .metadata_errors
+                .insert(WORK.to_owned(), AdminError::new(code, "failed"));
+            run(&admin).unwrap_err()
+        };
+        assert_eq!(
+            codes_where(|code| failed(code).reason().contains("does not exist")),
+            [C::UnknownTopicOrPartition]
+        );
+        assert_eq!(
+            codes_where(|code| {
+                (failed(code).kind() == ConnectErrorKind::Refused)
+                    != (classify_consumer_error(code, false) == ErrorClass::Fatal)
+            }),
+            [C::UnknownTopicOrPartition]
+        );
     }
 
     /// Pins the text a refused and an unavailable read render, with the
@@ -1751,10 +1778,12 @@ mod tests {
         for code in [unusable, unanswered] {
             assert_eq!(next_slice(code, Duration::ZERO), Next::Expired, "{code:?}");
         }
-        for code in [C::Fail, C::TopicAuthorizationFailed, C::LeaderNotAvailable] {
-            for left in [left, Duration::ZERO] {
-                assert_eq!(next_slice(code, left), Next::Fail, "{code:?} {left:?}");
-            }
+        for left in [left, Duration::ZERO] {
+            assert_eq!(
+                codes_where(|code| next_slice(code, left) != Next::Fail),
+                [unusable, unanswered],
+                "{left:?}"
+            );
         }
     }
 

@@ -1,11 +1,13 @@
 //! Shared test fixtures: librdkafka statistics values, a refused broker
 //! address, a broker that refuses a SASL login, a raised fatal error, a stop
-//! on a librdkafka log line and a TLS rejection longer than a quote.
+//! on a librdkafka log line, a TLS rejection longer than a quote and a sweep of
+//! librdkafka's error codes.
 
 use crate::context::SourceContext;
 use rdkafka::bindings::rd_kafka_resp_err_t as RespErr;
 use rdkafka::client::{Client, ClientContext};
 use rdkafka::consumer::{BaseConsumer, Consumer as _};
+use rdkafka::error::RDKafkaErrorCode;
 use rdkafka::statistics::{Broker, Window};
 use spate_test::HANG;
 use std::ffi::CStr;
@@ -29,6 +31,15 @@ pub(crate) mod topics;
 pub(crate) mod wire;
 
 pub(crate) use spate_test_support::{assert_returns, returns_within};
+
+/// Every error code librdkafka defines that `keep` accepts, in numeric order.
+pub(crate) fn codes_where(keep: impl Fn(RDKafkaErrorCode) -> bool) -> Vec<RDKafkaErrorCode> {
+    (i16::MIN..=i16::MAX)
+        .filter_map(|n| RespErr::try_from(i32::from(n)).ok())
+        .map(RDKafkaErrorCode::from)
+        .filter(|&code| keep(code))
+        .collect()
+}
 
 /// The error callback's text for a TLS handshake a broker with a long name
 /// rejected, whose alert number falls past [`REPLY_TEXT_MAX_CHARS`]

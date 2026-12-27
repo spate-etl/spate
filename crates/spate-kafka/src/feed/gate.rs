@@ -1193,7 +1193,7 @@ pub(crate) fn admission(core: &Core, entry: Gating) -> Option<Write> {
     let position = st.tracker.release(entry.receipt)?;
     drop(st);
     tracing::warn!(
-        unit = entry.unit.id,
+        unit = write::shown_id(&entry.unit.id),
         attempts = count,
         "a unit's recorded attempts reached the attempt cap; writing it to the dead-letter \
          topic unread"

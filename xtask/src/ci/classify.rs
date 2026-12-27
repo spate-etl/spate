@@ -210,11 +210,12 @@ pub(crate) fn is_macos_input(path: &str) -> bool {
 }
 
 /// Files that can change whether a release assembles: the release workflows,
-/// the action that installs its tools, its xtask sequence, and the changelog
-/// code that sequence calls to build the release section. The selector's
-/// own files and the workflow holding the rehearsal job are included, so a
-/// change to either runs the rehearsal on its pull request. An edit that drops
-/// those entries deselects its own pull request, so
+/// the action that installs its tools, xtask's source, and the cargo-about
+/// config and template that `THIRD-PARTY.md` is generated from. xtask is listed
+/// whole because the release sequence calls code across it. The selector's own
+/// files and the workflow holding the rehearsal job are included, so a change
+/// to either runs the rehearsal on its pull request. An edit that drops those
+/// entries can deselect its own pull request, so
 /// `release_tooling_selects_the_release_rehearsal` pins the list.
 pub(crate) fn is_release_tooling(path: &str) -> bool {
     any_glob(
@@ -223,12 +224,11 @@ pub(crate) fn is_release_tooling(path: &str) -> bool {
             ".github/workflows/release.yml",
             ".github/workflows/release-build.yml",
             ".github/actions/setup-rust/*",
-            "xtask/src/release/*",
-            "xtask/src/checks/changelog.rs",
-            "xtask/src/checks/changelog/requirements.rs",
+            "xtask/src/*",
+            "about.toml",
+            "about/md.hbs",
             ".github/workflows/ci.yml",
             ".github/workflows/release-checks.yml",
-            "xtask/src/ci/*",
         ],
     )
 }
@@ -1363,8 +1363,8 @@ mod tests {
         }
     }
 
-    /// The release's own tooling and the selector that gates it select the
-    /// release rehearsal, and nothing else under `.github/` or `xtask/` does.
+    /// The release workflows, xtask's source and the attribution inputs select
+    /// the release rehearsal. Other workflows and xtask's own tests do not.
     #[test]
     fn release_tooling_selects_the_release_rehearsal() {
         for path in [
@@ -1374,6 +1374,14 @@ mod tests {
             "xtask/src/release/io.rs",
             "xtask/src/checks/changelog.rs",
             "xtask/src/checks/changelog/requirements.rs",
+            "xtask/src/checks/changelog/tests.rs",
+            "xtask/src/checks/attribution.rs",
+            "xtask/src/checks/semver_checks.rs",
+            "xtask/src/checks/adr.rs",
+            "xtask/src/commands/mod.rs",
+            "xtask/src/run.rs",
+            "about.toml",
+            "about/md.hbs",
             ".github/workflows/ci.yml",
             ".github/workflows/release-checks.yml",
             "xtask/src/ci/classify.rs",
@@ -1385,8 +1393,7 @@ mod tests {
             ".github/workflows/weekly.yml",
             ".github/workflows/site.yml",
             ".github/actions/file-issue/action.yml",
-            "xtask/src/checks/adr.rs",
-            "xtask/src/checks/changelog/tests.rs",
+            "xtask/tests/release.rs",
             "crates/spate-core/src/lib.rs",
             "docs/a.md",
         ] {

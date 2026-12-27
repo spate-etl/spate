@@ -12,7 +12,7 @@ use rdkafka::message::OwnedHeaders;
 use rdkafka::producer::{BaseRecord, ThreadedProducer};
 use spate_core::backoff::{Backoff, DEFAULT_JITTER};
 use spate_core::clock::{Clock, Stopwatch};
-use spate_core::error::ErrorClass;
+use spate_core::error::{ErrorClass, cut_to};
 use spate_core::feed::{Confirmer, Receipt, Unit};
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -22,6 +22,17 @@ use std::time::Duration;
 /// topic, the count of the delivery the copy was written from. The feed
 /// writes it for an operator and never reads it.
 pub(crate) const DELIVERIES_HEADER: &str = "spate.deliveries";
+
+/// The most characters of a unit's id a log line prints. It keeps an id that
+/// is an unencoded S3 object key whole, because such a key is at most 1,024
+/// bytes.
+pub(crate) const SHOWN_ID_CHARS: usize = 1024;
+
+/// `id` as a log line prints it. Whoever writes to the work topic picks a
+/// message's key, and only the broker's message size bounds it.
+pub(crate) fn shown_id(id: &str) -> String {
+    cut_to(id, SHOWN_ID_CHARS)
+}
 
 /// The resend schedule of a write that fails transiently: 200 ms doubling
 /// to 5 s, each wait shortened at random by up to [`DEFAULT_JITTER`] of it.
@@ -175,6 +186,12 @@ impl Move {
             started: Stopwatch::start(clock),
             backoff: RESEND_BACKOFF,
         }
+    }
+
+    /// The unit's id as a log line prints it, empty for a message that names
+    /// no unit.
+    pub(crate) fn shown_unit(&self) -> String {
+        shown_id(self.unit.as_deref().unwrap_or_default())
     }
 }
 

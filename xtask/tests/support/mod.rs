@@ -48,11 +48,19 @@ pub(crate) fn held(args: &[&str], got: &Output, code: i32, out: &str, err: &str)
 }
 
 /// Writes an executable `name` holding `body` into `dir`.
+///
+/// A shell writes the file, so no child another test starts can inherit it
+/// open for writing. Linux refuses to run a file while any process does.
 #[cfg(unix)]
 pub(crate) fn shim(dir: &Path, name: &str, body: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let path = dir.join(name);
-    std::fs::write(&path, body).unwrap();
+    let wrote = Command::new("sh")
+        .args(["-c", r#"printf %s "$1" >"$2""#, "sh", body])
+        .arg(&path)
+        .status()
+        .unwrap();
+    assert!(wrote.success(), "{}: {wrote}", path.display());
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     path
 }

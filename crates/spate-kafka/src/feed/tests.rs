@@ -18,7 +18,7 @@ use super::inflight::{Tp, offsets};
 use super::producer::FeedProducerHooks;
 use super::write::{
     self, Attempt, DELIVERIES_HEADER, Destination, Failure, Finish, Move, OutHeaders, Outgoing,
-    Tombstone, Write, WriteClass, classify_write, route,
+    SHOWN_ID_CHARS, Tombstone, Write, WriteClass, classify_write, route,
 };
 use super::{Core, Gating, KafkaFeed, KafkaFeedPublisher, Ready};
 use crate::testutil::raw::raw_config;
@@ -561,6 +561,96 @@ fn a_confirmed_move_logs_its_time_on_the_feed_clock() {
         logged.contains(
             "a failed unit was written to the retry topic unit=\"u\" deliveries=1 confirmed_in=3s"
         ),
+        "{logged}"
+    );
+}
+
+/// Pins that each line naming a unit prints an id at the bound whole and cuts
+/// a longer one there, and that a unit dead-lettered unread keeps its whole id
+/// as the key.
+#[test]
+fn a_line_naming_a_unit_cuts_a_long_id() {
+    const LINES: [&str; 5] = [
+        "writing a failed unit to the retry topic",
+        "writing a unit to the dead-letter topic at its attempt cap",
+        "a unit's recorded attempts reached the attempt cap",
+        "a failed unit was written to the retry topic",
+        "a message was written to the dead-letter topic",
+    ];
+    let kept = "é".repeat(SHOWN_ID_CHARS);
+    for (id, shown) in [
+        (kept.clone(), kept.clone()),
+        (format!("{kept}x"), format!("{kept}…")),
+    ] {
+        let feed = idle_feed();
+        let core = &feed.core;
+        core.lock().tracker.assign([tp(0)]);
+        let hand = |offset, deliveries| {
+            let mut st = core.lock();
+            let receipt = st.tracker.deliver(&tp(0), offset).unwrap();
+            let mut unit = ready(core, receipt, offset);
+            unit.unit.id.clone_from(&id);
+            unit.deliveries = deliveries;
+            st.handed.insert(receipt, unit);
+            receipt
+        };
+        let retried = hand(0, 1);
+        let capped = hand(1, core.attempt_cap.get());
+        let mut unread = gated(core, 2);
+        unread.unit.id.clone_from(&id);
+        recorded(core, &unread.identity, core.attempt_cap.get());
+        let retry = {
+            let receipt = core.lock().tracker.deliver(&tp(0), 3).unwrap();
+            let mut write = moving(core, receipt);
+            let Write::Move(moving) = &mut *write else {
+                panic!("{write:?}")
+            };
+            moving.unit = Some(id.clone());
+            write
+        };
+        let lines = spate_test::capture_logs(tracing::Level::DEBUG, || {
+            feed.fail(retried, "why").unwrap();
+            feed.fail(capped, "why").unwrap();
+            let dead = admission(core, unread).expect("moved at the cap");
+            let Write::Move(moving) = &dead else {
+                panic!("{dead:?}")
+            };
+            assert_eq!(moving.message.key.as_deref(), Some(id.as_bytes()));
+            core.settle(dead, Ok(()));
+            core.settle(*retry, Ok(()));
+        });
+        for text in LINES {
+            let line = lines.iter().find(|l| l.contains(text));
+            let line = line.unwrap_or_else(|| panic!("no line {text:?}"));
+            assert!(
+                line.contains(&format!("unit=\"{shown}\" ")),
+                "{text}: a line of {} characters",
+                line.chars().count()
+            );
+        }
+    }
+}
+
+/// Pins that the line for a dead-lettered message that names no unit has an
+/// empty id.
+#[test]
+fn a_line_for_a_message_with_no_unit_has_an_empty_id() {
+    let core = core(10);
+    let receipt = {
+        let mut st = core.lock();
+        st.tracker.assign([tp(0)]);
+        st.tracker.deliver(&tp(0), 1).unwrap()
+    };
+    let mut write = moving(&core, receipt);
+    let Write::Move(moving) = &mut *write else {
+        panic!("{write:?}")
+    };
+    moving.to = Destination::DeadLetter(Cause::NoUnit);
+    moving.unit = None;
+    let logged =
+        spate_test::capture_logs(tracing::Level::INFO, || core.settle(*write, Ok(()))).join("\n");
+    assert!(
+        logged.contains("a message was written to the dead-letter topic unit=\"\" "),
         "{logged}"
     );
 }

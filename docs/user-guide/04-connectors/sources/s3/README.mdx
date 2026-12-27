@@ -428,12 +428,12 @@ not retried. Any other TLS failure, such as a malformed message or an
 `InternalError` alert, is retried like a transport error.
 
 Any other failed listing is retried as [The lister run](#the-lister-run)
-describes, and fails the run once its attempts are spent. Any other failure to resolve or refresh credentials is retried like a
-transport error. For a read, the unit is then failed back to the feed, which
-dead-letters it at its cap. A `401` or `403` whose body is not valid UTF-8,
-from the store or from a credential service, is retried the same way, because
-the client then reports no status. Non-S3 schemes (`file://`) do not read the
-AWS environment. See
+describes, and fails the run once its attempts are spent. Any other failure to
+resolve or refresh credentials is retried like a transport error. For a read,
+the unit is then failed back to the feed, which dead-letters it at its cap. A
+`401` or `403` whose body is not valid UTF-8, from the store or from a
+credential service, is retried the same way, because the client then reports no
+status. Non-S3 schemes (`file://`) do not read the AWS environment. See
 [Securing connections](../../../03-guides/securing-connections.mdx) for the
 generic model.
 
@@ -1169,14 +1169,14 @@ first object and, for a unit of several, how many it holds. A failed run returns
 its error, so a binary that returns it from `main()` exits non-zero, and the
 next run resumes after the checkpoint.
 
-The lister tries a listing page, and each step at the job location, up to eight
-times when the failure is one that can clear, such as throttling or a lost
-connection. The waits between attempts are the ones an object read uses: up to
-200 ms at first, doubling to at most 5 s, each shortened at random by up to a
-fifth. Within each attempt `object_store` makes its own retries. Each failed
-attempt but the last logs a WARN. The eighth failure fails the run, and the
-error names the request and the count. A refusal, such as an `AccessDenied`,
-fails the run at once.
+When a listing page or a step at the job location fails for a reason that can
+clear, such as throttling or a lost connection, the lister tries it again, up to
+eight attempts in all. The waits between attempts are the ones an object read
+uses. The first is up to 200 ms and each doubles to at most 5 s, shortened at
+random by up to a fifth. Within each attempt `object_store` makes its own
+retries. Each failed attempt but the last logs a WARN. The eighth failure fails
+the run, and the error names the request and the count. A refusal, such as an
+`AccessDenied`, fails the run at once.
 
 A page asked for again carries the same continuation token, so the listing goes
 on from where it was. A store that answers every request with a throttling error

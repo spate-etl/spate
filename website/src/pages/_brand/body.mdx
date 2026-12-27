@@ -1,36 +1,35 @@
 import BrandPalette from '@site/src/components/BrandPalette';
 import {Specimen, Specimens} from '@site/src/components/BrandSpecimen';
 
-The Spate mark is the word `spate` in IBM Plex Sans, cut once by a swell. The letters above the water are ink and the letters below it take the accent. The icon is the wordmark's first letter, framed from the same artwork. Every file on this page comes from the [brand generator in the repository](https://github.com/spate-etl/spate/tree/main/website/tools/brand), and none is edited by hand.
+The Spate mark is the word `spate` in white on an orange block. The top of the block climbs one step at a time over the letters s, p, a and t, and drops back at the e. The icon is the letter s on a square with two steps. Every file on this page comes from the [brand generator in the repository](https://github.com/spate-etl/spate/tree/main/website/tools/brand), and none is edited by hand.
 
 ## Wordmark and icon
 
-The wordmark is the logo. Use it wherever the name has to be read. Use the icon where the space is square or too small for the wordmark.
+The wordmark is the logo. Use it wherever the name has to be read. Use the icon where the space is square or too small for the wordmark. One file serves light and dark grounds, because the letters are part of the drawing.
 
 <Specimens>
-  <Specimen src="/img/brand/wordmark.svg" alt="The Spate wordmark on a light ground" ground="light" caption="Wordmark, light ground" height={56} />
-  <Specimen src="/img/brand/wordmark-dark.svg" alt="The Spate wordmark on a dark ground" ground="dark" caption="Wordmark, dark ground" height={56} />
+  <Specimen src="/img/brand/wordmark.svg" alt="The Spate wordmark on a light ground" ground="light" caption="Wordmark, light ground" />
+  <Specimen src="/img/brand/wordmark.svg" alt="The Spate wordmark on a dark ground" ground="dark" caption="Wordmark, dark ground" />
 </Specimens>
 
 <Specimens>
   <Specimen src="/img/logo.svg" alt="The Spate icon on a light ground" ground="light" caption="Icon, light ground" />
-  <Specimen src="/img/logo-dark.svg" alt="The Spate icon on a dark ground" ground="dark" caption="Icon, dark ground" />
+  <Specimen src="/img/logo.svg" alt="The Spate icon on a dark ground" ground="dark" caption="Icon, dark ground" />
 </Specimens>
 
 Downloads:
 
-- [Wordmark for light grounds, SVG](/img/brand/wordmark.svg) · [Wordmark for light grounds, PNG](/img/brand/wordmark.png)
-- [Wordmark for dark grounds, SVG](/img/brand/wordmark-dark.svg) · [Wordmark for dark grounds, PNG](/img/brand/wordmark-dark.png)
-- [Icon for light grounds, SVG](/img/logo.svg) · [Icon for dark grounds, SVG](/img/logo-dark.svg)
-- [Favicon, SVG](/img/favicon.svg) · [Avatar, 512 px PNG](/img/brand/avatar.png) · [Social card, 1280 × 640 PNG](/img/brand/social-spate.png)
+- [Wordmark, SVG](/img/brand/wordmark.svg) · [Wordmark, PNG](/img/brand/wordmark.png)
+- [Icon, SVG](/img/logo.svg) · [Avatar, 512 px PNG](/img/brand/avatar.png)
+- [Social card, 1280 × 640 PNG](/img/brand/social-spate.png)
 
 ## Grayscale
 
-Where color cannot be reproduced, both portions take ink and the channel stays cut.
+Where color cannot be reproduced, the block takes ink and the letters take the ground. Each ground has its own file.
 
 <Specimens>
-  <Specimen src="/img/brand/wordmark-mono.svg" alt="The grayscale Spate wordmark on a light ground" ground="light" caption="Grayscale wordmark, light ground" height={56} />
-  <Specimen src="/img/brand/wordmark-mono-dark.svg" alt="The grayscale Spate wordmark on a dark ground" ground="dark" caption="Grayscale wordmark, dark ground" height={56} />
+  <Specimen src="/img/brand/wordmark-mono.svg" alt="The grayscale Spate wordmark on a light ground" ground="light" caption="Grayscale wordmark, light ground" />
+  <Specimen src="/img/brand/wordmark-mono-dark.svg" alt="The grayscale Spate wordmark on a dark ground" ground="dark" caption="Grayscale wordmark, dark ground" />
 </Specimens>
 
 Downloads:
@@ -38,74 +37,67 @@ Downloads:
 - [Grayscale wordmark for light grounds, SVG](/img/brand/wordmark-mono.svg) · [Grayscale wordmark for dark grounds, SVG](/img/brand/wordmark-mono-dark.svg)
 - [Grayscale icon for light grounds, SVG](/img/brand/logo-mono.svg) · [Grayscale icon for dark grounds, SVG](/img/brand/logo-mono-dark.svg)
 
-## The water
+## The block
 
-- Ink fills the letters above the water and the accent fills them below, on both grounds.
-- The water is a channel of the ground cut through the letters. It is never drawn as a line or filled with a color.
-- The water sits at one height. A height that changed with a page or a status would read as a measurement.
-- The mark takes no gradient, no fade on the part below the water, no ripples or droplets, and no animation.
-
-## Carriers
-
-A carrier is a large numeral cut by the same water: Overpass Mono SemiBold, ink above and the accent below, with the water at 0.72 of the numeral's ink height on every surface. The numeral names something the surface counts, such as the four stages of a pipeline, a section's place in a sequence, or a status code. It never states a result, a throughput or a rank, so the benchmark's social card carries none.
-
-- The social card carries `04`, for the four stages: Extract, Transform, Load and Observe.
-- The 404 page carries `404`.
-- In the slide deck, the title slide carries `04` and a section slide carries its section's ordinal.
+- The wordmark climbs three steps, and the icon climbs two. Within each drawing, every step is the same height.
+- The wordmark's steps change midway between two letters.
+- Both drawings are fixed. Steps that changed with a page or a status would read as a measurement.
+- The social card, the 404 page and the title and section slides carry a larger block that runs to the edges of the surface. Each has its own steps, sized for its layout.
+- A large numeral on the block names something the surface counts, such as a section's place in a sequence or a status code. It never states a result, a throughput or a rank. The benchmark's social card therefore carries the mark at a small size and no numeral.
 
 <Specimens>
-  <Specimen src="/img/brand/social-spate.png" alt="The Spate social card: the title One pipeline. Four stages. beside a 04 carrier" ground="dark" caption="The social card" height={200} />
+  <Specimen src="/img/brand/social-spate.png" alt="The Spate social card: the wordmark at full width under the line Write the transform. Spate owns delivery." ground="light" caption="The social card" height={200} />
 </Specimens>
 
 ## Color
 
 <BrandPalette />
 
-On the site, the accent marks data. Charts, figures and the mark take it. Links, buttons and focus rings take ink, so orange never has to be read as something to click.
+On the site, orange marks data and the brand. Charts and figures take the accent. The mark, the social cards and the 404 page take the brand color. Links, buttons and focus rings take ink, so orange never has to be read as something to click.
 
-The ratios below are computed from the token values with the WCAG 2.2 relative-luminance formula. Text has to clear 4.5:1 and a graphic 3:1. Ink and the accent never touch in the mark, because the channel of ground runs between them.
+The brand color is the same on both grounds, because the white letters on it have to stay readable.
+
+The ratios below are computed from the token values with the WCAG 2.2 relative-luminance formula. Text has to clear 4.5:1 and a graphic 3:1.
 
 | Pair | Light ground | Dark ground | Floor |
 | --- | --- | --- | --- |
 | Ink on ground: text, links and controls | 17.74 | 16.27 | 4.5 |
 | Muted text on ground | 5.96 | 6.80 | 4.5 |
 | Control border on ground | 4.54 | 5.66 | 3 |
-| Accent on ground: data and the mark below the water | 5.16 | 7.70 | 3 |
+| Accent on ground: data | 5.16 | 7.70 | 3 |
+| Brand block on ground | 5.16 | 3.44 | 3 |
+| White letters on the brand block | 5.16 | 5.16 | 4.5 |
 | Text on accent | 5.16 | 7.70 | 4.5 |
 | Diagram node on ground | 4.32 | 7.70 | 3 |
 | Diagram core on ground | 3.20 | 11.98 | 3 |
 
 ## Type
 
-The site sets text in Atkinson Hyperlegible Next and code and figures in Atkinson Hyperlegible Mono. Headings are Bold with tight tracking. Body text on a docs page is Regular at 19 px on a 1.55 line height, and 18 px on a phone.
+The site and the artwork share one typeface. Atkinson Hyperlegible Next sets text, and Atkinson Hyperlegible Mono sets code and figures. Both are under the SIL Open Font License 1.1. Headings are Bold with tight tracking. Body text on a docs page is Regular at 19 px on a 1.55 line height, and 18 px on a phone.
 
-The artwork keeps two other faces. The wordmark is IBM Plex Sans SemiBold at −0.022 em, and the carriers are Overpass Mono. Both are baked to outlines, so no asset depends on an installed font. All four faces are under the SIL Open Font License 1.1.
+The wordmark is ExtraBold. The images hold it as outlines, so none of them depends on an installed font.
 
 ## Clear space and minimum size
 
-- Clear space on every side of the wordmark and the icon equals the depth of the water: the height of the part of the `s` below it. Measured from the generated artwork, that is 0.19 of the wordmark's ink height and 7.2 units on the icon's 32-unit canvas.
-- The wordmark's ink is at least 96 px wide. Below that, use the icon.
+- Clear space on every side is at least the height of one step. That is 0.14 of the wordmark's height, and 6 units on the icon's 32-unit canvas.
+- The wordmark is at least 96 px wide. Below that, use the icon.
 - The icon is at least 16 px.
 
 ## Misuse
 
-<Specimens>
-  <Specimen src="/img/brand/misuse-recolored.svg" alt="The wordmark in blue above the water and green below it" ground="light" caption="Recolored. The mark takes ink and the accent only." height={84} />
-  <Specimen src="/img/brand/misuse-stroke.svg" alt="The uncut wordmark with a wavy orange line drawn across it" ground="light" caption="Water drawn as a line. The water is a gap in the letters." height={84} />
-  <Specimen src="/img/brand/misuse-moved.svg" alt="The wordmark with the water high across the letters" ground="light" caption="Water moved. It sits at one height." height={84} />
-  <Specimen src="/img/brand/misuse-outlined.svg" alt="The wordmark drawn as outlines" ground="light" caption="Outlined. The letters are solid." height={84} />
-  <Specimen src="/img/brand/misuse-typeface.svg" alt="The word spate set in a monospaced face and cut by water" ground="light" caption="Another typeface. The wordmark is IBM Plex Sans." height={84} />
-  <Specimen src="/img/brand/misuse-rotated.svg" alt="The wordmark tilted" ground="light" caption="Rotated. The wordmark sits level." height={84} />
-</Specimens>
-
-A shadow, a glow, a gradient or any other effect is a misuse too.
+- Do not recolor the block or the letters. Where orange is not available, use a grayscale file.
+- Do not change the steps of the wordmark or the icon.
+- Do not take the letters off the block, or outline them.
+- Do not set the word in another typeface.
+- Do not rotate, stretch or skew the mark.
+- Do not add a shadow, a glow, a gradient or any other effect.
 
 ## Slides
 
-The [Spate starter deck](/brand/spate-slides.pptx) is a PowerPoint file with title, section, content, code and closing slides on both grounds. Its text is set in IBM Plex Sans and Overpass Mono, Regular and Medium. Install both before editing it:
+The [Spate starter deck](/brand/spate-slides.pptx) is a PowerPoint file with title, section, content, code and closing slides on both grounds. Its text is set in the Regular and Bold styles of two fonts. Install the static files of both before editing it:
 
-- IBM Plex Sans: the static TTF files in `ibm-plex-sans.zip` from [IBM Plex releases on GitHub](https://github.com/IBM/plex/releases).
-- Overpass Mono: the static files from [Overpass Mono on Google Fonts](https://fonts.google.com/specimen/Overpass+Mono).
+- [Atkinson Hyperlegible Next on Google Fonts](https://fonts.google.com/specimen/Atkinson+Hyperlegible+Next)
+- [Atkinson Hyperlegible Mono on Google Fonts](https://fonts.google.com/specimen/Atkinson+Hyperlegible+Mono)
 
 ## Using the name and the mark
 

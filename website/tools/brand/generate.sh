@@ -4,7 +4,7 @@
 # uploaded to GitHub by hand.
 #
 # Everything here is derived. Do not hand-edit anything under
-# `website/static/img/brand/`, `logo.svg`, `logo-dark.svg` or `favicon.svg`.
+# `website/static/img/brand/`, `logo.svg` or `favicon.svg`.
 # Change `brandgen.py` and re-run this.
 #
 # Prerequisites: python3, and resvg + oxipng for the raster step
@@ -54,22 +54,25 @@ render "$brand/avatar.svg"           512  "$brand/avatar.png"
 render "$brand/social-spate.svg"     1280 "$brand/social-spate.png"
 render "$brand/social-benchmark.svg" 1280 "$brand/social-benchmark.png"
 render "$brand/wordmark.svg"         880  "$brand/wordmark.png"
-render "$brand/wordmark-dark.svg"    880  "$brand/wordmark-dark.png"
+# The READMEs of released versions load both names from the main branch, so both
+# stay, with the same drawing.
+render "$brand/wordmark.svg"         880  "$brand/wordmark-dark.png"
 render "$brand/apple-touch-icon.svg" 180  "$img/apple-touch-icon.png"
 
 oxipng --quiet --opt 4 --strip safe "${rendered[@]}"
 echo "optimized ${#rendered[@]} PNGs"
 
-# The starter deck places resvg renders of the wordmark and the carriers.
+# The starter deck places resvg renders of the logo and the section number.
 "$venv/bin/python" "$here/slides.py"
 
 # favicon.ico at the site root, which browsers request without being told.
-# One PNG entry per size, all from the dark-ground touch icon source.
+# One PNG entry per size, all from the icon, so the corner above the steps is
+# transparent.
 ico_sizes=(16 32 48 64 128 256)
 ico_dir="$(mktemp -d "${TMPDIR:-/tmp}/favicon.XXXXXX")"
 ico_pngs=()
 for size in "${ico_sizes[@]}"; do
-    resvg --width "$size" "$brand/apple-touch-icon.svg" "$ico_dir/$size.png"
+    resvg --width "$size" "$img/logo.svg" "$ico_dir/$size.png"
     ico_pngs+=("$ico_dir/$size.png")
 done
 oxipng --quiet --opt 4 --strip safe "${ico_pngs[@]}"

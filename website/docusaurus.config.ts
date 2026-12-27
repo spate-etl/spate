@@ -329,7 +329,6 @@ const config: Config = {
       logo: {
         alt: 'Spate',
         src: 'img/brand/wordmark.svg',
-        srcDark: 'img/brand/wordmark-dark.svg',
       },
       items: [
         ...NAV_ITEMS.map((item) => ({to: item.to, label: item.label, position: 'left' as const})),

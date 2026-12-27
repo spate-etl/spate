@@ -1,4 +1,4 @@
-import type {Page} from '@playwright/test';
+import type {Locator, Page} from '@playwright/test';
 
 import {expect, test} from '../fixtures';
 import {gotoRoute, settleColorMode} from '../helpers/navigate';
@@ -95,6 +95,63 @@ test.describe('phone menu', () => {
     const search = (await page.locator('.navbar__search-input').boundingBox())!;
     const menu = (await page.getByRole('button', {name: 'Menu', exact: true}).boundingBox())!;
     expect(search.x + search.width).toBeLessThanOrEqual(menu.x);
+  });
+});
+
+/** The header's 16px gap, less a pixel for rounding. */
+const HEADER_GAP = 15;
+
+const box = async (locator: Locator) => (await locator.boundingBox())!;
+
+test.describe('header with the wordmark', () => {
+  // 393px is the widest window in which the open search box hides the wordmark.
+  for (const width of [390, 393, 394]) {
+    test(`the open search box keeps its distance at ${width}px`, async ({page, colorMode}) => {
+      await page.setViewportSize({width, height: 844});
+      await gotoRoute(page, 'deliveryGuarantees', colorMode);
+      const search = page.locator('.navbar__search-input');
+      await search.focus();
+      // The box widens over a transition, from 46px to 144px.
+      await expect.poll(async () => (await box(search)).width).toBeGreaterThan(143);
+
+      const wordmark = page.locator('.navbar .navbar__logo img:visible').first();
+      const {x, width: wide} = await box(search);
+      if (width > 393) await expect(wordmark).toBeVisible();
+      if (await wordmark.isVisible()) {
+        const logo = await box(wordmark);
+        expect(x - (logo.x + logo.width), 'wordmark to search box').toBeGreaterThanOrEqual(HEADER_GAP);
+      }
+      const menu = await box(page.getByRole('button', {name: 'Menu', exact: true}));
+      expect(menu.x - (x + wide), 'search box to Menu').toBeGreaterThanOrEqual(HEADER_GAP);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+    });
+  }
+
+  test('the links clear the wordmark at 997px, the narrowest window that shows them', async ({page, colorMode}) => {
+    await page.setViewportSize({width: 997, height: 844});
+    await gotoRoute(page, 'deliveryGuarantees', colorMode);
+    const logo = await box(page.locator('.navbar .navbar__logo img:visible').first());
+    const links = await box(page.locator('.site-nav__links'));
+    expect(links.x - (logo.x + logo.width)).toBeGreaterThanOrEqual(HEADER_GAP);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+  });
+
+  test('the open menu fits the wordmark beside its buttons at 320px', async ({page, colorMode}) => {
+    await page.setViewportSize(REFLOW);
+    await gotoRoute(page, 'deliveryGuarantees', colorMode);
+    await page.getByRole('button', {name: 'Menu', exact: true}).click();
+    const bar = page.locator('.navbar-sidebar__brand');
+    // The menu slides in with all its parts, so this polls until it stops at the left edge.
+    await expect.poll(async () => (await box(bar)).x).toBe(0);
+    const logo = await box(bar.locator('img:visible').first());
+    const toggle = await box(bar.locator('button:visible').first());
+    const close = await box(bar.locator('.navbar-sidebar__close'));
+    const panel = await box(bar);
+    expect(toggle.x).toBeGreaterThanOrEqual(logo.x + logo.width);
+    expect(close.x).toBeGreaterThanOrEqual(toggle.x + toggle.width);
+    expect(close.x + close.width).toBeLessThanOrEqual(panel.x + panel.width);
+    expect(logo.y).toBeGreaterThanOrEqual(panel.y);
+    expect(logo.y + logo.height).toBeLessThanOrEqual(panel.y + panel.height);
   });
 });
 

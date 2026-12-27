@@ -28,13 +28,16 @@ fn nextest_line(s3: &str, kafka: &str) -> String {
 const ALL: &str = "cargo nextest run --profile docker --workspace --all-features --locked \
                    --run-ignored ignored-only";
 
-/// A selected lane without `notifications` leaves out the notification suite,
-/// and one with it runs every suite.
+/// A selected lane leaves out the suite of each capability it does not
+/// declare, and one with both runs every suite.
 #[test]
 fn integration_test_reads_the_selected_lanes_capabilities() {
     assert_eq!(
         nextest_line("garage", "apache"),
-        format!("{ALL} -E 'not (package(spate-kafka) & binary(feed_notifications))'")
+        format!(
+            "{ALL} -E 'not (package(spate-kafka) & binary(feed_notifications)) \
+             & not (package(spate-object-store) & binary(store_throttling))'"
+        )
     );
     assert_eq!(nextest_line("rgw", "apache"), ALL);
 }

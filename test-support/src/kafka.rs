@@ -808,13 +808,7 @@ impl KafkaCluster {
     /// Runs `command` on node `node` until it exits, and gives its stdout, or
     /// an error naming `what` with the exit code and both streams.
     fn run(&self, node: i32, what: &str, command: Vec<String>) -> Result<String, String> {
-        let mut exec = self
-            .node(node)
-            .exec(ExecCommand::new(command).with_cmd_ready_condition(CmdWaitFor::exit()))
-            .map_err(|e| format!("{what}: {e}"))?;
-        let stdout = container_output(exec.stdout_to_vec());
-        let stderr = container_output(exec.stderr_to_vec());
-        exec_result(what, exec.exit_code().ok().flatten(), &stdout, &stderr)
+        run_in(self.node(node), what, command)
     }
 
     fn node(&self, node: i32) -> &Container<KafkaBroker> {
@@ -884,6 +878,21 @@ fn report_on_drop(panicking: bool, report: impl FnOnce() -> String) -> Option<St
 /// resolvers answer with a not-found that Redpanda keeps for up to an hour.
 fn no_upstream_dns(host: &mut HostConfig) {
     host.dns = Some(vec![NO_UPSTREAM.to_owned()]);
+}
+
+/// Runs `command` in `container` until it exits, and gives its stdout, or an
+/// error naming `what` with the exit code and both streams.
+pub(crate) fn run_in<I: Image>(
+    container: &Container<I>,
+    what: &str,
+    command: Vec<String>,
+) -> Result<String, String> {
+    let mut exec = container
+        .exec(ExecCommand::new(command).with_cmd_ready_condition(CmdWaitFor::exit()))
+        .map_err(|e| format!("{what}: {e}"))?;
+    let stdout = container_output(exec.stdout_to_vec());
+    let stderr = container_output(exec.stderr_to_vec());
+    exec_result(what, exec.exit_code().ok().flatten(), &stdout, &stderr)
 }
 
 /// What a command `what` names gives once it ends with `code`: its stdout on

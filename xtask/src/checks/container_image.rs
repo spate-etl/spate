@@ -193,12 +193,16 @@ pub(crate) enum Capability {
     /// The Kafka feed reads this store's storage notifications, so the
     /// notification suite runs on the lane.
     Notifications,
+    /// The store refuses requests past a limit it is given, so the
+    /// throttling suite runs on the lane.
+    Throttling,
 }
 
 impl Capability {
     fn from_word(word: &str) -> Option<Capability> {
         match word {
             "notifications" => Some(Capability::Notifications),
+            "throttling" => Some(Capability::Throttling),
             _ => None,
         }
     }
@@ -1148,7 +1152,7 @@ mod tests {
         assert_eq!(primary, "rustfs");
         assert_eq!(
             lane_capabilities(&root, "s3", &primary).unwrap(),
-            [Capability::Notifications]
+            [Capability::Notifications, Capability::Throttling]
         );
     }
 

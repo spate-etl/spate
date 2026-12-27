@@ -123,6 +123,10 @@ name = "s3_store"
 required-features = ["s3", "source", "testing"]
 
 [[test]]
+name = "store_throttling"
+required-features = ["s3", "source", "testing"]
+
+[[test]]
 name = "unaddressable_keys"
 required-features = ["s3", "source", "testing"]
 

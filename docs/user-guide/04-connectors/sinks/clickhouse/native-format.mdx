@@ -74,7 +74,7 @@ and runs with
 are what the chain decodes and explodes into it. `#[derive(ClickHouseRow)]`
 generates the insert column list from its fields, and
 [columns map by name](./schema-validation.mdx#how-columns-map).
-`DateTime64Millis` declares the timestamp's scale, so the encoder's row check can
+`DateTime64Millis` declares the timestamp's scale, so the first-record check can
 hold it against the column's declared precision.
 
 `sink.encoder()` builds the encoder from the schema that sink fetched, where
@@ -99,7 +99,7 @@ it, so a `DateTime64(6)` column fed milli-scaled values silently lands wrong
 timestamps, and a `Decimal(18, 2)` column fed a `Decimal64<4>` value lands
 every row 100× too large. Declare the scale through the wrapper
 (`DateTime64Millis`, `Decimal64<2>`, …): a wrapper whose scale disagrees with
-the column fails fatally on the first record that holds a value for it. A
+the column fails fatally on the first record, before anything is inserted. A
 plain `i64` field declares no scale, so nothing can validate it and the
 mismatch stays silent.
 :::

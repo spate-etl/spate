@@ -173,9 +173,8 @@ Three checks hold the struct to the table:
   next insert as fatal, even when the new type has the same width. Under
   `format: native`, each block carries the same names and types.
 - On the first record each pipeline thread encodes, the encoder compares the
-  struct's field names, order and type classes with the fetched schema. The
-  type inside a `None` or an empty array or map is compared on the first
-  record that has a value there. A mismatch is fatal before that row is sent.
+  struct's field names, order and type classes with the fetched schema. A
+  mismatch is fatal before any batch is sent.
 
 [Schema validation](https://spate.kainth.dev/docs/user-guide/connectors/sinks/clickhouse/schema-validation)
 walks through the three checks, and

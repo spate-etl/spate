@@ -801,9 +801,8 @@ impl ClickHouseSink {
     }
 
     /// The encoder for this sink's chain. It writes the configured `format`
-    /// and checks each pipeline thread's rows against the table's columns as
-    /// [`connect`](ClickHouseSinkBuilder::connect) fetched them, from the first
-    /// record until every column has shown its type.
+    /// and checks each pipeline thread's first record against the table's
+    /// columns as [`connect`](ClickHouseSinkBuilder::connect) fetched them.
     ///
     /// Take each sink's encoder from that sink: a chain whose encoder came
     /// from a sink with another `format` sends bodies its writer cannot

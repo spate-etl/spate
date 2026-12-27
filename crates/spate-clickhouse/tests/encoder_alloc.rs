@@ -25,8 +25,6 @@ struct TestRow {
     id: u64,
     name: String,
     score: Option<f64>,
-    /// `None` on every row, so the check never sees its inner type.
-    note: Option<String>,
 }
 
 fn chunk<E: ChunkEncoder<Owned<TestRow>>>(
@@ -41,9 +39,9 @@ fn chunk<E: ChunkEncoder<Owned<TestRow>>>(
     enc.finish_chunk(buf).unwrap();
 }
 
-/// The schema check allocates while it records a type it has not seen, and
-/// nothing after that. After one warm chunk, the sink's encoder allocates what
-/// the unchecked bench encoder does, although one column never shows its type.
+/// Pins that the first-record schema check runs once per encoder: after one
+/// warm chunk, the sink's encoder allocates what the unchecked bench encoder
+/// allocates.
 #[tokio::test(flavor = "current_thread")]
 async fn a_checked_rowbinary_encoder_allocates_what_the_unchecked_one_does() {
     let mock = Mock::new();
@@ -51,7 +49,6 @@ async fn a_checked_rowbinary_encoder_allocates_what_the_unchecked_one_does() {
         ("id", "UInt64", ""),
         ("name", "String", ""),
         ("score", "Nullable(Float64)", ""),
-        ("note", "Nullable(String)", ""),
     ])));
     // The settings check that follows the schema read.
     mock.add(handlers::provide::<u8>([1u8]));
@@ -72,7 +69,6 @@ async fn a_checked_rowbinary_encoder_allocates_what_the_unchecked_one_does() {
                 id: i,
                 name: format!("row-{i}"),
                 score: (i % 3 == 0).then_some(i as f64),
-                note: None,
             })
         })
         .collect();

@@ -32,7 +32,7 @@ The values in a row carry no names, so they must follow the order of the column
 list. A row struct that derives both `Serialize` and `ClickHouseRow` always
 does. A hand-written `ClickHouseRow` or `ClickHouseRowFamily` implementation has
 to list the columns in the order the row's `Serialize` implementation writes
-them. For a row struct with named fields, the encoder's row check stops the
+them. For a row struct with named fields, the first-record check stops the
 pipeline when the two disagree.
 
 Under `format: native` the check skips a row it cannot read field names from,
@@ -57,7 +57,7 @@ is in the row types section of the
 | When | What |
 |---|---|
 | Building the sink | Every declared column exists and is insertable on **every replica of every shard**, and under `format: native` has a type Native writes; replica drift and missing tables fail with a readable diff. |
-| The first record, per pipeline thread | Struct field names, order, and a class-based type-compatibility check per position. A type the record does not show, such as the element type of an empty array, is checked on the first record that shows it. |
+| The first record, per pipeline thread | Struct field names, order, and a class-based type-compatibility check per position. |
 | Every insert, server-side | The header's column names and types against the table's. |
 
 The client-side type check is permissive about a column's *meaning* and strict
@@ -114,25 +114,19 @@ The server fills it with its type's default value, and the sink logs one
 warning at startup that lists such columns. Each list of table columns in these
 messages names at most 64, then counts the rest.
 
-**The first record** is where the struct is first compared against that schema,
-on each pipeline thread. For an ordinary `#[derive(Serialize)]` struct this agrees
+**The first record** is where the struct is compared against that schema, on
+each pipeline thread. For an ordinary `#[derive(Serialize)]` struct this agrees
 with the derived columns by construction, so in practice it is a safety net: it
 still catches a hand-written `Serialize` impl whose emission order disagrees
 with declaration order, a hand-written `ClickHouseRowFamily` implementation
 (for a borrowed record family) whose declared columns disagree with what it
 actually serializes, and — the one case that needs a real value regardless — a
-type-class mismatch, since a shape needs a value to record.
-
-An empty array, an empty map and a `None` hold no such value. The encoder checks
-the type inside them on the first record that has one, and it checks every
-element of that record. A mismatch is a fatal error that stops the pipeline
-before the mismatched row is sent. Rows encoded before it can already be in the
-table.
-
-Once the encoder has seen every type, the check costs one predictable branch per
-record. Until then it visits the columns that still have a type to show, on
-every record. A column that is always `None` or always empty keeps that cost for
-the life of the pipeline.
+type-class mismatch, since a shape needs a value to record. An array or map that
+is empty on the first record has no such value, so its element type is not
+checked, on that record or later. A mismatch is a
+fatal error that stops the pipeline before the batch is sent. Steady-state cost
+after the first record is one predictable branch, with nothing on the
+per-record hot path.
 
 **Every insert** is the server's own check, against the header. This is the one
 that survives a table altered while the pipeline is already running: the client
@@ -146,7 +140,7 @@ with every insert so a server or profile default cannot turn that check off.
 `sink.encoder::<F>()` takes its record family independently of
 `connect::<F>()`, so nothing stops naming a different row type at each call
 site; agreement holds only when the same struct names both. Getting this wrong
-is exactly what the row check catches.
+is exactly what the first-record check catches.
 
 ## Related
 

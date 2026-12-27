@@ -312,35 +312,26 @@ pub(crate) fn classify_poll_error(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testutil::codes_where;
     use crate::testutil::raw::{Raw as _, raw_config};
     use rdkafka::error::RDKafkaErrorCode as C;
 
-    /// A start the group has moved past is discarded, a permanent code stops
-    /// the run, and anything else is kept and retried.
+    /// Pins the codes that discard an offer, and that a start is fatal on
+    /// exactly the codes the consumer table calls fatal before startup.
     #[test]
-    fn classify_start_error_sorts_each_code() {
-        for (code, class) in [
-            (C::IllegalGeneration, StartFailure::Discard),
-            (C::UnknownMemberId, StartFailure::Discard),
-            (C::RebalanceInProgress, StartFailure::Discard),
-            (C::NotCoordinator, StartFailure::Retry),
-            (C::CoordinatorNotAvailable, StartFailure::Retry),
-            (C::CoordinatorLoadInProgress, StartFailure::Retry),
-            (C::RequestTimedOut, StartFailure::Retry),
-            (C::OperationTimedOut, StartFailure::Retry),
-            (C::BrokerTransportFailure, StartFailure::Retry),
-            (C::WaitingForCoordinator, StartFailure::Retry),
-            (C::LeaderNotAvailable, StartFailure::Retry),
-            (C::NotLeaderForPartition, StartFailure::Retry),
-            (C::OffsetNotAvailable, StartFailure::Retry),
-            (C::NoOffset, StartFailure::Retry),
-            (C::GroupAuthorizationFailed, StartFailure::Fatal),
-            (C::TopicAuthorizationFailed, StartFailure::Fatal),
-            (C::UnsupportedVersion, StartFailure::Fatal),
-            (C::UnknownTopicOrPartition, StartFailure::Retry),
-        ] {
-            assert_eq!(classify_start_error(code), class, "{code:?}");
-        }
+    fn a_start_error_is_discarded_or_classed_by_the_consumer_table() {
+        assert_eq!(
+            codes_where(|code| classify_start_error(code) == StartFailure::Discard),
+            [
+                C::IllegalGeneration,
+                C::UnknownMemberId,
+                C::RebalanceInProgress,
+            ]
+        );
+        assert_eq!(
+            codes_where(|code| classify_start_error(code) == StartFailure::Fatal),
+            codes_where(|code| classify_consumer_error(code, false) == ErrorClass::Fatal)
+        );
     }
 
     /// Rejected values never reach the rendered error, whatever shape
@@ -383,75 +374,118 @@ mod tests {
         );
     }
 
-    /// Permanent broker-side conditions must fail the pipeline fast, in both
-    /// the pre- and post-startup windows.
+    /// Pins every code that is fatal to a consumer. A missing topic is fatal
+    /// only after startup, because before it the broker's metadata can lag.
     #[test]
-    fn permanent_codes_classify_fatal() {
-        for code in [
-            C::TopicAuthorizationFailed,
-            C::GroupAuthorizationFailed,
-            C::ClusterAuthorizationFailed,
-            C::TransactionalIdAuthorizationFailed,
-            C::Authentication,
-            C::SaslAuthenticationFailed,
-            C::UnsupportedSASLMechanism,
-            C::IllegalSASLState,
-            C::SecurityDisabled,
-            C::InvalidTopic,
-            C::UnsupportedVersion,
-            C::UnsupportedForMessageFormat,
-            C::NotImplemented,
-            C::BadCompression,
-            C::AutoOffsetReset,
-        ] {
-            assert_eq!(
-                classify_consumer_error(code, true),
-                ErrorClass::Fatal,
-                "{code:?} after startup"
-            );
-            assert_eq!(
-                classify_consumer_error(code, false),
-                ErrorClass::Fatal,
-                "{code:?} before startup"
-            );
-        }
-    }
-
-    /// Transient conditions keep retrying.
-    #[test]
-    fn transient_codes_classify_retryable() {
-        for code in [
-            C::BrokerNotAvailable,
-            C::LeaderNotAvailable,
-            C::NotLeaderForPartition,
-            C::RequestTimedOut,
-            C::NetworkException,
-            C::CoordinatorNotAvailable,
-            C::CoordinatorLoadInProgress,
-            C::NotCoordinator,
-            C::RebalanceInProgress,
-            C::OffsetOutOfRange,
-        ] {
-            assert_eq!(
-                classify_consumer_error(code, true),
-                ErrorClass::Retryable,
-                "{code:?}"
-            );
-        }
-    }
-
-    /// A missing topic/partition is only fatal once we have already been
-    /// assigned partitions (topic deleted under a live consumer); before
-    /// that it is a metadata race the startup deadline covers.
-    #[test]
-    fn unknown_topic_is_fatal_only_after_startup() {
+    fn the_consumer_table_is_fatal_on_exactly_these_codes() {
         assert_eq!(
-            classify_consumer_error(C::UnknownTopicOrPartition, false),
-            ErrorClass::Retryable,
+            codes_where(|code| classify_consumer_error(code, false) == ErrorClass::Fatal),
+            [
+                C::BadCompression,
+                C::NotImplemented,
+                C::Authentication,
+                C::AutoOffsetReset,
+                C::InvalidTopic,
+                C::TopicAuthorizationFailed,
+                C::GroupAuthorizationFailed,
+                C::ClusterAuthorizationFailed,
+                C::UnsupportedSASLMechanism,
+                C::IllegalSASLState,
+                C::UnsupportedVersion,
+                C::UnsupportedForMessageFormat,
+                C::TransactionalIdAuthorizationFailed,
+                C::SecurityDisabled,
+                C::SaslAuthenticationFailed,
+            ]
+        );
+        assert_eq!(
+            codes_where(|code| {
+                classify_consumer_error(code, true) != classify_consumer_error(code, false)
+            }),
+            [C::UnknownTopicOrPartition]
         );
         assert_eq!(
             classify_consumer_error(C::UnknownTopicOrPartition, true),
-            ErrorClass::Fatal,
+            ErrorClass::Fatal
+        );
+    }
+
+    /// Pins every code that ends an idempotent producer.
+    #[test]
+    fn exactly_these_codes_end_an_idempotent_producer() {
+        assert_eq!(
+            codes_where(ends_idempotent_producer),
+            [
+                C::Fatal,
+                C::Inconsistent,
+                C::GaplessGuarantee,
+                C::Fenced,
+                C::ClusterAuthorizationFailed,
+                C::OutOfOrderSequenceNumber,
+                C::InvalidProducerEpoch,
+                C::InvalidProducerIdMapping,
+                C::UnknownProducerId,
+            ]
+        );
+    }
+
+    /// Pins every code that is fatal to a write: the codes that end an
+    /// idempotent producer, and the ones listed here. An error with no code
+    /// is retried.
+    #[test]
+    fn the_producer_table_adds_exactly_these_codes() {
+        let fatal = |code| classify_producer_error(Some(code)) == ErrorClass::Fatal;
+        assert_eq!(
+            codes_where(|code| fatal(code) != ends_idempotent_producer(code)),
+            [
+                C::Authentication,
+                C::UnknownTopicOrPartition,
+                C::MessageSizeTooLarge,
+                C::InvalidTopic,
+                C::InvalidRequiredAcks,
+                C::TopicAuthorizationFailed,
+                C::PolicyViolation,
+                C::SaslAuthenticationFailed,
+            ]
+        );
+        assert!(fatal(C::Fatal));
+        assert_eq!(classify_producer_error(None), ErrorClass::Retryable);
+    }
+
+    /// Pins where a poll error departs from the consumer table: a bad message
+    /// is fatal, and so is a TLS code when its text carries a rejection.
+    #[test]
+    fn a_poll_error_departs_from_the_consumer_table_on_exactly_these_codes() {
+        for after_startup in [false, true] {
+            let class = |code, text| {
+                classify_poll_error(&KafkaError::MessageConsumption(code), after_startup, text)
+            };
+            assert_eq!(
+                codes_where(|code| {
+                    class(code, None) != classify_consumer_error(code, after_startup)
+                }),
+                [C::BadMessage],
+                "after_startup: {after_startup}"
+            );
+            assert_eq!(
+                codes_where(|code| class(code, Some(ALERT_40)) != class(code, None)),
+                codes_where(|code| tls_rejection(code, ALERT_40)),
+                "after_startup: {after_startup}"
+            );
+        }
+    }
+
+    /// Pins the codes a rejection is read from: two whatever the text, and
+    /// two more when the text carries a listed TLS alert.
+    #[test]
+    fn a_rejection_is_read_from_exactly_these_codes() {
+        assert_eq!(
+            codes_where(|code| rejection(code, "")),
+            [C::Authentication, C::SaslAuthenticationFailed]
+        );
+        assert_eq!(
+            codes_where(|code| tls_rejection(code, ALERT_40)),
+            [C::BrokerTransportFailure, C::SSL]
         );
     }
 

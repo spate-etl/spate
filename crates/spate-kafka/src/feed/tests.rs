@@ -22,7 +22,7 @@ use super::write::{
 };
 use super::{Core, Gating, KafkaFeed, KafkaFeedPublisher, Ready};
 use crate::testutil::raw::raw_config;
-use crate::testutil::{assert_returns, returns_within};
+use crate::testutil::{assert_returns, codes_where, returns_within};
 use rdkafka::Offset;
 use rdkafka::error::{KafkaError, RDKafkaErrorCode as C};
 use rdkafka::message::{Header, Headers as _, OwnedHeaders};
@@ -33,6 +33,7 @@ use spate_core::config::FeedSection;
 use spate_core::error::ConnectErrorKind;
 use spate_core::feed::{Feed, FeedErrorKind, Receipt, Unit, confirmation, wake_channel};
 use spate_test::HANG;
+use std::cell::RefCell;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -279,37 +280,24 @@ fn a_message_names_a_unit_by_its_key() {
     }
 }
 
-/// Pins the write classes: an over-size message is refused, the codes the
-/// sink's table calls fatal are fatal, and a timeout, a full queue, a topic
-/// librdkafka has marked missing or no code is retried.
+/// Pins the write classes: an over-size message alone is refused, every other
+/// code the producer table calls fatal is fatal, and a topic librdkafka has
+/// marked missing or no code is retried.
 #[test]
 fn a_failed_write_is_classified_by_the_sink_table() {
+    use crate::error::classify_producer_error;
+    use spate_core::error::ErrorClass;
     assert_eq!(
-        classify_write(Some(C::MessageSizeTooLarge)),
-        WriteClass::Refused
+        codes_where(|code| classify_write(Some(code)) == WriteClass::Refused),
+        [C::MessageSizeTooLarge]
     );
-    for fatal in [
-        C::UnknownTopicOrPartition,
-        C::TopicAuthorizationFailed,
-        C::InvalidProducerEpoch,
-        C::Fatal,
-    ] {
-        assert_eq!(classify_write(Some(fatal)), WriteClass::Fatal, "{fatal:?}");
+    assert_eq!(
+        codes_where(|code| classify_write(Some(code)) != WriteClass::Retryable),
+        codes_where(|code| classify_producer_error(Some(code)) == ErrorClass::Fatal)
+    );
+    for code in [Some(C::UnknownTopic), None] {
+        assert_eq!(classify_write(code), WriteClass::Retryable, "{code:?}");
     }
-    for retryable in [
-        C::MessageTimedOut,
-        C::QueueFull,
-        C::BrokerTransportFailure,
-        C::PurgeQueue,
-        C::UnknownTopic,
-    ] {
-        assert_eq!(
-            classify_write(Some(retryable)),
-            WriteClass::Retryable,
-            "{retryable:?}"
-        );
-    }
-    assert_eq!(classify_write(None), WriteClass::Retryable);
 }
 
 /// Pins the bound on the committed-offset read: a quarter of
@@ -1086,22 +1074,14 @@ fn a_local_sasl_handshake_failure_does_not_latch_the_feed() {
 
 /// Pins that a fatal producer error stops the feed with its cause, so a
 /// later publish fails Fatal naming it, for librdkafka's fatal code and for
-/// the cause's code rdkafka reports it under.
+/// the cause's code rdkafka reports it under. Any other code stops the feed
+/// only when it reports a rejection.
 #[test]
 fn a_fatal_producer_error_latches_the_feed_with_its_cause() {
+    use crate::error::{ends_idempotent_producer, rejection};
     let text = "Failed to acquire idempotence PID from broker 127.0.0.1:9092/1: Broker: \
                 Cluster authorization failed";
-    for code in [
-        C::Fatal,
-        C::ClusterAuthorizationFailed,
-        C::OutOfOrderSequenceNumber,
-        C::InvalidProducerEpoch,
-        C::InvalidProducerIdMapping,
-        C::UnknownProducerId,
-        C::Fenced,
-        C::Inconsistent,
-        C::GaplessGuarantee,
-    ] {
+    for code in codes_where(ends_idempotent_producer) {
         let publisher = idle_publisher();
         report_error(&publisher, code, text);
         let err = publisher
@@ -1120,15 +1100,18 @@ fn a_fatal_producer_error_latches_the_feed_with_its_cause() {
             "{code:?}: {err:?}"
         );
     }
-    let publisher = idle_publisher();
-    report_error(
-        &publisher,
-        C::BrokerTransportFailure,
-        "127.0.0.1:9092/1: Disconnected",
-    );
-    assert!(
-        !publisher.core().latched(),
-        "a transport failure stopped the feed"
+    let publisher = RefCell::new(idle_publisher());
+    let latching = codes_where(|code| {
+        report_error(&publisher.borrow(), code, text);
+        let latched = publisher.borrow().core().latched();
+        if latched {
+            publisher.replace(idle_publisher());
+        }
+        latched
+    });
+    assert_eq!(
+        latching,
+        codes_where(|code| ends_idempotent_producer(code) || rejection(code, text))
     );
 }
 

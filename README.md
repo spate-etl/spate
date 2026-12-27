@@ -1,18 +1,10 @@
 <div align="center">
 
-<picture>
-  <source media="(prefers-color-scheme: dark)"
-          srcset="https://raw.githubusercontent.com/spate-etl/spate/main/website/static/img/brand/wordmark-dark.png">
-  <source media="(prefers-color-scheme: light)"
-          srcset="https://raw.githubusercontent.com/spate-etl/spate/main/website/static/img/brand/wordmark.png">
-  <img alt="spate"
-       src="https://raw.githubusercontent.com/spate-etl/spate/main/website/static/img/brand/wordmark.png"
-       width="300">
-</picture>
+<img alt="spate"
+     src="https://raw.githubusercontent.com/spate-etl/spate/main/website/static/img/brand/wordmark.png"
+     width="300">
 
 **At-least-once streaming ETL for Rust.**
-
-*spate* /speɪt/ — a river in sudden flood.
 
 [![crates.io](https://img.shields.io/crates/v/spate.svg)](https://crates.io/crates/spate)
 [![CI](https://img.shields.io/github/actions/workflow/status/spate-etl/spate/ci.yml?branch=main&label=CI)](https://github.com/spate-etl/spate/actions/workflows/ci.yml?query=branch%3Amain)

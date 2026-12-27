@@ -111,7 +111,7 @@ const config: Config = {
   url: 'https://spate.kainth.dev',
   baseUrl: '/',
   // Facts a page states that the repository, not the page, owns.
-  customFields: {...readToolchain()},
+  customFields: readToolchain(),
   organizationName,
   projectName,
   trailingSlash: false,

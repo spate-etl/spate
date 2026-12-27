@@ -103,6 +103,13 @@ pub enum NativeError {
     /// An internal invariant was violated (a bug).
     #[error("internal Native encoder error: {0}")]
     Internal(&'static str),
+    /// `#[serde(skip_serializing_if)]` left a field out, so the row is one
+    /// value short.
+    #[error(
+        "#[serde(skip_serializing_if)] left out field `{0}`: a row must write \
+         every field; use an Option<T> field against a Nullable column instead"
+    )]
+    SkippedField(&'static str),
     /// An error raised by a `Serialize` implementation.
     #[error("serialize error: {0}")]
     Custom(String),
@@ -118,7 +125,7 @@ impl NativeError {
     /// Map onto the framework's error taxonomy. A columnar encode failure is
     /// **fatal**: it poisons the pending block (columns of unequal length).
     /// A type-driven encoder fails when the row type disagrees with the
-    /// schema, which recurs for every record, or when a block grows past what
+    /// schema or skips a field, which recurs, or when a block grows past what
     /// the format can index, which a smaller chunk target avoids. Record-level skipping is
     /// not possible without a mid-block rollback, which the happy path does
     /// not pay for.

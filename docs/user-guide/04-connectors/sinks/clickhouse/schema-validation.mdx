@@ -40,11 +40,38 @@ such as a tuple struct or a row holding a sequence of unknown length. A list in
 the wrong order then stores values in the wrong columns with no error.
 `format: rowbinary` refuses such a row.
 
+### Nested structs
+
+A struct that fills a `Tuple` column is also written by position. ClickHouse
+names either all of a `Tuple`'s elements or none of them:
+
+- **Named elements**, such as `Tuple(x UInt32, y UInt32)`. The struct declares
+  the same names in the same order. The first-record check stops the pipeline at
+  the first name that differs. If a field needs another name in Rust, add
+  `#[serde(rename = "...")]`. A Rust tuple or tuple struct has no names, so it
+  fills the elements by position.
+- **Unnamed elements**, such as `Tuple(UInt32, UInt32)`. There is no name to
+  compare, so declare the fields in the order of the elements.
+
+Do not put `#[serde(skip_serializing_if = "...")]` on a nested field, because
+every element needs a value. If a struct with named fields skips one, the
+pipeline stops with a fatal error that names the field. Use an `Option<T>` field
+against a `Nullable` element instead.
+
 :::danger
-A struct nested inside the row, such as one that fills a `Tuple` column, is
-written by position. Declare its fields in the order of the `Tuple`'s elements.
-The sink does not compare their names, so two fields of the same type in the
-wrong order store each other's values with no error.
+The sink cannot see these mistakes in a nested value:
+
+- Names or types that differ inside an array, a map or a nullable value that is
+  empty on the first record.
+- Names or types that differ after the first element of an array or the first
+  entry of a map. If that first value is null or empty, nothing inside the array
+  or map is compared, even when later values are present.
+- Names that differ in a row that `format: native` cannot read field names from.
+- Names inside a type the client does not know, such as `Variant`.
+- A field that `skip_serializing_if` leaves out of a tuple struct.
+
+The first four can store wrong values with no error. The last sends the row one
+value short.
 :::
 
 Which column types each format writes is in
@@ -57,7 +84,7 @@ is in the row types section of the
 | When | What |
 |---|---|
 | Building the sink | Every declared column exists and is insertable on **every replica of every shard**, and under `format: native` has a type Native writes; replica drift and missing tables fail with a readable diff. |
-| The first record, per pipeline thread | Struct field names, order, and a class-based type-compatibility check per position. |
+| The first record, per pipeline thread | Struct field names and order, the names of a nested struct against a named `Tuple`, and a class-based type-compatibility check per position. |
 | Every insert, server-side | The header's column names and types against the table's. |
 
 The client-side type check is permissive about a column's *meaning* and strict
@@ -120,13 +147,14 @@ with the derived columns by construction, so in practice it is a safety net: it
 still catches a hand-written `Serialize` impl whose emission order disagrees
 with declaration order, a hand-written `ClickHouseRowFamily` implementation
 (for a borrowed record family) whose declared columns disagree with what it
-actually serializes, and — the one case that needs a real value regardless — a
-type-class mismatch, since a shape needs a value to record. An array or map that
-is empty on the first record has no such value, so its element type is not
-checked, on that record or later. A mismatch is a
-fatal error that stops the pipeline before the batch is sent. Steady-state cost
-after the first record is one predictable branch, with nothing on the
-per-record hot path.
+actually serializes, and the two cases that need a real value regardless: a
+type-class mismatch, and a nested struct with names that differ from its
+`Tuple`. An array or map that is empty on the first record has no such value, so
+its elements are not checked, on that record or later. The same holds for an
+`Option` that is `None`. Only the first element of an array and the first entry
+of a map are compared. A mismatch is a fatal error that stops the pipeline
+before the batch is sent. Steady-state cost after the first record is one
+predictable branch, with nothing on the per-record hot path.
 
 **Every insert** is the server's own check, against the header. This is the one
 that survives a table altered while the pipeline is already running: the client

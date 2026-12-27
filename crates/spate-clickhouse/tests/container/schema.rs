@@ -93,6 +93,8 @@ async fn schema_validation_first_record_scenarios() {
          ENGINE = MergeTree ORDER BY id",
         "CREATE TABLE dec_col (id UInt64, amount Decimal(18, 2)) \
          ENGINE = MergeTree ORDER BY id",
+        "CREATE TABLE nested_col (id UInt64, t Tuple(x UInt32, `y, (z` UInt32)) \
+         ENGINE = MergeTree ORDER BY id",
     ] {
         srv.admin.query(ddl).execute().await.expect("ddl");
     }
@@ -318,4 +320,62 @@ async fn schema_validation_first_record_scenarios() {
         .await
         .expect("write");
     assert_eq!(read_amount(3).await, "1.5");
+
+    // A nested struct is written by position, so its names are held to the
+    // Tuple's elements. The second name is one the server quotes.
+    #[derive(Clone, Serialize)]
+    struct Swapped {
+        #[serde(rename = "y, (z")]
+        y: u32,
+        x: u32,
+    }
+    #[derive(Clone, Serialize)]
+    struct Ordered {
+        x: u32,
+        #[serde(rename = "y, (z")]
+        y: u32,
+    }
+    #[derive(Clone, Serialize, ClickHouseRow)]
+    struct NestedRow<T> {
+        id: u64,
+        t: T,
+    }
+    for (format, id) in [("rowbinary", 1), ("native", 2)] {
+        let extra = format!("format: {format}");
+        let creds = credentials("default");
+        let sink =
+            sink_with::<Owned<NestedRow<Swapped>>>(&srv.url, "nested_col", &creds, &extra).await;
+        let mut encoder = sink.encoder::<Owned<NestedRow<Swapped>>>();
+        let t = Swapped { y: 20, x: 10 };
+        let err = encode_native_batch(&mut encoder, vec![NestedRow { id, t }], "nested-swap")
+            .expect_err("swapped nested fields");
+        let reason = fatal(err);
+        assert!(
+            reason.contains("nested struct field `y, (z` vs Tuple element `x` in column `t`"),
+            "{format}: {reason}"
+        );
+
+        let sink =
+            sink_with::<Owned<NestedRow<Ordered>>>(&srv.url, "nested_col", &creds, &extra).await;
+        let mut encoder = sink.encoder::<Owned<NestedRow<Ordered>>>();
+        let t = Ordered { x: 10, y: 20 };
+        let batch = encode_native_batch(
+            &mut encoder,
+            vec![NestedRow { id, t }],
+            &format!("nested-{format}"),
+        )
+        .expect("matching names");
+        sink.writer
+            .write_batch(&sink.endpoints[0][0], &batch)
+            .await
+            .expect("write");
+        let stored: (u32, u32) = srv
+            .admin
+            .query("SELECT t.x, t.`y, (z` FROM nested_col WHERE id = ?")
+            .bind(id)
+            .fetch_one()
+            .await
+            .expect("read back");
+        assert_eq!(stored, (10, 20), "{format}");
+    }
 }

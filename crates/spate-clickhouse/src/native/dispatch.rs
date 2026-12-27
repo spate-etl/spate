@@ -365,6 +365,9 @@ impl<'a> ser::SerializeStruct for Compound<'a> {
     ) -> Result<(), NativeError> {
         tuple_field(self, value)
     }
+    fn skip_field(&mut self, key: &'static str) -> Result<(), NativeError> {
+        Err(NativeError::SkippedField(key))
+    }
     fn end(self) -> Result<(), NativeError> {
         Ok(())
     }
@@ -801,6 +804,9 @@ impl<'a> ser::SerializeStruct for RowFields<'a> {
         value: &T,
     ) -> Result<(), NativeError> {
         self.next_field(value)
+    }
+    fn skip_field(&mut self, key: &'static str) -> Result<(), NativeError> {
+        Err(NativeError::SkippedField(key))
     }
     fn end(self) -> Result<(), NativeError> {
         self.finish()

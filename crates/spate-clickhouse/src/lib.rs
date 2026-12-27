@@ -92,8 +92,12 @@
 //! A list in the wrong order then stores values in the wrong columns with no
 //! error. `format: rowbinary` refuses such a row.
 //!
-//! A struct nested inside a row is also written by position, and nothing
-//! checks its field names. [Row types](#row-types) has the full type mapping.
+//! A struct nested inside a row is also written by position. When its `Tuple`
+//! column names its elements, the first-record check compares those names with
+//! the struct's fields, in order. An array, map or `Option` that is empty on
+//! that record is not checked. Only the first element of an array and the
+//! first entry of a map are compared. [Row types](#row-types) has the full
+//! type mapping.
 //!
 //! Each request body opens with a header naming those columns and the types
 //! `system.columns` reported for them, so the server checks the description
@@ -164,7 +168,7 @@
 //! | `Option<T>` (T not itself `Option`) | 1 prefix byte: `1` = NULL, `0` = value follows (`Nullable(T)`) |
 //! | `Vec<T>` / slices (seq) | LEB128 element count + elements (`Array(T)`) |
 //! | tuples, `[T; N]`, tuple structs | elements back-to-back, no length (`Tuple`, `FixedString(N)` for `[u8; N]`) |
-//! | structs | fields in **declaration order**, no header. A nested struct (`Tuple`) must declare its fields in the order of the column's elements, because their names are not compared |
+//! | structs | fields in **declaration order**, no header. A nested struct (`Tuple`) declares its fields with the names and order of the column's elements. A `Tuple` with unnamed elements takes any names |
 //! | maps | LEB128 entry count + alternating key, value (`Map(K, V)`) |
 //! | newtype structs | transparent |
 //! | newtype enum variants | 1 discriminant byte (serde `variant_index`) + value (`Variant`) |
@@ -213,10 +217,10 @@
 //!   and under `format: rowbinary` later rows can be stored with wrong values
 //!   and no error.
 //! - **`#[serde(skip_serializing_if = "...")]`** — the derive refuses it. A
-//!   skipped value leaves that one row short, so later values line up with the
-//!   wrong column. A hand-written list or a nested struct lets the attribute
-//!   through, and the check on the first record then misses it unless the value
-//!   is skipped there. Use an `Option<T>` field against a `Nullable` column
+//!   hand-written list or a nested struct lets the attribute through, and the
+//!   first record that skips a named field is then a fatal error. The sink
+//!   cannot see a field that a nested tuple struct skips, and that row is sent
+//!   one value short. Use an `Option<T>` field against a `Nullable` column
 //!   instead.
 //! - **`#[serde(flatten)]`** — the derive refuses it. On a row with a
 //!   hand-written list it is a fatal error on the first record. Write the

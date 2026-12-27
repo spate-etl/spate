@@ -4,11 +4,12 @@
 //! between shapes and parsed ClickHouse types.
 //!
 //! Shape-vs-type checking is permissive: a `u32` field may feed `UInt32`,
-//! `DateTime`, or `IPv4`, and unknown server types always pass. One hard
-//! rule applies: the `Nullable` prefix byte is a wire-format difference, so
-//! `Option`-ness must match exactly in both directions.
+//! `DateTime`, or `IPv4`, and unknown server types always pass. Two hard
+//! rules apply. The `Nullable` prefix byte is a wire-format difference, so
+//! `Option`-ness must match exactly in both directions. A nested struct's
+//! field names must equal the names of its `Tuple`'s elements, in order.
 
-use super::typeparse::ChType;
+use super::typeparse::{ChType, TupleElement};
 use serde::ser::{self, Serialize};
 use std::{fmt, ops::RangeInclusive};
 
@@ -55,8 +56,8 @@ pub(crate) enum Shape {
     /// Elements back-to-back, no length (`Tuple`, `FixedString`, and the
     /// fixed-byte wire types).
     Tuple(Vec<Shape>),
-    /// A nested struct, with the same wire as a `Tuple` and field names kept
-    /// for diagnostics.
+    /// A nested struct, with the same wire as a `Tuple`. Its field names are
+    /// compared with a named tuple's elements.
     Struct(Vec<FieldShape>),
     /// A newtype wrapper: transparent bytes, observable name (the hook
     /// for this crate's wire wrapper types).
@@ -92,6 +93,12 @@ pub(crate) enum ProbeError {
     /// `#[serde(flatten)]`, unsupported on row structs.
     #[error("#[serde(flatten)] is not supported by RowBinary rows")]
     FlattenUnsupported,
+    /// `#[serde(skip_serializing_if)]` left a field out.
+    #[error(
+        "#[serde(skip_serializing_if)] left out field `{0}`: a row must write \
+         every field; use an Option<T> field against a Nullable column instead"
+    )]
+    SkippedField(&'static str),
     /// An error raised by a `Serialize` implementation.
     #[error("serialize error: {0}")]
     Custom(String),
@@ -398,6 +405,10 @@ impl ser::SerializeStruct for StructShape {
         Ok(())
     }
 
+    fn skip_field(&mut self, key: &'static str) -> Result<(), ProbeError> {
+        Err(ProbeError::SkippedField(key))
+    }
+
     fn end(self) -> Result<Shape, ProbeError> {
         Ok(Shape::Struct(self.fields))
     }
@@ -413,9 +424,28 @@ pub(crate) enum Wire {
     Native,
 }
 
+/// Why a recorded shape cannot feed a column type.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Misfit {
+    /// The type classes differ.
+    Type,
+    /// A nested struct's field is not the `Tuple` element at its position.
+    Name {
+        /// The struct field's serialized name.
+        field: &'static str,
+        /// The element's name, as the server reported it.
+        element: String,
+    },
+}
+
 /// Class-based compatibility between a recorded shape and a parsed
-/// column type. Permissive except for the `Nullable` hard rule.
-pub(crate) fn compatible(shape: &Shape, ty: &ChType, wire: Wire) -> bool {
+/// column type. Permissive except for the `Nullable` hard rule and the names
+/// of a nested struct's fields.
+///
+/// # Errors
+///
+/// The first [`Misfit`] in field order.
+pub(crate) fn compatible(shape: &Shape, ty: &ChType, wire: Wire) -> Result<(), Misfit> {
     // LowCardinality is wire-transparent on insert.
     if let ChType::LowCardinality(inner) = ty {
         return compatible(shape, inner, wire);
@@ -426,12 +456,12 @@ pub(crate) fn compatible(shape: &Shape, ty: &ChType, wire: Wire) -> bool {
     // permissiveness applies.
     match (shape, ty) {
         (Shape::Option(inner), ChType::Nullable(t)) => return compatible(inner, t, wire),
-        (Shape::Option(_), _) | (_, ChType::Nullable(_)) => return false,
+        (Shape::Option(_), _) | (_, ChType::Nullable(_)) => return Err(Misfit::Type),
         _ => {}
     }
 
     if matches!(shape, Shape::Unknown) {
-        return true;
+        return Ok(());
     }
 
     // Unknown server types never fail validation, neither unparsed
@@ -439,18 +469,18 @@ pub(crate) fn compatible(shape: &Shape, ty: &ChType, wire: Wire) -> bool {
     // set. Failing on a type this parser has never heard of would be a
     // false positive.
     if is_unknown_type(ty) {
-        return true;
+        return Ok(());
     }
 
     // Wire wrapper newtypes carry their intended column class in the
     // name; unknown newtype names are transparent.
     if let Shape::Newtype(name, inner) = shape {
         if let Some((precision, scale)) = decimal_wrapper(name) {
-            return matches!(ty, ChType::Decimal { precision: p, scale: s }
-                if precision.contains(p) && *s == scale);
+            return fits(matches!(ty, ChType::Decimal { precision: p, scale: s }
+                if precision.contains(p) && *s == scale));
         }
         return match newtype_rule(name) {
-            Some(rule) => rule(ty),
+            Some(rule) => fits(rule(ty)),
             None => compatible(inner, ty, wire),
         };
     }
@@ -462,7 +492,7 @@ pub(crate) fn compatible(shape: &Shape, ty: &ChType, wire: Wire) -> bool {
         return compatible(shape, &equiv, wire);
     }
 
-    match shape {
+    fits(match shape {
         Shape::Bool => is_named(ty, &["Bool", "UInt8", "Int8"]),
         Shape::I8 => is_named(ty, &["Int8"]) || *ty == ChType::Enum8,
         Shape::I16 => is_named(ty, &["Int16"]) || *ty == ChType::Enum16,
@@ -492,36 +522,74 @@ pub(crate) fn compatible(shape: &Shape, ty: &ChType, wire: Wire) -> bool {
             is_named(ty, &["String", "JSON"])
                 || (wire == Wire::Native && matches!(ty, ChType::FixedString(_)))
         }
-        Shape::Seq(inner) => matches!(ty, ChType::Array(t) if compatible(inner, t, wire)),
-        Shape::Map(k, v) => {
-            matches!(ty, ChType::Map(kt, vt) if compatible(k, kt, wire) && compatible(v, vt, wire))
+        Shape::Seq(inner) => {
+            return match ty {
+                ChType::Array(t) => compatible(inner, t, wire),
+                _ => Err(Misfit::Type),
+            };
         }
-        Shape::Tuple(elems) => tuple_compatible(elems, ty, wire),
+        Shape::Map(k, v) => {
+            return match ty {
+                ChType::Map(kt, vt) => {
+                    compatible(k, kt, wire)?;
+                    compatible(v, vt, wire)
+                }
+                _ => Err(Misfit::Type),
+            };
+        }
+        Shape::Tuple(elems) => {
+            let elems: Vec<_> = elems.iter().map(|s| (None, s)).collect();
+            return tuple_compatible(&elems, ty, wire);
+        }
         Shape::Struct(fields) => {
-            let shapes: Vec<Shape> = fields.iter().map(|f| f.shape.clone()).collect();
-            tuple_compatible(&shapes, ty, wire)
+            let elems: Vec<_> = fields.iter().map(|f| (Some(f.name), &f.shape)).collect();
+            return tuple_compatible(&elems, ty, wire);
         }
         // Handled by the early returns above.
         Shape::Option(_) | Shape::Newtype(..) | Shape::Unknown => true,
-    }
+    })
 }
 
-fn tuple_compatible(elems: &[Shape], ty: &ChType, wire: Wire) -> bool {
-    let all_u8 = || elems.iter().all(|s| matches!(s, Shape::U8));
-    match ty {
+fn fits(yes: bool) -> Result<(), Misfit> {
+    if yes { Ok(()) } else { Err(Misfit::Type) }
+}
+
+/// [`compatible`] for a tuple, whose elements have no names, or a nested
+/// struct, whose elements are its fields.
+fn tuple_compatible(
+    elems: &[(Option<&'static str>, &Shape)],
+    ty: &ChType,
+    wire: Wire,
+) -> Result<(), Misfit> {
+    let all_u8 = || elems.iter().all(|(_, s)| matches!(s, Shape::U8));
+    fits(match ty {
         ChType::Tuple(ts) => {
-            elems.len() == ts.len() && elems.iter().zip(ts).all(|(s, t)| compatible(s, t, wire))
+            fits(elems.len() == ts.len())?;
+            for (&(field, shape), TupleElement { name, ty }) in elems.iter().zip(ts) {
+                if let (Some(field), Some(element)) = (field, name)
+                    && field != element
+                {
+                    return Err(Misfit::Name {
+                        field,
+                        element: element.clone(),
+                    });
+                }
+                compatible(shape, ty, wire)?;
+            }
+            true
         }
         // [u8; N] probes as N U8 elements, the same wire as FixedString(N).
         ChType::FixedString(n) => elems.len() == *n as usize && all_u8(),
         // Ipv6Addr's default impl probes as 16 U8s.
         ChType::Named(n) if n == "IPv6" => elems.len() == 16 && all_u8(),
         // serde::uuid writes the two 64-bit halves as a tuple.
-        ChType::Named(n) if n == "UUID" => elems == [Shape::U64, Shape::U64],
+        ChType::Named(n) if n == "UUID" => {
+            matches!(elems, [(_, Shape::U64), (_, Shape::U64)])
+        }
         // Raw 32-byte arrays may feed the 256-bit integers.
         ChType::Named(n) if n == "Int256" || n == "UInt256" => elems.len() == 32 && all_u8(),
         _ => false,
-    }
+    })
 }
 
 /// Parameterless type names the class matrix understands.
@@ -571,10 +639,11 @@ fn is_named(ty: &ChType, names: &[&str]) -> bool {
 
 fn geo_equiv(name: &str) -> Option<ChType> {
     fn point() -> ChType {
-        ChType::Tuple(vec![
-            ChType::Named("Float64".into()),
-            ChType::Named("Float64".into()),
-        ])
+        let coordinate = || TupleElement {
+            name: None,
+            ty: ChType::Named("Float64".into()),
+        };
+        ChType::Tuple(vec![coordinate(), coordinate()])
     }
     fn array(t: ChType) -> ChType {
         ChType::Array(Box::new(t))
@@ -659,6 +728,11 @@ mod tests {
     use crate::types::{DateTime64Millis, Decimal32, Decimal64, Decimal128, Int256, UInt256};
     use serde::Serialize;
 
+    /// Whether [`super::compatible`] accepts the shape.
+    fn compatible(shape: &Shape, ty: &ChType, wire: Wire) -> bool {
+        super::compatible(shape, ty, wire).is_ok()
+    }
+
     fn ok(shape: &Shape, ty: &str) -> bool {
         compatible(shape, &parse(ty), Wire::RowBinary)
     }
@@ -720,10 +794,7 @@ mod tests {
     }
 
     #[test]
-    fn a_field_skipped_by_value_shortens_the_probed_row() {
-        // The rowbinary serializer cannot detect a field that
-        // skip_serializing_if left out. The probe sees the reduced field list,
-        // so the count check catches it on the first record.
+    fn a_field_skipped_by_value_is_refused_by_name() {
         #[derive(Serialize)]
         struct Row {
             id: u8,
@@ -731,13 +802,13 @@ mod tests {
             score: Option<u8>,
             name: String,
         }
-        let fields = probe_row(&Row {
+        let err = probe_row(&Row {
             id: 1,
             score: None,
             name: "x".into(),
         })
-        .unwrap();
-        assert_eq!(fields.len(), 2, "the skipped field is absent");
+        .unwrap_err();
+        assert!(matches!(err, ProbeError::SkippedField("score")), "{err}");
     }
 
     #[test]
@@ -844,6 +915,7 @@ mod tests {
 
         let uuid = Shape::Tuple(vec![Shape::U64, Shape::U64]);
         assert!(ok(&uuid, "UUID"));
+        assert!(!ok(&uuid, "String"));
         assert!(!ok(&bytes16, "UUID"), "UUID is two u64 halves, not bytes");
     }
 

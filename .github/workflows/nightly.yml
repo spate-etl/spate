@@ -241,9 +241,11 @@ jobs:
     name: Fuzz targets
     runs-on: ubuntu-latest
     if: inputs.tier != 'docs'
-    # MAX_TOTAL_TIME below times the number of targets, plus a cold instrumented
-    # build of all of them.
-    timeout-minutes: 120
+    # The limits of the build and fuzz steps below, plus the setup and the
+    # filing. A job cut here ends `cancelled` and files nothing, where a step
+    # cut at its own limit ends `failure` and files. Each new target needs
+    # MAX_TOTAL_TIME more, and `ci_changes.rs` checks that the targets fit.
+    timeout-minutes: 150
     # A fuzz run reaches no point at which it is finished, so it runs on a
     # schedule rather than as a gate. New inputs arrive with nothing in this
     # repository changing.
@@ -263,7 +265,13 @@ jobs:
           toolchain-file: toolchains/nightly/rust-toolchain.toml
           shared-key: fuzz
 
-      - run: cargo xtask fuzz install
+      - name: Install cargo-fuzz
+        id: install
+        run: |
+          set -o pipefail
+          rc=0
+          cargo xtask fuzz install 2>&1 | tee "$RUNNER_TEMP/build.log" || rc=$?
+          exit "$rc"
 
       # BEFORE the run: a restore afterwards extracts a tar over `fuzz/corpus`
       # and overwrites the inputs libFuzzer just found. The prefix restore-key
@@ -277,52 +285,97 @@ jobs:
 
       - name: Build every fuzz target
         id: build
+        timeout-minutes: 35
         # `+nightly` would name the floating channel and resolve past the pin.
         env:
           NIGHTLY: ${{ steps.rust.outputs.toolchain }}
         run: |
-          set -euo pipefail
-          cargo "+$NIGHTLY" fuzz list >targets.txt
-          targets=$(wc -l <targets.txt)
-          if [[ "$targets" -eq 0 ]]; then
-            echo "::error::the fuzz crate declares no target; this run proved nothing"
-            exit 1
-          fi
-          echo "building $targets target(s)"
-          cargo xtask fuzz build --nightly "$NIGHTLY"
+          set -o pipefail
+          rc=0
+          cargo xtask fuzz build --nightly "$NIGHTLY" 2>&1 | tee "$RUNNER_TEMP/build.log" || rc=$?
+          exit "$rc"
 
+      # The harness is the job's subject, so a night that cannot build it files
+      # an issue. The install is included because it takes the newest
+      # cargo-fuzz, which can break with nothing here changing.
+      - name: Write the issue body for the build
+        if: failure() && (steps.install.conclusion == 'failure' || steps.build.conclusion == 'failure')
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          SHA: ${{ github.sha }}
+          INSTALL_FAILED: ${{ steps.install.conclusion == 'failure' }}
+          NIGHTLY: ${{ steps.rust.outputs.toolchain }}
+          # Cargo reads `RUSTC` as the compiler to run, so not that name.
+          COMPILER: ${{ steps.rust.outputs.rustc }}
+        run: |
+          set -euo pipefail
+          if [ "$INSTALL_FAILED" = "true" ]; then
+            command="cargo xtask fuzz install"
+          else
+            command="cargo xtask fuzz build --nightly $NIGHTLY"
+          fi
+          where=$'Build, CI, or the examples\n\nThe `Fuzz targets` job of the nightly scheduled run.'
+          version="\`main\` at $SHA"
+          toolchain="\`$COMPILER\`, on the \`ubuntu-latest\` runner"
+          what="\`$command\` failed on the [nightly run]($RUN_URL), so no target was fuzzed. Output that ends with no error means the step was cut at its \`timeout-minutes\`."
+          expected="The newest cargo-fuzz installs, and every target builds on the nightly that \`toolchains/nightly/\` pins. Pull requests that change the harness or its dependencies build it too, so a failure here often comes from the runner image, a new cargo-fuzz or the network. Reproduce it with \`$command\`. If the output shows a network error, rerun the job first."
+          cargo xtask bug-report --out "$RUNNER_TEMP/body.md" \
+            --answer components="$where" \
+            --answer version="$version" \
+            --answer toolchain="$toolchain" \
+            --answer what="$what" \
+            --answer expected="$expected" \
+            --answer-file logs="$RUNNER_TEMP/build.log"
+          again="Still failing at $SHA: \`$command\`, in the [nightly run]($RUN_URL)."
+          cargo xtask bug-report --out "$RUNNER_TEMP/comment.md" \
+            --answer what="$again" \
+            --answer-file logs="$RUNNER_TEMP/build.log"
+      - name: Report the build failure as an issue
+        if: failure() && (steps.install.conclusion == 'failure' || steps.build.conclusion == 'failure')
+        uses: ./.github/actions/file-issue
+        with:
+          title: "[bug] The nightly fuzz build fails"
+          body-file: ${{ runner.temp }}/body.md
+          comment-file: ${{ runner.temp }}/comment.md
+
+      # Each result goes to a file as its target ends, so the issue still names
+      # a crash when the step is cut before the last target.
       - name: Fuzz every target
         id: run
+        timeout-minutes: 110
         env:
           NIGHTLY: ${{ steps.rust.outputs.toolchain }}
         run: |
           set -euo pipefail
-          targets=$(wc -l <targets.txt)
-          echo "fuzzing $targets target(s) for ${MAX_TOTAL_TIME}s each"
-          fuzzed=0
-          crashed=""
           log="$RUNNER_TEMP/fuzz-target.log"
           : >"$RUNNER_TEMP/fuzz.log"
+          : >"$RUNNER_TEMP/crashed"
+          : >"$RUNNER_TEMP/finished"
+          cargo "+$NIGHTLY" fuzz list >targets.txt
+          targets=$(wc -l <targets.txt)
+          echo "fuzzing $targets target(s) for ${MAX_TOTAL_TIME}s each"
           while IFS= read -r target; do
             [[ -n "$target" ]] || continue
             echo "::group::$target"
+            echo "$target" >"$RUNNER_TEMP/running"
             rc=0
             cargo "+$NIGHTLY" fuzz run "$target" -- \
               -max_total_time="$MAX_TOTAL_TIME" -print_final_stats=1 2>&1 | tee "$log" || rc=$?
             if [[ "$rc" -ne 0 ]]; then
-              crashed="$crashed $target"
               { echo "==> $target <=="; cat "$log"; } >>"$RUNNER_TEMP/fuzz.log"
+              echo "$target" >>"$RUNNER_TEMP/crashed"
             fi
+            rm "$RUNNER_TEMP/running"
+            echo "$target" >>"$RUNNER_TEMP/finished"
             echo "::endgroup::"
-            fuzzed=$((fuzzed + 1))
           done <targets.txt
-          echo "crashed=${crashed# }" >>"$GITHUB_OUTPUT"
-          if [[ "$fuzzed" -ne "$targets" ]]; then
-            echo "::error::fuzzed $fuzzed of $targets target(s)"
+          finished=$(wc -l <"$RUNNER_TEMP/finished")
+          if [[ "$finished" -ne "$targets" ]]; then
+            echo "::error::fuzzed $finished of $targets target(s)"
             exit 1
           fi
-          if [[ -n "$crashed" ]]; then
-            echo "::error::a crashing input was found for:$crashed"
+          if [[ -s "$RUNNER_TEMP/crashed" ]]; then
+            echo "::error::a crashing input was found for: $(tr '\n' ' ' <"$RUNNER_TEMP/crashed")"
             exit 1
           fi
 
@@ -346,8 +399,9 @@ jobs:
           if-no-files-found: warn
 
       # Gated on the run step, not `failure()`: a checkout or build failure
-      # would file an issue asserting a crashing input was found.
+      # would file an issue about fuzzing that never started.
       - name: Write the issue body
+        id: body
         if: failure() && steps.run.conclusion == 'failure'
         env:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -356,36 +410,58 @@ jobs:
           # Sanitizer codegen moves between nightlies, and a floating channel
           # can fail to reproduce it.
           NIGHTLY: ${{ steps.rust.outputs.toolchain }}
-          # Space-separated, as the run step's `::error::` line lists them.
-          CRASHED: ${{ steps.run.outputs.crashed }}
         run: |
           set -euo pipefail
+          # Written before xtask runs, so the filing step has it when the
+          # toolchain cannot build xtask.
+          if [ -s "$RUNNER_TEMP/crashed" ]; then
+            echo "crashed=true" >>"$GITHUB_OUTPUT"
+          fi
+          finished=$(($(wc -l <"$RUNNER_TEMP/finished")))
+          targets=$(($(wc -l <targets.txt)))
+          logs=()
+          if [ -s "$RUNNER_TEMP/crashed" ]; then
+            # Output is cut to its tail, which can miss every crashed target but
+            # the last, so the names go here. Single quotes: the backticks are
+            # markdown.
+            # shellcheck disable=SC2016
+            names=$(sed 's/.*/`&`/' "$RUNNER_TEMP/crashed" | paste -sd, - | sed 's/,/, /g')
+            which="Fuzz target(s) $names exited non-zero on the [nightly run]($RUN_URL)."
+            if [ "$finished" -lt "$targets" ]; then
+              which="$which The run also stopped after $finished of $targets target(s)."
+            fi
+            what="$which Each crashing input is attached to the run as the \`fuzz-artifacts\` artifact. Output is the end of the crashed targets' output, each part headed \`==> <target> <==\`."
+            expected="Every target runs for ${MAX_TOTAL_TIME}s without a crash. Reproduce it against the downloaded file with \`cargo +${NIGHTLY} fuzz run <target> <path-to-the-input>\`. A panic on malformed bytes is a bug in the decoder, so the fix goes with a unit test in the crate that owns it. Keep the input under \`fuzz/corpus/<target>/\` so the case stays covered."
+            logs=(--answer-file logs="$RUNNER_TEMP/fuzz.log")
+          else
+            which="The fuzz step stopped after $finished of $targets target(s) on the [nightly run]($RUN_URL), with no crash recorded."
+            if [ -s "$RUNNER_TEMP/running" ]; then
+              which="$which \`$(cat "$RUNNER_TEMP/running")\` was running, and Output is the end of its output."
+              logs=(--answer-file logs="$RUNNER_TEMP/fuzz-target.log")
+            fi
+            what="$which"
+            expected="Every target runs for ${MAX_TOTAL_TIME}s, and all of them fit the step's \`timeout-minutes\`. If the step was cut at that limit, look for a target that runs past its time. Otherwise the run log shows the error."
+          fi
           where=$'Build, CI, or the examples\n\nThe `Fuzz targets` job of the nightly scheduled run.'
           version="\`main\` at $SHA"
-          # Output is cut to its tail, which can miss every crashed target but
-          # the last, so the names go here.
-          if [ -n "$CRASHED" ]; then
-            which="Fuzz target(s) \`${CRASHED// /\`, \`}\` exited"
-          else
-            which="A fuzz target exited"
-          fi
-          what="$which non-zero on the [nightly run]($RUN_URL). Each crashing input is attached to the run as the \`fuzz-artifacts\` artifact. Output is the end of the crashed targets' output, each part headed \`==> <target> <==\`."
-          expected="Every target runs for ${MAX_TOTAL_TIME}s without a crash. Reproduce it against the downloaded file with \`cargo +${NIGHTLY} fuzz run <target> <path-to-the-input>\`. A panic on malformed bytes is a bug in the decoder, so the fix goes with a unit test in the crate that owns it. Keep the input under \`fuzz/corpus/<target>/\` so the case stays covered."
           cargo xtask bug-report --out "$RUNNER_TEMP/body.md" \
             --answer components="$where" \
             --answer version="$version" \
             --answer what="$what" \
             --answer expected="$expected" \
-            --answer-file logs="$RUNNER_TEMP/fuzz.log"
-          again="Still failing at $SHA. $which non-zero on the [nightly run]($RUN_URL)."
+            ${logs[@]+"${logs[@]}"}
+          again="Still failing at $SHA. $which"
           cargo xtask bug-report --out "$RUNNER_TEMP/comment.md" \
             --answer what="$again" \
-            --answer-file logs="$RUNNER_TEMP/fuzz.log"
+            ${logs[@]+"${logs[@]}"}
       - name: Report the failure as an issue
         if: failure() && steps.run.conclusion == 'failure'
         uses: ./.github/actions/file-issue
         with:
-          title: "[bug] A fuzz target found a crashing input"
+          title: >-
+            ${{ steps.body.outputs.crashed == 'true'
+              && '[bug] A fuzz target found a crashing input'
+              || '[bug] The nightly fuzz run does not finish' }}
           body-file: ${{ runner.temp }}/body.md
           comment-file: ${{ runner.temp }}/comment.md
 

@@ -11,7 +11,7 @@ pub(crate) enum Fuzz {
     /// Install cargo-fuzz
     Install,
 
-    /// Build every fuzz target
+    /// Build every fuzz target; fails when the harness declares none
     Build {
         #[command(flatten)]
         toolchain: Toolchain,
@@ -43,6 +43,24 @@ impl Toolchain {
     }
 }
 
+/// Builds every target. The list comes first, so a harness that declares no
+/// target fails instead of passing with nothing built.
+fn build(root: &Path, explain: bool, toolchain: &Toolchain) -> Outcome {
+    let cargo =
+        |command| Step::new("cargo", [&format!("+{}", toolchain.nightly)]).args(["fuzz", command]);
+    let list = cargo("list");
+    if explain {
+        println!("{}", list.display());
+    } else {
+        let targets = run::capture(root, &list)?.lines().count();
+        if targets == 0 {
+            return Err(Error::msg("the fuzz crate declares no target"));
+        }
+        println!("building {targets} target(s)");
+    }
+    run::run(root, explain, &cargo("build"))
+}
+
 pub(crate) fn dispatch(root: &Path, explain: bool, cmd: Fuzz) -> Outcome {
     match cmd {
         Fuzz::Install => run::run(
@@ -50,11 +68,7 @@ pub(crate) fn dispatch(root: &Path, explain: bool, cmd: Fuzz) -> Outcome {
             explain,
             &Step::new("cargo", ["install", "cargo-fuzz", "--locked"]),
         ),
-        Fuzz::Build { toolchain } => run::run(
-            root,
-            explain,
-            &Step::new("cargo", [&format!("+{}", toolchain.nightly)]).args(["fuzz", "build"]),
-        ),
+        Fuzz::Build { toolchain } => build(root, explain, &toolchain),
         Fuzz::Run {
             target,
             secs,

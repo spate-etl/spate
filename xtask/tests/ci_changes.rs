@@ -768,6 +768,43 @@ fn jobs(parsed: &serde_yaml::Value) -> Vec<(String, serde_yaml::Value)> {
         .collect()
 }
 
+/// The steps of a job, which must have some.
+fn steps(job: &serde_yaml::Value) -> &[serde_yaml::Value] {
+    job["steps"].as_sequence().expect("the job has steps")
+}
+
+/// The step that carries `wanted` as its `id` or `name`.
+#[track_caller]
+fn step_named<'a>(steps: &'a [serde_yaml::Value], wanted: &str) -> &'a serde_yaml::Value {
+    steps
+        .iter()
+        .find(|s| {
+            [&s["id"], &s["name"]]
+                .iter()
+                .any(|k| k.as_str() == Some(wanted))
+        })
+        .unwrap_or_else(|| panic!("the job has no step {wanted}"))
+}
+
+/// Whether a step files an issue through the shared action.
+fn files_issue(step: &serde_yaml::Value) -> bool {
+    step["uses"].as_str() == Some("./.github/actions/file-issue")
+}
+
+/// The gate and the title of each step that files an issue, in order.
+fn filings(steps: &[serde_yaml::Value]) -> Vec<(&str, &str)> {
+    steps
+        .iter()
+        .filter(|s| files_issue(s))
+        .map(|s| {
+            (
+                s["if"].as_str().unwrap(),
+                s["with"]["title"].as_str().unwrap(),
+            )
+        })
+        .collect()
+}
+
 /// A job's `needs`, whether written as one name or a list.
 fn needs(job: &serde_yaml::Value) -> Vec<String> {
     match &job["needs"] {
@@ -1032,7 +1069,7 @@ fn every_scheduled_job_reports_its_failure_once() {
         let files_own = |job: &serde_yaml::Value| {
             job["steps"].as_sequence().is_some_and(|steps| {
                 steps.iter().any(|s| {
-                    s["uses"].as_str() == Some("./.github/actions/file-issue")
+                    files_issue(s)
                         || s["run"]
                             .as_str()
                             .is_some_and(|r| r.contains("gh issue create"))
@@ -1094,10 +1131,7 @@ fn each_scheduled_reporter_runs_when_a_need_failed() {
             if needs(&job).is_empty() {
                 continue;
             }
-            let files_issue = steps
-                .iter()
-                .any(|s| s["uses"].as_str() == Some("./.github/actions/file-issue"));
-            if !files_issue {
+            if !steps.iter().any(files_issue) {
                 continue;
             }
             let cond = job["if"].as_str().unwrap_or("");
@@ -1546,17 +1580,8 @@ fn every_counted_tier_failure_reaches_the_gate() {
 
 /// The step of `perf.yml`'s `job` that carries `id` or `name`.
 fn perf_step(job: &str, wanted: &str) -> serde_yaml::Value {
-    yaml(&read_workflow("perf.yml"))["jobs"][job]["steps"]
-        .as_sequence()
-        .unwrap()
-        .iter()
-        .find(|s| {
-            [&s["id"], &s["name"]]
-                .iter()
-                .any(|k| k.as_str() == Some(wanted))
-        })
-        .unwrap_or_else(|| panic!("{job} has no step {wanted}"))
-        .clone()
+    let perf = yaml(&read_workflow("perf.yml"));
+    step_named(steps(&perf["jobs"][job]), wanted).clone()
 }
 
 /// Given a base toolchain, the base leg measures this commit under it and saves
@@ -1693,18 +1718,7 @@ fn the_weekly_counts_compare_beta_with_stable_and_report() {
     assert_eq!(report["permissions"]["issues"].as_str(), Some("write"));
     assert_eq!(plan["permissions"].as_mapping().map(|m| m.len()), Some(1));
     assert!(counts.get("permissions").is_none());
-    let filings: Vec<(&str, &str)> = report["steps"]
-        .as_sequence()
-        .unwrap()
-        .iter()
-        .filter(|s| s["uses"].as_str() == Some("./.github/actions/file-issue"))
-        .map(|s| {
-            (
-                s["if"].as_str().unwrap(),
-                s["with"]["title"].as_str().unwrap(),
-            )
-        })
-        .collect();
+    let filings = filings(steps(report));
     assert_eq!(filings.len(), 2, "{filings:?}");
     assert!(filings[0].0.contains(flagged) && filings[1].0.contains(failed));
     assert_ne!(filings[0].1, filings[1].1);
@@ -1716,21 +1730,9 @@ fn the_weekly_counts_compare_beta_with_stable_and_report() {
 #[test]
 fn the_release_check_files_a_failed_build_and_a_failed_verify_apart() {
     let nightly = yaml(&read_workflow("nightly.yml"));
-    let steps = nightly["jobs"]["release-verify"]["steps"]
-        .as_sequence()
-        .unwrap();
-    let filings: Vec<(&str, &str)> = steps
-        .iter()
-        .filter(|s| s["uses"].as_str() == Some("./.github/actions/file-issue"))
-        .map(|s| {
-            (
-                s["if"].as_str().unwrap(),
-                s["with"]["title"].as_str().unwrap(),
-            )
-        })
-        .collect();
+    let steps = steps(&nightly["jobs"]["release-verify"]);
     assert_eq!(
-        filings,
+        filings(steps),
         [
             (
                 "failure() && steps.build.conclusion == 'failure'",
@@ -1743,21 +1745,15 @@ fn the_release_check_files_a_failed_build_and_a_failed_verify_apart() {
         ]
     );
 
-    let step = |id: &str| {
-        steps
-            .iter()
-            .find(|s| s["id"].as_str() == Some(id))
-            .unwrap_or_else(|| panic!("release-verify has no `{id}` step"))
-    };
     assert_eq!(
-        step("rust")["uses"].as_str(),
+        step_named(steps, "rust")["uses"].as_str(),
         Some("./.github/actions/setup-rust")
     );
     for (id, command) in [
         ("build", "cargo build -p spate-xtask --locked"),
         ("verify", "cargo xtask release verify"),
     ] {
-        let step = step(id);
+        let step = step_named(steps, id);
         assert_eq!(step["working-directory"].as_str(), Some("release"), "{id}");
         let run = step["run"].as_str().unwrap();
         assert!(run.contains(command), "{id}: {run}");
@@ -1765,6 +1761,308 @@ fn the_release_check_files_a_failed_build_and_a_failed_verify_apart() {
         // `pipefail`, so without these the step reports `tee`'s status.
         assert!(run.starts_with("set -o pipefail\n"), "{id}: {run}");
         assert!(run.trim_end().ends_with("exit \"$rc\""), "{id}: {run}");
+    }
+}
+
+/// The nightly fuzz job files a harness that does not install or build, and a
+/// fuzz run that fails, each gated on its own steps. A gate on an `id` no step
+/// carries reads empty, so the issue would never be filed.
+#[test]
+fn the_fuzz_job_files_a_failed_build_and_a_failed_run_apart() {
+    let nightly = yaml(&read_workflow("nightly.yml"));
+    let steps = steps(&nightly["jobs"]["fuzz"]);
+    let build = "failure() && (steps.install.conclusion == 'failure' || \
+                 steps.build.conclusion == 'failure')";
+    let run = "failure() && steps.run.conclusion == 'failure'";
+    let filings = filings(steps);
+    assert_eq!(
+        filings,
+        [
+            (build, "[bug] The nightly fuzz build fails"),
+            (
+                run,
+                "${{ steps.body.outputs.crashed == 'true'\n  \
+                 && '[bug] A fuzz target found a crashing input'\n  \
+                 || '[bug] The nightly fuzz run does not finish' }}"
+            ),
+        ]
+    );
+    for (body, gate) in [
+        ("Write the issue body for the build", build),
+        ("Write the issue body", run),
+    ] {
+        assert_eq!(step_named(steps, body)["if"].as_str(), Some(gate), "{body}");
+    }
+    let command = |id: &str| step_named(steps, id)["run"].as_str().unwrap();
+    assert!(command("install").contains("cargo xtask fuzz install"));
+    assert!(command("build").contains("cargo xtask fuzz build"));
+    assert!(command("run").contains("fuzz run"));
+    assert_eq!(
+        step_named(steps, "Write the issue body")["id"].as_str(),
+        Some("body")
+    );
+    // A cut run still grew the corpus.
+    assert_eq!(
+        step_named(steps, "Save this night's corpus")["if"].as_str(),
+        Some("always() && steps.build.conclusion == 'success'")
+    );
+}
+
+/// Every declared target fits the fuzz step, and the build and fuzz steps fit
+/// the job, each with five minutes over. A step cut at its limit files an
+/// issue, and a job cut at its limit files nothing.
+#[test]
+fn the_fuzz_targets_fit_the_nightly_limits() {
+    let manifest = workflows().join("../../fuzz/Cargo.toml");
+    let targets = std::fs::read_to_string(manifest)
+        .unwrap()
+        .lines()
+        .filter(|l| l.trim() == "[[bin]]")
+        .count() as u64;
+    assert!(targets > 0);
+    let nightly = yaml(&read_workflow("nightly.yml"));
+    let job = &nightly["jobs"]["fuzz"];
+    let seconds: u64 = job["env"]["MAX_TOTAL_TIME"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let limit = |id: &str| {
+        step_named(steps(job), id)["timeout-minutes"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("the {id} step has no limit"))
+    };
+    let fuzzing = (targets * seconds).div_ceil(60);
+    assert!(
+        fuzzing + 5 <= limit("run"),
+        "{targets} targets need {fuzzing} minutes"
+    );
+    let job_limit = job["timeout-minutes"].as_u64().unwrap();
+    assert_step_inside_job(limit("build") + limit("run") + 4, job_limit);
+}
+
+/// The nightly fuzz job's scripts, run as the runner runs them: `bash -e`, with
+/// a shim `cargo` ahead of the real one and `$RUNNER_TEMP` in a scratch
+/// directory.
+#[cfg(unix)]
+struct FuzzNight(support::Scratch);
+
+#[cfg(unix)]
+impl FuzzNight {
+    fn new(name: &str, cargo: &str) -> Self {
+        let dir = support::Scratch::new(&format!("spate-xtask-fuzz-night-{name}")).unwrap();
+        std::fs::create_dir(dir.join("bin")).unwrap();
+        support::shim(
+            &dir.join("bin"),
+            "cargo",
+            &format!("#!/usr/bin/env bash\n{cargo}"),
+        );
+        Self(dir)
+    }
+
+    fn run(&self, step: &str, env: &[(&str, &str)]) -> Output {
+        let nightly = yaml(&read_workflow("nightly.yml"));
+        let script = step_named(steps(&nightly["jobs"]["fuzz"]), step)["run"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        Command::new("bash")
+            .args(["-e", "-c", &script])
+            .current_dir(self.0.dir())
+            .env("PATH", support::path_with(&self.0.join("bin")))
+            .env("RUNNER_TEMP", self.0.dir())
+            .env("GITHUB_OUTPUT", self.0.join("output"))
+            .env("NIGHTLY", "nightly-x")
+            .env("MAX_TOTAL_TIME", "300")
+            .env("SHA", "0123abc")
+            .env("RUN_URL", "https://example.invalid/runs/1")
+            .env("COMPILER", "rustc 1.0-nightly")
+            .envs(env.iter().copied())
+            .output()
+            .unwrap()
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        std::fs::write(self.0.join(name), text).unwrap();
+    }
+
+    /// A file the scripts wrote, empty when there is none.
+    fn read(&self, name: &str) -> String {
+        std::fs::read_to_string(self.0.join(name)).unwrap_or_default()
+    }
+}
+
+/// A `cargo` that runs this tree's xtask, so a body is rendered as in CI.
+#[cfg(unix)]
+fn real_xtask() -> String {
+    format!(
+        "[ \"$1\" = xtask ] || exit 97\nshift\nexec '{}' \"$@\"\n",
+        env!("CARGO_BIN_EXE_spate-xtask")
+    )
+}
+
+/// A failed install or build fails its step with the command's own status, and
+/// leaves what it printed for the issue.
+#[cfg(unix)]
+#[test]
+fn a_failed_fuzz_build_keeps_its_status_and_its_output() {
+    for (step, command) in [
+        ("install", "xtask fuzz install"),
+        ("build", "xtask fuzz build --nightly nightly-x"),
+    ] {
+        let night = FuzzNight::new(step, "echo \"broke: $*\" >&2\nexit 101\n");
+        let out = night.run(step, &[]);
+        assert_eq!(out.status.code(), Some(101), "{step}");
+        assert_eq!(night.read("build.log"), format!("broke: {command}\n"));
+
+        let night = FuzzNight::new(&format!("{step}-ok"), "exit 0\n");
+        assert_eq!(night.run(step, &[]).status.code(), Some(0), "{step}");
+    }
+}
+
+/// A crash and the count of finished targets are on disk before the next
+/// target starts, so a step cut later still reports them.
+#[cfg(unix)]
+#[test]
+fn a_crash_is_recorded_before_the_next_target_starts() {
+    let night = FuzzNight::new(
+        "crash",
+        "case \"$2 $3\" in\n\
+         'fuzz list') printf 'a\\nb\\nc\\n' ;;\n\
+         'fuzz run')\n\
+           cat crashed finished running >\"seen-$4\"\n\
+           echo \"ran $4\"\n\
+           [ \"$4\" != a ] ;;\n\
+         esac\n",
+    );
+    let out = night.run("run", &[]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(night.read("seen-a"), "a\n");
+    assert_eq!(night.read("seen-b"), "a\na\nb\n");
+    assert_eq!(night.read("seen-c"), "a\na\nb\nc\n");
+    assert_eq!(night.read("finished"), "a\nb\nc\n");
+    assert_eq!(night.read("fuzz.log"), "==> a <==\nran a\n");
+    assert!(!night.0.join("running").try_exists().unwrap());
+}
+
+/// A night with no crash passes, and one that cannot list the targets fails.
+#[cfg(unix)]
+#[test]
+fn a_fuzz_run_passes_only_when_every_target_did() {
+    let night = FuzzNight::new("clean", "[ \"$3\" != list ] || printf 'a\\nb\\n'\n");
+    let out = night.run("run", &[]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(night.read("finished"), "a\nb\n");
+
+    let night = FuzzNight::new("no-list", "exit 101\n");
+    assert_eq!(night.run("run", &[]).status.code(), Some(101));
+}
+
+/// The issue about a failed run names the crashed targets when there are any,
+/// and otherwise says how far the run got and what was running.
+#[cfg(unix)]
+#[test]
+fn the_fuzz_issue_tells_a_crash_from_a_cut_run() {
+    let body = "Write the issue body";
+    for (name, crashed, finished, running, output, says, never) in [
+        (
+            "crashes",
+            "a\nb\n",
+            "a\nb\nc\n",
+            None,
+            "crashed=true\n",
+            &["Fuzz target(s) `a`, `b` exited non-zero", "crash output"][..],
+            "stopped after",
+        ),
+        (
+            "crash-then-cut",
+            "a\n",
+            "a\nb\n",
+            Some("c\n"),
+            "crashed=true\n",
+            &[
+                "Fuzz target(s) `a` exited",
+                "stopped after 2 of 3 target(s)",
+            ],
+            "was running",
+        ),
+        (
+            "cut",
+            "",
+            "a\nb\n",
+            Some("c\n"),
+            "",
+            &[
+                "stopped after 2 of 3 target(s)",
+                "`c` was running",
+                "cut output",
+            ],
+            "exited non-zero",
+        ),
+        (
+            "nothing-ran",
+            "",
+            "",
+            None,
+            "",
+            &["stopped after 0 of 3 target(s)"],
+            "was running",
+        ),
+    ] {
+        let night = FuzzNight::new(name, &real_xtask());
+        night.write("targets.txt", "a\nb\nc\n");
+        night.write("crashed", crashed);
+        night.write("finished", finished);
+        night.write("fuzz.log", "crash output\n");
+        night.write("fuzz-target.log", "cut output\n");
+        if let Some(target) = running {
+            night.write("running", target);
+        }
+        let out = night.run(body, &[]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{name}: {stderr}");
+        assert_eq!(night.read("output"), output, "{name}");
+        for file in ["body.md", "comment.md"] {
+            let text = night.read(file);
+            for part in says {
+                assert!(text.contains(part), "{name} {file}: {part}: {text}");
+            }
+            assert!(!text.contains(never), "{name} {file}: {text}");
+        }
+    }
+
+    // A toolchain that cannot build xtask leaves no body, and the crash still
+    // picks the title.
+    let night = FuzzNight::new("no-xtask", "exit 101\n");
+    night.write("targets.txt", "a\n");
+    night.write("crashed", "a\n");
+    night.write("finished", "a\n");
+    assert_eq!(night.run(body, &[]).status.code(), Some(101));
+    assert_eq!(night.read("output"), "crashed=true\n");
+}
+
+/// The issue about a failed build names the command that failed and carries
+/// its output.
+#[cfg(unix)]
+#[test]
+fn the_fuzz_build_issue_names_the_failed_command() {
+    for (failed, command) in [
+        ("true", "`cargo xtask fuzz install`"),
+        ("false", "`cargo xtask fuzz build --nightly nightly-x`"),
+    ] {
+        let night = FuzzNight::new(&format!("build-body-{failed}"), &real_xtask());
+        night.write("build.log", "error: it broke\n");
+        let out = night.run(
+            "Write the issue body for the build",
+            &[("INSTALL_FAILED", failed)],
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{stderr}");
+        for file in ["body.md", "comment.md"] {
+            let text = night.read(file);
+            assert!(text.contains(command), "{file}: {text}");
+            assert!(text.contains("error: it broke"), "{file}: {text}");
+        }
     }
 }
 

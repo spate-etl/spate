@@ -281,7 +281,9 @@ binds the tag to its git object and to every asset's digest. It needs `gh`
 members are the crates it checks. It fails for 0.2.0 and earlier, which predate
 attestations. `nightly.yml` runs it each night against the newest `v*` tag from
 a checkout of that tag, so a `gh`, crates.io or API change that breaks a call
-`finish` also makes surfaces there first. To check by hand:
+`finish` also makes surfaces there first. The job first builds the
+tag's xtask on the current stable toolchain. A failed build and a failed
+`verify` each file an issue of their own. To check by hand:
 
 ```sh
 # Every crate at the new version.

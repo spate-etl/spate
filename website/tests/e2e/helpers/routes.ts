@@ -24,6 +24,7 @@ export const ROUTES = {
   privacy: '/privacy',
   architecture: '/docs/user/concepts/architecture',
   multiSink: '/docs/user/concepts/multi-sink',
+  metrics: '/docs/user/reference/metrics',
   releasePost03: '/blog/releases/0.3',
   compressionPost: '/blog/compression-on-the-pipeline-threads',
   engineeringTag: '/blog/tags/engineering',

@@ -62,7 +62,7 @@ test('the sidebar groups its entries by reader', async ({page, colorMode}) => {
 
 test('the metrics page is listed under Reference', async ({page, colorMode}) => {
   await page.setViewportSize(VIEWPORTS.desktop);
-  await gotoRoute(page, 'configuration', colorMode);
+  await gotoRoute(page, 'metrics', colorMode);
   const reference = sidebar(page).locator(':scope > li').filter({has: page.getByRole('link', {name: 'Reference', exact: true})});
   await expect(reference.getByRole('link', {name: 'Metrics', exact: true})).toHaveAttribute('href', '/docs/user/reference/metrics');
 });

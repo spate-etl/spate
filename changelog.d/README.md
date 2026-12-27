@@ -73,7 +73,9 @@ one of these six, opened with a `**Breaking:**` marker. Pre-1.0 a breaking
 change ships in a minor bump, which is easy to miss in a version number, so say
 it in words.
 [Compatibility](../docs/user-guide/07-reference/compatibility.mdx) says which
-changes are breaking.
+changes are breaking, and
+[Choose the breaking marker](../docs/developer/10-before-review.md#choose-the-breaking-marker)
+shows how to decide, with examples.
 
 A reworded error or log line is not a breaking change. When an operator is likely
 to have seen the old text, write an entry that records the old and the new text.
@@ -98,6 +100,10 @@ implementation, including readers whose first language is not English.
   replay, the process could report success incorrectly, or a dashboard query
   needs updating. For a migration, include the required steps and link to
   further instructions when available.
+- **End with who has to act.** When a reader may have to change something, the
+  last paragraph says who and what to change. Use a `To migrate:` list for
+  several steps. This applies with and without the marker, because a fix can
+  stop a setup that relied on undocumented behavior.
 - **Use short sentences and familiar words.** Give each sentence one main
   point. Avoid idioms, dense clauses and implementation jargon such as
   "latched a fatal"; "recorded a fatal error" describes the behavior. Replace

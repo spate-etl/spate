@@ -44,7 +44,7 @@ pub enum RowBinaryError {
     /// RowBinary is positional, so a variable-width row misaligns every
     /// following column. `#[serde(skip)]` never raises this error, because
     /// serde declares the count that is left after the skip. The encoder's
-    /// first-record check compares that count with the column list.
+    /// row check compares that count with the column list on the first record.
     #[error(
         "struct declared {expected} field(s) but serialized {got}: RowBinary rows are positional and must be fixed-width"
     )]

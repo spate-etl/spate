@@ -85,19 +85,21 @@
 //! column list. A hand-written [`trait@ClickHouseRow`] or
 //! [`ClickHouseRowFamily`] lists the columns in the order the row's
 //! `Serialize` impl writes them. A row struct that disagrees with its list
-//! stops the pipeline with a fatal error on the first record.
+//! stops the pipeline with a fatal error on the first record. What is
+//! inside a `None` or an empty container is compared on the first record that
+//! has a value there, with the same outcome.
 //!
 //! Under `format: native` that check skips a row it cannot read field names
-//! from, such as a tuple struct or a row holding a sequence of unknown length.
-//! A list in the wrong order then stores values in the wrong columns with no
-//! error. `format: rowbinary` refuses such a row.
+//! from, such as a tuple struct with several fields or a row holding a sequence
+//! of unknown length. A list in the wrong order then stores values in the wrong
+//! columns with no error. `format: rowbinary` refuses such a row.
+//!
+//! A newtype around a row struct, such as `struct Wrapped(OrderRow)`, is
+//! checked as the struct inside it. This is the same under both formats.
 //!
 //! A struct nested inside a row is also written by position. When its `Tuple`
-//! column names its elements, the first-record check compares those names with
-//! the struct's fields, in order. An array, map or `Option` that is empty on
-//! that record is not checked. Only the first element of an array and the
-//! first entry of a map are compared. [Row types](#row-types) has the full
-//! type mapping.
+//! column names its elements, the same check compares those names with the
+//! struct's fields, in order. [Row types](#row-types) has the full type mapping.
 //!
 //! Each request body opens with a header naming those columns and the types
 //! `system.columns` reported for them, so the server checks the description
@@ -170,7 +172,7 @@
 //! | tuples, `[T; N]`, tuple structs | elements back-to-back, no length (`Tuple`, `FixedString(N)` for `[u8; N]`) |
 //! | structs | fields in **declaration order**, no header. A nested struct (`Tuple`) declares its fields with the names and order of the column's elements. A `Tuple` with unnamed elements takes any names |
 //! | maps | LEB128 entry count + alternating key, value (`Map(K, V)`) |
-//! | newtype structs | transparent |
+//! | newtype structs | the encoding of the value inside. A newtype around an `Option<T>` fits a `Nullable(T)` column. The sink checks this crate's own wrappers, such as [`Decimal64`], by the column types they are made for |
 //! | newtype enum variants | 1 discriminant byte (serde `variant_index`) + value (`Variant`) |
 //! | `char`, `()`, unit structs/variants, struct/tuple variants, `Option<Option<T>>` | **unsupported** — a fatal error on the first record, and under `format: rowbinary` a record-level error when only a later record holds one |
 //!
@@ -212,10 +214,8 @@
 //!   the field out of the column list, and serde leaves it out of the row. A
 //!   hand-written list that still names the field is a fatal error on the
 //!   first record. Leave neither attribute on a nested struct's field when the
-//!   `Tuple` has that element. The first record is a fatal error if it holds a
-//!   value of the struct. If its `Vec` or map is empty there, the check passes,
-//!   and under `format: rowbinary` later rows can be stored with wrong values
-//!   and no error.
+//!   `Tuple` has that element. The first record that holds a value of the struct
+//!   is a fatal error.
 //! - **`#[serde(skip_serializing_if = "...")]`** — the derive refuses it. A
 //!   hand-written list or a nested struct lets the attribute through, and the
 //!   first record that skips a named field is then a fatal error. The sink

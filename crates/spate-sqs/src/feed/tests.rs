@@ -207,6 +207,43 @@ async fn a_unit_received_at_the_end_of_the_long_poll_is_handed_out() {
     assert_eq!(got.len(), 1, "the unit that arrived at the end of the poll");
 }
 
+/// Pins that a receive asks SQS to hide its messages for the configured
+/// visibility, here one that is not the default.
+#[tokio::test]
+async fn a_receive_asks_for_the_configured_visibility() {
+    use aws_smithy_runtime_api::client::http::HttpConnectorFuture;
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&asked);
+    let http = crate::test_stub::in_process(move |request| {
+        let body: serde_json::Value =
+            serde_json::from_slice(request.body().bytes().unwrap()).unwrap();
+        seen.lock().unwrap().push(body["VisibilityTimeout"].clone());
+        // Never answered: the feed asks again after each empty reply.
+        HttpConnectorFuture::new(std::future::pending())
+    });
+    let credentials = aws_sdk_sqs::config::Credentials::new("x", "x", None, None, "test");
+    let (queue, cfg) = crate::test_stub::queue_with(
+        http,
+        Duration::from_secs(45),
+        aws_sdk_sqs::config::SharedCredentialsProvider::new(credentials),
+    )
+    .await;
+    // Paused only now: building the client reads the trust store on a
+    // blocking thread.
+    tokio::time::pause();
+    let queue = Arc::new(queue);
+    let feed = SqsFeed::start(
+        Arc::clone(&queue) as Arc<dyn Queue>,
+        queue,
+        DEAD_URL.to_owned(),
+        &cfg,
+        &tokio::runtime::Handle::current(),
+    );
+    assert!(feed.receive(1).unwrap().is_empty());
+    until("a receive is sent", || !asked.lock().unwrap().is_empty()).await;
+    assert_eq!(asked.lock().unwrap()[0], 45);
+}
+
 /// Pins that each publish is confirmed or rejected by its own entry: a
 /// failed entry rejects only its unit, as Refused when the sender is at fault
 /// and Retryable otherwise.

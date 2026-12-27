@@ -1,13 +1,20 @@
-//! A recording serializer: drives a row's `Serialize` impl once and
-//! captures each field's *shape* (what the RowBinary serializer would
-//! write) instead of bytes, plus a class-based compatibility check
-//! between shapes and parsed ClickHouse types.
+//! A recording serializer: drives a row's `Serialize` impl and captures each
+//! field's *shape* (what the RowBinary serializer would write) instead of
+//! bytes, plus a class-based compatibility check between shapes and parsed
+//! ClickHouse types.
+//!
+//! One value need not show its whole shape: a `None` or an empty `Vec` leaves
+//! its inner part [`Shape::Unknown`]. [`record`] adds to a shape recorded
+//! before, so a later value fills the part in.
 //!
 //! Shape-vs-type checking is permissive: a `u32` field may feed `UInt32`,
 //! `DateTime`, or `IPv4`, and unknown server types always pass. Two hard
 //! rules apply. The `Nullable` prefix byte is a wire-format difference, so
 //! `Option`-ness must match exactly in both directions. A nested struct's
 //! field names must equal the names of its `Tuple`'s elements, in order.
+//!
+//! A user's newtype is checked as the value it holds. This crate's wire
+//! wrappers are newtypes too, and each one is checked by its name.
 
 use super::typeparse::{ChType, TupleElement};
 use serde::ser::{self, Serialize};
@@ -49,31 +56,66 @@ pub(crate) enum Shape {
     /// Null-prefix byte + inner value (`Nullable`).
     Option(Box<Shape>),
     /// LEB128 count + homogeneous elements (`Array`); inner shape is
-    /// [`Shape::Unknown`] when the first record's sequence is empty.
+    /// [`Shape::Unknown`] while every sequence seen is empty.
     Seq(Box<Shape>),
     /// LEB128 count + alternating key, value (`Map`).
     Map(Box<Shape>, Box<Shape>),
     /// Elements back-to-back, no length (`Tuple`, `FixedString`, and the
     /// fixed-byte wire types).
-    Tuple(Vec<Shape>),
+    Tuple(Vec<FieldShape>),
     /// A nested struct, with the same wire as a `Tuple`. Its field names are
     /// compared with a named tuple's elements.
     Struct(Vec<FieldShape>),
     /// A newtype wrapper: transparent bytes, observable name (the hook
     /// for this crate's wire wrapper types).
     Newtype(&'static str, Box<Shape>),
-    /// Nothing observable (empty containers, `None`, `Variant` values) —
-    /// always compatible.
+    /// An enum newtype variant: a discriminant byte + the value (`Variant`).
+    /// The parser reads no `Variant` type, so this is compatible only with a
+    /// type it does not know.
+    Variant,
+    /// Nothing seen yet (inside an empty container or a `None`). Always
+    /// compatible.
     Unknown,
 }
 
-/// One top-level row field: its name and recorded shape.
+impl Shape {
+    /// The shape that is encoded for this one. A newtype encodes as the value
+    /// it holds. A wire wrapper is returned as it is, because its name says
+    /// which columns it fits.
+    fn written(&self) -> &Shape {
+        let mut shape = self;
+        while let Shape::Newtype(name, inner) = shape
+            && !is_wire_wrapper(name)
+        {
+            shape = inner;
+        }
+        shape
+    }
+}
+
+/// The name a tuple's elements are recorded under.
+const ELEMENT: &str = "";
+
+/// One struct field or tuple element: its name and recorded shape.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct FieldShape {
-    /// The struct field's name.
+    /// The struct field's name, or [`ELEMENT`].
     pub(crate) name: &'static str,
     /// The recorded shape.
     pub(crate) shape: Shape,
+    /// Whether a later value can still add to `shape`. [`record`] does not
+    /// visit a field that is closed.
+    open: bool,
+}
+
+impl FieldShape {
+    fn new(name: &'static str, shape: Shape) -> FieldShape {
+        FieldShape {
+            name,
+            shape,
+            open: true,
+        }
+    }
 }
 
 /// Probing failed, so the row type cannot be validated (and could not be
@@ -110,15 +152,18 @@ impl ser::Error for ProbeError {
     }
 }
 
-/// Record the top-level field shapes of one row value.
+/// The field shapes one row value shows, as the first record leaves them.
+#[cfg(test)]
 pub(crate) fn probe_row<T: Serialize + ?Sized>(row: &T) -> Result<Vec<FieldShape>, ProbeError> {
-    match row.serialize(ShapeSer)? {
+    let mut shape = Shape::Unknown;
+    record(&mut shape, row).1?;
+    match shape {
         Shape::Struct(fields) => Ok(fields),
         other => Err(ProbeError::NotAStruct(kind_name(&other))),
     }
 }
 
-fn kind_name(shape: &Shape) -> &'static str {
+pub(crate) fn kind_name(shape: &Shape) -> &'static str {
     match shape {
         Shape::Bool => "a bool",
         Shape::I8 | Shape::I16 | Shape::I32 | Shape::I64 | Shape::I128 => "an integer",
@@ -131,88 +176,145 @@ fn kind_name(shape: &Shape) -> &'static str {
         Shape::Tuple(_) => "a tuple",
         Shape::Struct(_) => "a struct",
         Shape::Newtype(..) => "a newtype",
+        Shape::Variant => "an enum variant",
         Shape::Unknown => "an opaque value",
     }
 }
 
-struct ShapeSer;
+/// Records into `row` what `value` shows of the parts still
+/// [`Shape::Unknown`], and leaves every recorded part as it is.
+///
+/// Returns whether it recorded anything, beside the error that ended the walk.
+/// Parts recorded before an error stay recorded, except in a container the same
+/// walk began and did not finish: that one goes back to [`Shape::Unknown`].
+pub(crate) fn record<T: Serialize + ?Sized>(
+    row: &mut Shape,
+    value: &T,
+) -> (bool, Result<(), ProbeError>) {
+    let mut added = false;
+    let result = value.serialize(Recorder {
+        at: row,
+        added: &mut added,
+    });
+    (added, result)
+}
 
-impl ser::Serializer for ShapeSer {
-    type Ok = Shape;
+/// Fills one [`Shape`] node from one value.
+struct Recorder<'a> {
+    at: &'a mut Shape,
+    /// Set when any node is filled.
+    added: &'a mut bool,
+}
+
+impl<'a> Recorder<'a> {
+    /// Fill the node with `shape` if nothing is recorded there. Returns
+    /// whether it was.
+    #[inline]
+    fn fill(&mut self, shape: impl FnOnce() -> Shape) -> bool {
+        let fresh = matches!(self.at, Shape::Unknown);
+        if fresh {
+            *self.at = shape();
+            *self.added = true;
+        }
+        fresh
+    }
+
+    #[inline]
+    fn leaf(mut self, shape: Shape) -> Result<(), ProbeError> {
+        self.fill(|| shape);
+        Ok(())
+    }
+
+    fn parts(mut self, shape: impl FnOnce() -> Shape) -> Parts<'a> {
+        let fresh = self.fill(shape);
+        Parts {
+            at: self.at,
+            added: self.added,
+            next: 0,
+            fresh,
+        }
+    }
+}
+
+fn unknown() -> Box<Shape> {
+    Box::new(Shape::Unknown)
+}
+
+/// Forwards each scalar to [`Recorder::leaf`].
+macro_rules! leaves {
+    ($($method:ident($ty:ty) => $shape:expr;)*) => {
+        $(
+            #[inline]
+            fn $method(self, _: $ty) -> Result<(), ProbeError> {
+                self.leaf($shape)
+            }
+        )*
+    };
+}
+
+impl<'a> ser::Serializer for Recorder<'a> {
+    type Ok = ();
     type Error = ProbeError;
-    type SerializeSeq = SeqShape;
-    type SerializeTuple = TupleShape;
-    type SerializeTupleStruct = TupleShape;
-    type SerializeTupleVariant = ser::Impossible<Shape, ProbeError>;
-    type SerializeMap = MapShape;
-    type SerializeStruct = StructShape;
-    type SerializeStructVariant = ser::Impossible<Shape, ProbeError>;
+    type SerializeSeq = Parts<'a>;
+    type SerializeTuple = Parts<'a>;
+    type SerializeTupleStruct = Parts<'a>;
+    type SerializeTupleVariant = ser::Impossible<(), ProbeError>;
+    type SerializeMap = Parts<'a>;
+    type SerializeStruct = Parts<'a>;
+    type SerializeStructVariant = ser::Impossible<(), ProbeError>;
 
-    fn serialize_bool(self, _: bool) -> Result<Shape, ProbeError> {
-        Ok(Shape::Bool)
+    leaves! {
+        serialize_bool(bool) => Shape::Bool;
+        serialize_i8(i8) => Shape::I8;
+        serialize_i16(i16) => Shape::I16;
+        serialize_i32(i32) => Shape::I32;
+        serialize_i64(i64) => Shape::I64;
+        serialize_i128(i128) => Shape::I128;
+        serialize_u8(u8) => Shape::U8;
+        serialize_u16(u16) => Shape::U16;
+        serialize_u32(u32) => Shape::U32;
+        serialize_u64(u64) => Shape::U64;
+        serialize_u128(u128) => Shape::U128;
+        serialize_f32(f32) => Shape::F32;
+        serialize_f64(f64) => Shape::F64;
+        serialize_str(&str) => Shape::Str;
+        serialize_bytes(&[u8]) => Shape::Bytes;
     }
-    fn serialize_i8(self, _: i8) -> Result<Shape, ProbeError> {
-        Ok(Shape::I8)
-    }
-    fn serialize_i16(self, _: i16) -> Result<Shape, ProbeError> {
-        Ok(Shape::I16)
-    }
-    fn serialize_i32(self, _: i32) -> Result<Shape, ProbeError> {
-        Ok(Shape::I32)
-    }
-    fn serialize_i64(self, _: i64) -> Result<Shape, ProbeError> {
-        Ok(Shape::I64)
-    }
-    fn serialize_i128(self, _: i128) -> Result<Shape, ProbeError> {
-        Ok(Shape::I128)
-    }
-    fn serialize_u8(self, _: u8) -> Result<Shape, ProbeError> {
-        Ok(Shape::U8)
-    }
-    fn serialize_u16(self, _: u16) -> Result<Shape, ProbeError> {
-        Ok(Shape::U16)
-    }
-    fn serialize_u32(self, _: u32) -> Result<Shape, ProbeError> {
-        Ok(Shape::U32)
-    }
-    fn serialize_u64(self, _: u64) -> Result<Shape, ProbeError> {
-        Ok(Shape::U64)
-    }
-    fn serialize_u128(self, _: u128) -> Result<Shape, ProbeError> {
-        Ok(Shape::U128)
-    }
-    fn serialize_f32(self, _: f32) -> Result<Shape, ProbeError> {
-        Ok(Shape::F32)
-    }
-    fn serialize_f64(self, _: f64) -> Result<Shape, ProbeError> {
-        Ok(Shape::F64)
-    }
-    fn serialize_char(self, _: char) -> Result<Shape, ProbeError> {
+
+    fn serialize_char(self, _: char) -> Result<(), ProbeError> {
         Err(ProbeError::Unsupported("char"))
     }
-    fn serialize_str(self, _: &str) -> Result<Shape, ProbeError> {
-        Ok(Shape::Str)
-    }
-    fn serialize_bytes(self, _: &[u8]) -> Result<Shape, ProbeError> {
-        Ok(Shape::Bytes)
+
+    fn serialize_none(mut self) -> Result<(), ProbeError> {
+        self.fill(|| Shape::Option(unknown()));
+        Ok(())
     }
 
-    fn serialize_none(self) -> Result<Shape, ProbeError> {
-        Ok(Shape::Option(Box::new(Shape::Unknown)))
-    }
-
-    fn serialize_some<T: Serialize + ?Sized>(self, value: &T) -> Result<Shape, ProbeError> {
-        let inner = value.serialize(ShapeSer)?;
-        if matches!(inner, Shape::Option(_)) {
-            return Err(ProbeError::Unsupported("nested Option (Option<Option<T>>)"));
+    fn serialize_some<T: Serialize + ?Sized>(mut self, value: &T) -> Result<(), ProbeError> {
+        let fresh = self.fill(|| Shape::Option(unknown()));
+        let Shape::Option(inner) = self.at else {
+            return Ok(());
+        };
+        let result = value.serialize(Recorder {
+            at: inner,
+            added: self.added,
+        });
+        let result = if matches!(**inner, Shape::Option(_)) {
+            **inner = Shape::Unknown;
+            Err(ProbeError::Unsupported("nested Option (Option<Option<T>>)"))
+        } else {
+            result
+        };
+        if fresh && result.is_err() {
+            *self.at = Shape::Unknown;
         }
-        Ok(Shape::Option(Box::new(inner)))
+        result
     }
 
-    fn serialize_unit(self) -> Result<Shape, ProbeError> {
+    fn serialize_unit(self) -> Result<(), ProbeError> {
         Err(ProbeError::Unsupported("()"))
     }
-    fn serialize_unit_struct(self, _: &'static str) -> Result<Shape, ProbeError> {
+    fn serialize_unit_struct(self, _: &'static str) -> Result<(), ProbeError> {
         Err(ProbeError::Unsupported("unit struct"))
     }
     fn serialize_unit_variant(
@@ -220,16 +322,27 @@ impl ser::Serializer for ShapeSer {
         _: &'static str,
         _: u32,
         _: &'static str,
-    ) -> Result<Shape, ProbeError> {
+    ) -> Result<(), ProbeError> {
         Err(ProbeError::Unsupported("unit enum variant"))
     }
 
     fn serialize_newtype_struct<T: Serialize + ?Sized>(
-        self,
+        mut self,
         name: &'static str,
         value: &T,
-    ) -> Result<Shape, ProbeError> {
-        Ok(Shape::Newtype(name, Box::new(value.serialize(ShapeSer)?)))
+    ) -> Result<(), ProbeError> {
+        let fresh = self.fill(|| Shape::Newtype(name, unknown()));
+        let Shape::Newtype(_, inner) = self.at else {
+            return Ok(());
+        };
+        let result = value.serialize(Recorder {
+            at: inner,
+            added: self.added,
+        });
+        if fresh && result.is_err() {
+            *self.at = Shape::Unknown;
+        }
+        result
     }
 
     fn serialize_newtype_variant<T: Serialize + ?Sized>(
@@ -238,25 +351,23 @@ impl ser::Serializer for ShapeSer {
         _: u32,
         _: &'static str,
         _: &T,
-    ) -> Result<Shape, ProbeError> {
-        // A Variant column value: the column type parses to Other, which
-        // always passes, so nothing further needs recording.
-        Ok(Shape::Unknown)
+    ) -> Result<(), ProbeError> {
+        self.leaf(Shape::Variant)
     }
 
-    fn serialize_seq(self, len: Option<usize>) -> Result<SeqShape, ProbeError> {
+    fn serialize_seq(self, len: Option<usize>) -> Result<Parts<'a>, ProbeError> {
         if len.is_none() {
             return Err(ProbeError::SequenceMustHaveLength);
         }
-        Ok(SeqShape { first: None })
+        Ok(self.parts(|| Shape::Seq(unknown())))
     }
 
-    fn serialize_tuple(self, _: usize) -> Result<TupleShape, ProbeError> {
-        Ok(TupleShape { elems: Vec::new() })
+    fn serialize_tuple(self, len: usize) -> Result<Parts<'a>, ProbeError> {
+        Ok(self.parts(|| Shape::Tuple(Vec::with_capacity(len))))
     }
 
-    fn serialize_tuple_struct(self, _: &'static str, _: usize) -> Result<TupleShape, ProbeError> {
-        Ok(TupleShape { elems: Vec::new() })
+    fn serialize_tuple_struct(self, _: &'static str, len: usize) -> Result<Parts<'a>, ProbeError> {
+        Ok(self.parts(|| Shape::Tuple(Vec::with_capacity(len))))
     }
 
     fn serialize_tuple_variant(
@@ -269,21 +380,16 @@ impl ser::Serializer for ShapeSer {
         Err(ProbeError::Unsupported("tuple enum variant"))
     }
 
-    fn serialize_map(self, len: Option<usize>) -> Result<MapShape, ProbeError> {
+    fn serialize_map(self, len: Option<usize>) -> Result<Parts<'a>, ProbeError> {
         if len.is_none() {
             // A length-less map is serde's #[serde(flatten)] lowering.
             return Err(ProbeError::FlattenUnsupported);
         }
-        Ok(MapShape {
-            key: None,
-            value: None,
-        })
+        Ok(self.parts(|| Shape::Map(unknown(), unknown())))
     }
 
-    fn serialize_struct(self, _: &'static str, len: usize) -> Result<StructShape, ProbeError> {
-        Ok(StructShape {
-            fields: Vec::with_capacity(len),
-        })
+    fn serialize_struct(self, _: &'static str, len: usize) -> Result<Parts<'a>, ProbeError> {
+        Ok(self.parts(|| Shape::Struct(Vec::with_capacity(len))))
     }
 
     fn serialize_struct_variant(
@@ -302,115 +408,189 @@ impl ser::Serializer for ShapeSer {
     }
 }
 
-struct SeqShape {
-    first: Option<Shape>,
+/// Walks the elements, entries or fields of one container.
+struct Parts<'a> {
+    at: &'a mut Shape,
+    added: &'a mut bool,
+    /// The position of the next tuple element or struct field.
+    next: usize,
+    /// Whether this walk began the container and has not reached its end, so
+    /// its fields are still being added.
+    fresh: bool,
 }
 
-impl ser::SerializeSeq for SeqShape {
-    type Ok = Shape;
-    type Error = ProbeError;
+impl Parts<'_> {
+    /// Record `value` into the part `pick` finds. A value with no part, such
+    /// as an element where another kind of container was recorded, is not
+    /// visited.
+    #[inline]
+    fn visit<T: Serialize + ?Sized>(
+        &mut self,
+        value: &T,
+        pick: impl FnOnce(&mut Shape) -> Option<&mut Shape>,
+    ) -> Result<(), ProbeError> {
+        let Some(at) = pick(self.at) else {
+            return Ok(());
+        };
+        value.serialize(Recorder {
+            at,
+            added: self.added,
+        })
+    }
 
-    fn serialize_element<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), ProbeError> {
-        if self.first.is_none() {
-            self.first = Some(value.serialize(ShapeSer)?);
+    /// Keep the container: it was walked to its end.
+    fn finish(mut self) -> Result<(), ProbeError> {
+        self.fresh = false;
+        Ok(())
+    }
+
+    /// Record the next tuple element or struct field, or skip a closed one.
+    ///
+    /// Only the skip is inlined. A column that stays empty inside a struct
+    /// makes every record pass each settled field beside it.
+    #[inline]
+    fn field<T: Serialize + ?Sized>(
+        &mut self,
+        name: &'static str,
+        value: &T,
+    ) -> Result<(), ProbeError> {
+        let i = self.next;
+        self.next += 1;
+        let open = match &*self.at {
+            Shape::Tuple(fields) | Shape::Struct(fields) => {
+                self.fresh || fields.get(i).is_some_and(|f| f.open)
+            }
+            _ => false,
+        };
+        if open {
+            self.open_field(i, name, value)
+        } else {
+            Ok(())
         }
-        Ok(())
     }
 
-    fn end(self) -> Result<Shape, ProbeError> {
-        Ok(Shape::Seq(Box::new(self.first.unwrap_or(Shape::Unknown))))
+    /// Record field `i`, unless its name is not the recorded one.
+    #[inline(never)]
+    fn open_field<T: Serialize + ?Sized>(
+        &mut self,
+        i: usize,
+        name: &'static str,
+        value: &T,
+    ) -> Result<(), ProbeError> {
+        let fresh = self.fresh;
+        self.visit(value, |at| {
+            let (Shape::Tuple(fields) | Shape::Struct(fields)) = at else {
+                return None;
+            };
+            if fresh {
+                fields.push(FieldShape::new(name, Shape::Unknown));
+            }
+            let field = fields.get_mut(i)?;
+            (field.name == name).then_some(&mut field.shape)
+        })
     }
 }
 
-struct TupleShape {
-    elems: Vec<Shape>,
+impl Drop for Parts<'_> {
+    /// Forgets a container this walk began and did not finish, whether a value
+    /// in it failed or the `Serialize` impl gave up between two values. It
+    /// would read as a shorter one.
+    fn drop(&mut self) {
+        if self.fresh {
+            *self.at = Shape::Unknown;
+        }
+    }
 }
 
-impl ser::SerializeTuple for TupleShape {
-    type Ok = Shape;
+impl ser::SerializeSeq for Parts<'_> {
+    type Ok = ();
     type Error = ProbeError;
 
+    #[inline]
     fn serialize_element<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), ProbeError> {
-        self.elems.push(value.serialize(ShapeSer)?);
-        Ok(())
+        self.visit(value, |at| match at {
+            Shape::Seq(inner) => Some(&mut **inner),
+            _ => None,
+        })
     }
 
-    fn end(self) -> Result<Shape, ProbeError> {
-        Ok(Shape::Tuple(self.elems))
+    fn end(self) -> Result<(), ProbeError> {
+        self.finish()
     }
 }
 
-impl ser::SerializeTupleStruct for TupleShape {
-    type Ok = Shape;
+impl ser::SerializeTuple for Parts<'_> {
+    type Ok = ();
     type Error = ProbeError;
 
+    #[inline]
+    fn serialize_element<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), ProbeError> {
+        self.field(ELEMENT, value)
+    }
+
+    fn end(self) -> Result<(), ProbeError> {
+        self.finish()
+    }
+}
+
+impl ser::SerializeTupleStruct for Parts<'_> {
+    type Ok = ();
+    type Error = ProbeError;
+
+    #[inline]
     fn serialize_field<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), ProbeError> {
-        self.elems.push(value.serialize(ShapeSer)?);
-        Ok(())
+        self.field(ELEMENT, value)
     }
 
-    fn end(self) -> Result<Shape, ProbeError> {
-        Ok(Shape::Tuple(self.elems))
+    fn end(self) -> Result<(), ProbeError> {
+        self.finish()
     }
 }
 
-struct MapShape {
-    key: Option<Shape>,
-    value: Option<Shape>,
-}
-
-impl ser::SerializeMap for MapShape {
-    type Ok = Shape;
+impl ser::SerializeMap for Parts<'_> {
+    type Ok = ();
     type Error = ProbeError;
 
+    #[inline]
     fn serialize_key<T: Serialize + ?Sized>(&mut self, key: &T) -> Result<(), ProbeError> {
-        if self.key.is_none() {
-            self.key = Some(key.serialize(ShapeSer)?);
-        }
-        Ok(())
+        self.visit(key, |at| match at {
+            Shape::Map(k, _) => Some(&mut **k),
+            _ => None,
+        })
     }
 
+    #[inline]
     fn serialize_value<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), ProbeError> {
-        if self.value.is_none() {
-            self.value = Some(value.serialize(ShapeSer)?);
-        }
-        Ok(())
+        self.visit(value, |at| match at {
+            Shape::Map(_, v) => Some(&mut **v),
+            _ => None,
+        })
     }
 
-    fn end(self) -> Result<Shape, ProbeError> {
-        Ok(Shape::Map(
-            Box::new(self.key.unwrap_or(Shape::Unknown)),
-            Box::new(self.value.unwrap_or(Shape::Unknown)),
-        ))
+    fn end(self) -> Result<(), ProbeError> {
+        self.finish()
     }
 }
 
-struct StructShape {
-    fields: Vec<FieldShape>,
-}
-
-impl ser::SerializeStruct for StructShape {
-    type Ok = Shape;
+impl ser::SerializeStruct for Parts<'_> {
+    type Ok = ();
     type Error = ProbeError;
 
+    #[inline]
     fn serialize_field<T: Serialize + ?Sized>(
         &mut self,
         key: &'static str,
         value: &T,
     ) -> Result<(), ProbeError> {
-        self.fields.push(FieldShape {
-            name: key,
-            shape: value.serialize(ShapeSer)?,
-        });
-        Ok(())
+        self.field(key, value)
     }
 
     fn skip_field(&mut self, key: &'static str) -> Result<(), ProbeError> {
         Err(ProbeError::SkippedField(key))
     }
 
-    fn end(self) -> Result<Shape, ProbeError> {
-        Ok(Shape::Struct(self.fields))
+    fn end(self) -> Result<(), ProbeError> {
+        self.finish()
     }
 }
 
@@ -446,9 +626,18 @@ pub(crate) enum Misfit {
 ///
 /// The first [`Misfit`] in field order.
 pub(crate) fn compatible(shape: &Shape, ty: &ChType, wire: Wire) -> Result<(), Misfit> {
+    // Every rule below reads the shape, so a newtype is looked through first.
+    let shape = shape.written();
+
     // LowCardinality is wire-transparent on insert.
     if let ChType::LowCardinality(inner) = ty {
         return compatible(shape, inner, wire);
+    }
+
+    // Nothing seen yet, so nothing to refuse. This comes before the Nullable
+    // rule: an empty `Vec<Option<T>>` is valid for `Array(Nullable(T))`.
+    if matches!(shape, Shape::Unknown) {
+        return Ok(());
     }
 
     // The Nullable null-prefix byte is a wire-format difference:
@@ -460,10 +649,6 @@ pub(crate) fn compatible(shape: &Shape, ty: &ChType, wire: Wire) -> Result<(), M
         _ => {}
     }
 
-    if matches!(shape, Shape::Unknown) {
-        return Ok(());
-    }
-
     // Unknown server types never fail validation, neither unparsed
     // constructors (Other) nor parameterless names outside the known
     // set. Failing on a type this parser has never heard of would be a
@@ -472,17 +657,13 @@ pub(crate) fn compatible(shape: &Shape, ty: &ChType, wire: Wire) -> Result<(), M
         return Ok(());
     }
 
-    // Wire wrapper newtypes carry their intended column class in the
-    // name; unknown newtype names are transparent.
-    if let Shape::Newtype(name, inner) = shape {
+    // Wire wrapper newtypes carry their intended column class in the name.
+    if let Shape::Newtype(name, _) = shape {
         if let Some((precision, scale)) = decimal_wrapper(name) {
             return fits(matches!(ty, ChType::Decimal { precision: p, scale: s }
                 if precision.contains(p) && *s == scale));
         }
-        return match newtype_rule(name) {
-            Some(rule) => fits(rule(ty)),
-            None => compatible(inner, ty, wire),
-        };
+        return fits(newtype_rule(name).is_some_and(|rule| rule(ty)));
     }
 
     // Geo columns are structural aliases over tuples and arrays.
@@ -537,14 +718,9 @@ pub(crate) fn compatible(shape: &Shape, ty: &ChType, wire: Wire) -> Result<(), M
                 _ => Err(Misfit::Type),
             };
         }
-        Shape::Tuple(elems) => {
-            let elems: Vec<_> = elems.iter().map(|s| (None, s)).collect();
-            return tuple_compatible(&elems, ty, wire);
-        }
-        Shape::Struct(fields) => {
-            let elems: Vec<_> = fields.iter().map(|f| (Some(f.name), &f.shape)).collect();
-            return tuple_compatible(&elems, ty, wire);
-        }
+        Shape::Tuple(fields) => return tuple_compatible(fields, false, ty, wire),
+        Shape::Struct(fields) => return tuple_compatible(fields, true, ty, wire),
+        Shape::Variant => false,
         // Handled by the early returns above.
         Shape::Option(_) | Shape::Newtype(..) | Shape::Unknown => true,
     })
@@ -554,27 +730,28 @@ fn fits(yes: bool) -> Result<(), Misfit> {
     if yes { Ok(()) } else { Err(Misfit::Type) }
 }
 
-/// [`compatible`] for a tuple, whose elements have no names, or a nested
-/// struct, whose elements are its fields.
+/// [`compatible`] for a tuple, or for a nested struct when `named`.
 fn tuple_compatible(
-    elems: &[(Option<&'static str>, &Shape)],
+    elems: &[FieldShape],
+    named: bool,
     ty: &ChType,
     wire: Wire,
 ) -> Result<(), Misfit> {
-    let all_u8 = || elems.iter().all(|(_, s)| matches!(s, Shape::U8));
+    let all_u8 = || elems.iter().all(|e| matches!(e.shape.written(), Shape::U8));
     fits(match ty {
         ChType::Tuple(ts) => {
             fits(elems.len() == ts.len())?;
-            for (&(field, shape), TupleElement { name, ty }) in elems.iter().zip(ts) {
-                if let (Some(field), Some(element)) = (field, name)
-                    && field != element
+            for (field, TupleElement { name, ty }) in elems.iter().zip(ts) {
+                if named
+                    && let Some(element) = name
+                    && field.name != element
                 {
                     return Err(Misfit::Name {
-                        field,
+                        field: field.name,
                         element: element.clone(),
                     });
                 }
-                compatible(shape, ty, wire)?;
+                compatible(&field.shape, ty, wire)?;
             }
             true
         }
@@ -584,12 +761,68 @@ fn tuple_compatible(
         ChType::Named(n) if n == "IPv6" => elems.len() == 16 && all_u8(),
         // serde::uuid writes the two 64-bit halves as a tuple.
         ChType::Named(n) if n == "UUID" => {
-            matches!(elems, [(_, Shape::U64), (_, Shape::U64)])
+            elems.len() == 2
+                && elems
+                    .iter()
+                    .all(|e| matches!(e.shape.written(), Shape::U64))
         }
         // Raw 32-byte arrays may feed the 256-bit integers.
         ChType::Named(n) if n == "Int256" || n == "UInt256" => elems.len() == 32 && all_u8(),
         _ => false,
     })
+}
+
+/// Marks each tuple element and struct field under `shape` as open when a part
+/// of it is still [`Shape::Unknown`]. Returns whether `shape` itself is open.
+///
+/// Call it on a shape [`compatible`] accepted. A type this parser does not know
+/// refuses only an `Option`, bare or in a newtype, so any value recorded for it
+/// closes the part.
+pub(crate) fn mark_open(shape: &mut Shape, ty: &ChType) -> bool {
+    if matches!(shape, Shape::Unknown) {
+        return true;
+    }
+    match ty {
+        ChType::LowCardinality(inner) => return mark_open(shape, inner),
+        ChType::Named(n) => {
+            if let Some(equiv) = geo_equiv(n) {
+                return mark_open(shape, &equiv);
+            }
+        }
+        _ => {}
+    }
+    if is_unknown_type(ty) {
+        return false;
+    }
+    match (shape, ty) {
+        (Shape::Option(inner), ChType::Nullable(t)) | (Shape::Seq(inner), ChType::Array(t)) => {
+            mark_open(inner, t)
+        }
+        // A wire wrapper is checked by its name alone.
+        (Shape::Newtype(name, inner), _) => !is_wire_wrapper(name) && mark_open(inner, ty),
+        (Shape::Map(k, v), ChType::Map(kt, vt)) => {
+            let key = mark_open(k, kt);
+            mark_open(v, vt) || key
+        }
+        (Shape::Tuple(fields) | Shape::Struct(fields), ChType::Tuple(ts)) => {
+            mark_open_fields(fields, ts.iter().map(|e| &e.ty))
+        }
+        _ => false,
+    }
+}
+
+/// [`mark_open`] over the fields of a struct or a tuple, by position. Returns
+/// whether any is open.
+pub(crate) fn mark_open_fields<'t>(
+    fields: &mut [FieldShape],
+    types: impl IntoIterator<Item = &'t ChType>,
+) -> bool {
+    let mut any = false;
+    for (field, ty) in fields.iter_mut().zip(types) {
+        field.open = mark_open(&mut field.shape, ty);
+        any |= field.open;
+    }
+    any
 }
 
 /// Parameterless type names the class matrix understands.
@@ -707,6 +940,11 @@ fn newtype_rule(name: &str) -> Option<fn(&ChType) -> bool> {
     })
 }
 
+/// Whether `name` is one of this crate's wire wrappers.
+fn is_wire_wrapper(name: &str) -> bool {
+    decimal_wrapper(name).is_some() || newtype_rule(name).is_some()
+}
+
 /// A decimal wrapper's name carries its scale (`Decimal64<4>`): the backing
 /// integer's precision band, and the scale the field declares.
 fn decimal_wrapper(name: &str) -> Option<(RangeInclusive<u8>, u8)> {
@@ -731,6 +969,12 @@ mod tests {
     /// Whether [`super::compatible`] accepts the shape.
     fn compatible(shape: &Shape, ty: &ChType, wire: Wire) -> bool {
         super::compatible(shape, ty, wire).is_ok()
+    }
+
+    /// The tuple recorded from elements of these shapes.
+    fn tuple(elems: Vec<Shape>) -> Shape {
+        let elems = elems.into_iter().map(|e| FieldShape::new(ELEMENT, e));
+        Shape::Tuple(elems.collect())
     }
 
     fn ok(shape: &Shape, ty: &str) -> bool {
@@ -789,7 +1033,7 @@ mod tests {
             Shape::Newtype("DateTime64Millis", Box::new(Shape::I64))
         );
         assert!(matches!(fields[6].shape, Shape::Struct(_)));
-        assert_eq!(fields[7].shape, Shape::Tuple(vec![Shape::U8; 4]));
+        assert_eq!(fields[7].shape, tuple(vec![Shape::U8; 4]));
         assert_eq!(fields[8].shape, Shape::Seq(Box::new(Shape::Unknown)));
     }
 
@@ -907,13 +1151,16 @@ mod tests {
 
     #[test]
     fn fixed_byte_wire_types_match_tuples_of_u8() {
-        let bytes16 = Shape::Tuple(vec![Shape::U8; 16]);
+        let bytes16 = tuple(vec![Shape::U8; 16]);
         assert!(ok(&bytes16, "IPv6"));
         assert!(ok(&bytes16, "FixedString(16)"));
         assert!(!ok(&bytes16, "FixedString(8)"));
-        assert!(!ok(&Shape::Tuple(vec![Shape::U8; 15]), "IPv6"));
+        assert!(!ok(&tuple(vec![Shape::U8; 15]), "IPv6"));
 
-        let uuid = Shape::Tuple(vec![Shape::U64, Shape::U64]);
+        let uuid = tuple(vec![Shape::U64, Shape::U64]);
+        assert!(!ok(&uuid, "String"));
+        assert!(!ok(&tuple(vec![Shape::U64; 3]), "UUID"));
+        assert!(!ok(&tuple(vec![Shape::U8; 2]), "UUID"));
         assert!(ok(&uuid, "UUID"));
         assert!(!ok(&uuid, "String"));
         assert!(!ok(&bytes16, "UUID"), "UUID is two u64 halves, not bytes");
@@ -1145,7 +1392,7 @@ mod tests {
         ));
 
         // The exact-width byte array is right under both.
-        let bytes = Shape::Tuple(vec![Shape::U8; 8]);
+        let bytes = tuple(vec![Shape::U8; 8]);
         for wire in [Wire::RowBinary, Wire::Native] {
             assert!(
                 compatible(&bytes, &parse("FixedString(8)"), wire),
@@ -1168,7 +1415,7 @@ mod tests {
 
     #[test]
     fn geo_columns_match_their_structural_shapes() {
-        let point = Shape::Tuple(vec![Shape::F64, Shape::F64]);
+        let point = tuple(vec![Shape::F64, Shape::F64]);
         assert!(ok(&point, "Point"));
         let ring = Shape::Seq(Box::new(point.clone()));
         assert!(ok(&ring, "Ring"));

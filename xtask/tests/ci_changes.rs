@@ -840,6 +840,32 @@ fn the_docsrs_job_builds_on_the_latest_nightly() {
     );
 }
 
+/// The INV-6 job builds on the pinned stable toolchain, because the format it
+/// reads changes between Rust releases.
+#[test]
+fn the_public_deps_job_builds_on_the_pinned_stable() {
+    let tests = yaml(&read_workflow("tests.yml"));
+    let job = &tests["jobs"]["public-deps"];
+    assert_eq!(job["if"].as_str(), Some("inputs.rust == 'true'"));
+    assert!(job["timeout-minutes"].as_u64().is_some());
+    lets_no_failure_through("public-deps", job, None);
+    let steps = job["steps"].as_sequence().unwrap();
+    let setup = steps
+        .iter()
+        .find(|s| s["uses"].as_str() == Some("./.github/actions/setup-rust"))
+        .expect("the public-deps job runs setup-rust");
+    assert_eq!(
+        setup["with"]["toolchain-file"].as_str(),
+        Some("toolchains/stable/rust-toolchain.toml")
+    );
+    assert!(
+        steps
+            .iter()
+            .any(|s| s["run"].as_str() == Some("cargo xtask public-deps")),
+        "{steps:?}"
+    );
+}
+
 /// Each toolchain pin a workflow step names is a file in the repository.
 /// `nightly.yml` runs on no pull request, so a wrong path there would first
 /// fail after the merge.

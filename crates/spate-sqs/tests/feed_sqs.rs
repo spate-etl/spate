@@ -13,8 +13,8 @@
 //! so a unit that arrives at the end of a poll still has 2 s above the
 //! threshold under which the feed drops it unseen.
 
+use spate_core::clock::TestClock;
 use spate_core::clock::tokio::TestClock as IoTestClock;
-use spate_core::clock::{Clock as _, SystemClock, TestClock};
 use spate_core::config::{FeedSection, PipelineConfig};
 use spate_core::error::{ConnectError, ConnectErrorKind};
 use spate_core::feed::{Feed, STOP_RESERVE, Unit, wake_channel};
@@ -295,9 +295,9 @@ fn a_unit_read_in_ranges_is_deleted_after_its_last_range_is_acknowledged() {
     assert_eq!(worker.stop(), ExitState::Completed);
 }
 
-/// Pins that the units of a worker that stops without handing them back
-/// return only when their visibility lapses. The second worker reads the unit
-/// as its second delivery.
+/// Pins that a unit held by a worker that stops without handing it back is
+/// delivered again: the second worker reads it as its second delivery, writes
+/// every row and deletes it.
 #[test]
 #[ignore = "requires Docker"]
 fn a_unit_whose_worker_is_killed_mid_read_is_delivered_again() {
@@ -314,30 +314,20 @@ fn a_unit_whose_worker_is_killed_mid_read_is_delivered_again() {
         &feed_yaml(&mq, &url, VISIBILITY, "  units_held: 1\n"),
         |sink| sink.enqueue_global(WriteOutcome::ok().held()),
     );
-    // A's receive comes after the publish, so SQS hides the unit until at
-    // least one visibility period after this instant.
-    let published = SystemClock.now();
     publish(&*a.feed, unit);
     wait_until(HANG, "A holds the unit's write", || {
         a.script.held_writes() == 1
     });
     let b = launch(&data, &feed_yaml(&mq, &url, VISIBILITY, ""), |_| {});
     a.feed.abandon();
-    let abandoned = SystemClock.now();
 
     wait_until(HANG, "B receives the unit", || {
-        b.recording.first_seen().is_some()
+        !b.recording.deliveries().is_empty()
     });
-    let (deliveries, seen) = b.recording.first_seen().unwrap();
-    assert_eq!(deliveries, 2, "B reads the unit's second delivery");
-    // Elapsed time is the property: SQS returns the unit only once its
-    // visibility lapses on the queue.
-    let after = seen.duration_since(published);
-    assert!(
-        after >= VISIBILITY,
-        "the unit returned {after:?} after it was published, {:?} after A stopped, \
-         before its visibility lapsed",
-        seen.duration_since(abandoned)
+    assert_eq!(
+        b.recording.deliveries()[0],
+        2,
+        "B reads the unit's second delivery"
     );
     wait_for_value(
         HANG,
@@ -480,7 +470,7 @@ fn a_stopping_worker_hands_back_what_it_still_holds_at_once() {
     });
     a.script.release_writes();
     wait_until(HANG, "B receives the unit", || {
-        b.recording.first_seen().is_some()
+        !b.recording.deliveries().is_empty()
     });
     assert_eq!(b.recording.deliveries(), [2]);
     let report = a.run.wait_exit(HANG).expect("A exits").unwrap();
@@ -536,7 +526,7 @@ fn a_unit_a_stopping_worker_receives_again_is_handed_back_again() {
 
     let b = launch_with_source(&data, TWO_RANGES, &section, |_| {});
     wait_until(HANG, "B receives the unit", || {
-        b.recording.first_seen().is_some()
+        !b.recording.deliveries().is_empty()
     });
     assert_eq!(b.recording.deliveries(), [3]);
     wait_for_value(

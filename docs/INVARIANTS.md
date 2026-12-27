@@ -74,10 +74,11 @@ year ago still means what it said.
 - <Anchor id="inv-6" />**INV-6 — no connector types and no 0.x dependency types
   in `spate-core`'s public API**, and no 0.x dependency types in any public
   trait bound. Those cannot enter our semver surface. The rule covers documented
-  items, so an item marked `#[doc(hidden)]` is outside it. The `metrics` facade
-  is a sanctioned exception, because the instrumentation API *is* that facade.
-  The YAML crate's value and parse error are another, because a component body
-  is a YAML document.
+  items, so an item marked `#[doc(hidden)]` is outside it. Exceptions:
+  `metrics`, `yaml_serde::Value` and `yaml_serde::Error`. The `metrics` facade
+  is one because the instrumentation API *is* that facade. The YAML crate's
+  value and parse error are the others, because a component body is a YAML
+  document.
 - <Anchor id="inv-7" />**INV-7 — record error policies are Skip or Fail only**,
   and both are surfaced through metrics rather than only logged. There is no
   third policy that drops a record without counting it.

@@ -20,7 +20,7 @@ const SUFFIX: &str = "_alloc.rs";
 
 /// The toolchain the committed counts were taken with. A floating `stable`
 /// would turn every open pull request red on a release that moves a count.
-const PIN: &str = "toolchains/stable/rust-toolchain.toml";
+pub(crate) const PIN: &str = "toolchains/stable/rust-toolchain.toml";
 
 /// The architectures files are committed for. `HashMap` group width differs
 /// between them, so any case that allocates a hash table differs in bytes.
@@ -136,7 +136,7 @@ pub(crate) fn gated_arch(os: &str, arch: &str) -> Result<(), String> {
 }
 
 /// The `channel` a `rust-toolchain.toml` names.
-fn channel(text: &str) -> Result<String, String> {
+pub(crate) fn channel(text: &str) -> Result<String, String> {
     text.lines()
         .find_map(|l| {
             l.strip_prefix("channel = \"")

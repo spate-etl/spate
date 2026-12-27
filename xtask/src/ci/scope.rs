@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use super::classify::{SPATE_README, crate_of, is_manifest, is_rust_change};
+use super::classify::{GATED_PAGES, crate_of, is_manifest, is_rust_change};
 use super::graph::Graph;
 
 /// What a local run covers.
@@ -16,11 +16,13 @@ pub(crate) enum Scope {
 
 /// A path outside `crates/<name>/` that changes Rust, and any manifest, widens
 /// the scope to everything: those files reach packages the dependency graph
-/// does not name. The root `README.md` is a doctest of `spate`.
+/// does not name. A page in `GATED_PAGES` covers the crate it is read for.
 pub(crate) fn scope(paths: &[String], graph: &Graph) -> Scope {
     let mut pkgs = BTreeSet::new();
-    if paths.iter().any(|p| p == SPATE_README) {
-        pkgs.extend(graph.test_closure_for("spate"));
+    for (page, name) in GATED_PAGES {
+        if paths.iter().any(|p| p == page) {
+            pkgs.extend(graph.test_closure_for(name));
+        }
     }
     for path in paths.iter().filter(|p| is_rust_change(p)) {
         if is_manifest(path) {
@@ -86,6 +88,12 @@ mod tests {
     #[test]
     fn the_root_readme_covers_spate() {
         assert!(packages(&["README.md"]).contains("spate"));
+    }
+
+    /// `cargo xtask public-deps` holds `spate-core` to INV-6's exceptions.
+    #[test]
+    fn the_invariants_cover_the_core() {
+        assert!(packages(&["docs/INVARIANTS.md"]).contains("spate-core"));
     }
 
     /// `spate-object-store` depends on `spate-json` only as a dev-dependency.

@@ -5,9 +5,10 @@
 //! `Tuple`, `FixedString`, date/time/decimal parameters, enums) to
 //! compare a column against a row struct's serde shape. Anything it does
 //! not recognize collapses to [`ChType::Other`], which the comparison
-//! treats as always-compatible; unknown server types must never fail
-//! validation. `SimpleAggregateFunction(f, T)` parses as `T`, the type it
-//! stores, with no `ChType` variant of its own.
+//! treats as compatible with everything except an `Option`; an unknown
+//! server type alone must never fail validation.
+//! `SimpleAggregateFunction(f, T)` parses as `T`, the type it stores, with no
+//! `ChType` variant of its own.
 
 /// A parsed ClickHouse column type, shallow enough for class-based
 /// compatibility checks.

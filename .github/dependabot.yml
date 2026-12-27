@@ -88,10 +88,10 @@ updates:
     commit-message:
       prefix: "ci"
 
-  # ----------------------------------------- Rust (the snapshot stable) ----
-  # The exact stable the allocation snapshots run on. A release that moves a
-  # count then fails only on its own pull request, where the rewritten files
-  # are committed.
+  # ----------------------------------------- Rust (the pinned stable) ------
+  # The exact stable the allocation snapshots and `cargo xtask public-deps`
+  # run on. A release that moves a count or changes the rustdoc JSON format
+  # then fails only on its own pull request, where the fix is committed.
   - package-ecosystem: rust-toolchain
     directory: "/toolchains/stable"
     schedule:

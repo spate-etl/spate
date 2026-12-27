@@ -172,6 +172,12 @@ fn executable(path: &Path) -> bool {
     path.is_file()
 }
 
+/// Cargo's target directory, given the value of `CARGO_TARGET_DIR`. An empty
+/// variable reads as an unset one.
+pub(crate) fn cargo_target(inherited: Option<&str>) -> &str {
+    inherited.filter(|t| !t.is_empty()).unwrap_or("target")
+}
+
 /// Runs one step and returns its stdout. Its stderr is inherited, so a failing
 /// child's own diagnostic reaches the terminal alongside the exit status.
 pub(crate) fn capture(root: &Path, step: &Step<'_>) -> Result<String, Error> {

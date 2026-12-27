@@ -1,7 +1,9 @@
-# The stable release the allocation snapshots are taken with, named by
-# `toolchain-file` on the setup-rust action and run by `cargo xtask bench
-# alloc` as `cargo +<channel>`. Dependabot bumps it; a bump that moves a count
-# carries the rewritten `benches/alloc/` files.
+# The stable release the allocation snapshots are taken with and the rustdoc
+# JSON of `cargo xtask public-deps` is built with. `toolchain-file` on the
+# setup-rust action names it, and `cargo xtask bench alloc` and `cargo xtask
+# public-deps` run it as `cargo +<channel>`. Dependabot bumps it. A bump that
+# moves a count carries the rewritten `benches/alloc/` files, and one that
+# changes the JSON format carries the change to `public_deps.rs`.
 #
 # Keep it off the repository root, for the reason the nightly pin gives.
 

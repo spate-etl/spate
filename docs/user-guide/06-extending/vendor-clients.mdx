@@ -160,13 +160,13 @@ Route the library's log callback to `tracing`. The subscriber that
 `log` facade only in a build that enables `tracing-subscriber`'s `tracing-log`
 feature. Spate does not enable it, so unless the application does, a line the
 library writes only through `log` is dropped. Where the library has its own
-logging hook, use it.
-
-That subscriber cuts a text value longer than 8,192 characters, in the
-library's own lines as well. An application's own subscriber may cut nothing,
-so still bound the text your connector logs. Worked reference:
+logging hook, use it. Worked reference:
 `SpateContext` in
 [`spate-kafka/src/client.rs`](repo:crates/spate-kafka/src/client.rs).
+
+The subscriber that `telemetry::init` installs cuts a text value longer than
+8,192 characters, in the library's own lines as well. An application's own
+subscriber may cut nothing, so still bound the text your connector logs.
 
 ## Redaction
 

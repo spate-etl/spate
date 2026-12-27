@@ -102,7 +102,9 @@ pub enum LogFormat {
 
 /// The most characters of one text value a log line shows. Docker and
 /// containerd split a line at 16 KiB, which breaks a JSON line, and this
-/// leaves room for a value of ASCII text and the fields beside it.
+/// leaves room for one event value of ASCII text and the fields beside it. A
+/// JSON line holds the current span's fields twice, so one long span value can
+/// pass it.
 const VALUE_MAX_CHARS: usize = 8192;
 
 /// Initialize the global `tracing` subscriber.
@@ -183,8 +185,9 @@ fn cut_strings(value: &mut Value) {
     }
 }
 
-/// A JSON object's entries in their order, with any repeated key. A
-/// [`serde_json::Map`] sorts its keys and keeps one of each.
+/// A log line's top-level entries in their order, with any repeated key. A
+/// span inside the line is a [`serde_json::Map`], which sorts its keys and
+/// keeps the last of each.
 struct Entries(Vec<(String, Value)>);
 
 impl Serialize for Entries {
@@ -250,10 +253,10 @@ impl Visit for CutFields<'_> {
 
     fn record_error(&mut self, field: &Field, value: &(dyn std::error::Error + 'static)) {
         // The visitor prints the error and each source after it.
-        let printed: usize = std::iter::successors(Some(value), |e| e.source())
-            .map(|e| e.to_string().chars().count())
+        let printed: Result<usize, fmt::Error> = std::iter::successors(Some(value), |e| e.source())
+            .map(|e| Ok(formatted(format_args!("{e}"))?.chars().count()))
             .sum();
-        if printed > VALUE_MAX_CHARS {
+        if printed.is_ok_and(|chars| chars > VALUE_MAX_CHARS) {
             let text = cut_middle(&chain(value), VALUE_MAX_CHARS);
             self.0.record_debug(field, &format_args!("{text}"));
         } else {
@@ -262,9 +265,22 @@ impl Visit for CutFields<'_> {
     }
 
     fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
-        let text = cut_middle(&format!("{value:?}"), VALUE_MAX_CHARS);
-        self.0.record_debug(field, &format_args!("{text}"));
+        match formatted(format_args!("{value:?}")) {
+            Ok(text) => {
+                let text = cut_middle(&text, VALUE_MAX_CHARS);
+                self.0.record_debug(field, &format_args!("{text}"));
+            }
+            Err(_) => self.0.record_debug(field, value),
+        }
     }
+}
+
+/// The text of `value`, or the error its `Display` or `Debug` returned, where
+/// `format!` would panic.
+fn formatted(value: fmt::Arguments<'_>) -> Result<String, fmt::Error> {
+    let mut text = String::new();
+    fmt::write(&mut text, value)?;
+    Ok(text)
 }
 
 struct EscapeControl<'writer>(Writer<'writer>);
@@ -593,8 +609,8 @@ mod tests {
         }
     }
 
-    /// Pins that cutting a JSON line changes nothing else in it: the order of
-    /// the entries, a repeated key, a number, a boolean and the one line feed.
+    /// Pins that cutting a JSON line keeps its other top-level entries: their
+    /// order, a repeated key, a number, a boolean and the one line feed.
     #[test]
     fn a_cut_json_line_keeps_its_other_entries() {
         let (whole, cut) = long('a', 'b');
@@ -683,6 +699,29 @@ mod tests {
             lines[1].chars().count()
         );
         assert!(lines[2].ends_with(&format!(" error=outer error.sources=[{at_limit}]")));
+    }
+
+    /// Pins that a value or an error that fails to format does not panic the
+    /// thread that logs it, and that the next line is written.
+    #[test]
+    fn pretty_survives_a_value_that_does_not_format() {
+        #[derive(Debug)]
+        struct Unprintable;
+        impl fmt::Display for Unprintable {
+            fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
+                Err(fmt::Error)
+            }
+        }
+        impl std::error::Error for Unprintable {}
+        let lines = pretty_lines(|| {
+            tracing::info!(value = %Unprintable, "first");
+            tracing::info!(error = &Unprintable as &(dyn std::error::Error + 'static));
+            tracing::info!("last");
+        });
+        assert_eq!(
+            lines.last().unwrap(),
+            " INFO spate_core::telemetry::tests: last"
+        );
     }
 
     /// Pins that a window past the clock's range arms the fast path, which

@@ -28,7 +28,7 @@ pub(crate) mod leaf;
 mod lowcard;
 
 use crate::schema::typeparse::ChType;
-use crate::schema::{RowSchema, probe};
+use crate::schema::{RowCheck, RowSchema};
 use bytes::BytesMut;
 use column::ColumnWriter;
 use dispatch::RowDispatchSer;
@@ -130,7 +130,7 @@ impl NativeError {
 /// The immutable, `clickhouse`-free column template a
 /// [`ClickHouseNativeEncoder`] is built from: the validated, struct-ordered
 /// `(name, parsed type, raw type string)` columns plus the validation mode they
-/// were fetched under, which the encoder's first-record struct check applies.
+/// were fetched under, which the encoder's row check applies.
 #[derive(Debug)]
 pub struct NativeSchema {
     expected: RowSchema,
@@ -143,11 +143,11 @@ impl NativeSchema {
     /// Build from a validated [`RowSchema`] (fetched from `system.columns`),
     /// failing fatally for any column whose type the encoder cannot lay out.
     ///
-    /// The encoder's first-record check compares each field's type class
+    /// The encoder's row check compares each field's type class
     /// against the live column type, so a wire-wrapper scale that disagrees
     /// with the table's declared precision (`DateTime64Millis` into
-    /// `DateTime64(6)`) fails on the first record instead of silently landing
-    /// wrong timestamps.
+    /// `DateTime64(6)`) fails on the first record that holds a value instead of
+    /// silently landing wrong timestamps.
     pub(crate) fn from_row_schema(schema: &RowSchema) -> Result<Arc<NativeSchema>, NativeError> {
         Self::from_expected(RowSchema {
             wire: crate::schema::Wire::Native,
@@ -181,7 +181,7 @@ impl NativeSchema {
     ///
     /// For benches, tests and fuzzing, where no table exists. The type strings
     /// must match the server's column types exactly, or the server rejects
-    /// the block. The first-record check compares the row against the types
+    /// the block. The row check compares the row against the types
     /// named here.
     ///
     /// # Errors
@@ -248,10 +248,9 @@ pub struct ClickHouseNativeEncoder<F> {
     /// recurs, and an oversized block needs a smaller chunk target), so the
     /// pipeline stops.
     poisoned: bool,
-    /// Whether the first-record field-name check has run. Cleared on clone so
-    /// each per-shard encoder re-validates its own first record (cheap, and a
-    /// mismatch is the same fatal error on any shard).
-    checked: bool,
+    /// The row check. A clone starts a new one, so each per-shard encoder
+    /// checks its own records.
+    check: RowCheck,
     /// Cached approximate buffered size, refreshed periodically in `encode`
     /// so `buffered_bytes` (called by the terminal stage on every record) is
     /// O(1) instead of an O(columns) walk per row.
@@ -269,7 +268,7 @@ impl<F> ClickHouseNativeEncoder<F> {
             columns,
             rows: 0,
             poisoned: false,
-            checked: false,
+            check: RowCheck::new(true),
             approx_bytes: 0,
             _row: PhantomData,
         }
@@ -342,24 +341,13 @@ where
         rec: &Record<F::Rec<'buf>>,
         _buf: &mut BytesMut,
     ) -> Result<(), SinkError> {
-        // First record only: validate the row's probed struct against the
-        // declared columns off the per-row path. Positional dispatch would
-        // otherwise silently mis-column a same-wire-class field/column swap,
-        // and a wire wrapper whose scale disagrees with the
-        // column's declared precision would silently land wrong values.
-        // Best-effort safety, not a gate: `probe_row` errors for tuple/seq rows
-        // (no field names) and other exotic-but-encodable shapes; skip the
-        // check there rather than reject a row the encoder would accept. Only a
-        // positive mismatch is fatal. Same first-record pattern as the
-        // RowBinary encoder, except a probe failure is fatal there (RowBinary's
-        // check requires a named struct) and skipped here (Native also accepts
-        // tuple rows).
-        if !self.checked {
-            if let Ok(fields) = probe::probe_row(&rec.payload) {
-                crate::schema::check_first_record(&self.schema.expected, &fields)?;
-            }
-            self.checked = true;
-        }
+        // Compare before any column is written, so a refused row leaves the
+        // columns equal in length. Positional dispatch would otherwise
+        // silently mis-column a same-wire-class field/column swap, and a wire
+        // wrapper whose scale disagrees with the column's declared precision
+        // would silently land wrong values. A row the check cannot read, such
+        // as a tuple, is left to the dispatch.
+        self.check.check(&self.schema.expected, &rec.payload)?;
         // No per-row buffer bookkeeping on the happy path: route the row's
         // fields straight into the column buffers. A failure part-way leaves
         // columns unequal, so poison the block. The error is fatal (a

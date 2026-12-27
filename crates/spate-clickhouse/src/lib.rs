@@ -85,7 +85,9 @@
 //! column list. A hand-written [`trait@ClickHouseRow`] or
 //! [`ClickHouseRowFamily`] lists the columns in the order the row's
 //! `Serialize` impl writes them. A row struct that disagrees with its list
-//! stops the pipeline with a fatal error on the first record.
+//! stops the pipeline with a fatal error on the first record. The type inside a
+//! `None` or an empty container is compared on the first record that has a
+//! value there, with the same outcome.
 //!
 //! Under `format: native` that check skips a row it cannot read field names
 //! from, such as a tuple struct or a row holding a sequence of unknown length.
@@ -208,15 +210,13 @@
 //!   the field out of the column list, and serde leaves it out of the row. A
 //!   hand-written list that still names the field is a fatal error on the
 //!   first record. Leave neither attribute on a nested struct's field when the
-//!   `Tuple` has that element. The first record is a fatal error if it holds a
-//!   value of the struct. If its `Vec` or map is empty there, the check passes,
-//!   and under `format: rowbinary` later rows can be stored with wrong values
-//!   and no error.
+//!   `Tuple` has that element. The first record that holds a value of the struct
+//!   is a fatal error.
 //! - **`#[serde(skip_serializing_if = "...")]`** — the derive refuses it. A
 //!   skipped value leaves that one row short, so later values line up with the
 //!   wrong column. A hand-written list or a nested struct lets the attribute
-//!   through, and the check on the first record then misses it unless the value
-//!   is skipped there. Use an `Option<T>` field against a `Nullable` column
+//!   through, and the check then misses it unless the value is skipped on the
+//!   first record that holds the struct. Use an `Option<T>` field against a `Nullable` column
 //!   instead.
 //! - **`#[serde(flatten)]`** — the derive refuses it. On a row with a
 //!   hand-written list it is a fatal error on the first record. Write the

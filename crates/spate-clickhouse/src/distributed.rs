@@ -1591,68 +1591,26 @@ fn macro_groups(s: &str) -> Option<Vec<(usize, usize)>> {
     Some(groups)
 }
 
-/// Split the top-level arguments of `Distributed(...)` out of an
-/// `engine_full` string: a quote- and paren-aware scanner (not a regex) so
-/// nested calls in the sharding expression, 5-argument policy forms, and a
-/// trailing ` SETTINGS ...` suffix all parse. Returns `None` on any shape
-/// that is not `Distributed(...)` with balanced delimiters.
+/// The top-level arguments of `Distributed(...)` in an `engine_full` string.
+/// `None` when the text is not `Distributed(...)` or its parenthesis never
+/// closes. Text after the close, such as ` SETTINGS ...`, is ignored.
 fn engine_args(engine_full: &str) -> Option<Vec<String>> {
     let rest = engine_full.trim().strip_prefix("Distributed")?.trim_start();
-    let rest = rest.strip_prefix('(')?;
-    let mut args = Vec::new();
-    let mut cur = String::new();
-    let mut depth = 0usize;
-    let mut in_str = false;
-    let mut chars = rest.chars().peekable();
-    while let Some(c) = chars.next() {
-        if in_str {
-            cur.push(c);
-            match c {
-                '\\' => {
-                    // Backslash escape: consume the escaped char verbatim.
-                    if let Some(next) = chars.next() {
-                        cur.push(next);
-                    }
-                }
-                '\'' => {
-                    // `''` is an escaped quote, anything else ends the string.
-                    if chars.peek() == Some(&'\'') {
-                        cur.push(chars.next().expect("peeked"));
-                    } else {
-                        in_str = false;
-                    }
-                }
-                _ => {}
-            }
-            continue;
-        }
-        match c {
-            '\'' => {
-                in_str = true;
-                cur.push(c);
-            }
-            '(' => {
-                depth += 1;
-                cur.push(c);
-            }
-            ')' => {
-                if depth == 0 {
-                    // The matching close of `Distributed(`. Anything after
-                    // (e.g. ` SETTINGS fsync_after_insert = 1`) is ignored.
-                    args.push(cur.trim().to_string());
-                    return Some(args);
-                }
-                depth -= 1;
-                cur.push(c);
-            }
-            ',' if depth == 0 => {
-                args.push(cur.trim().to_string());
-                cur.clear();
-            }
-            _ => cur.push(c),
-        }
+    if !rest.starts_with('(') {
+        return None;
     }
-    None
+    let mut args = Vec::new();
+    let mut start = 1;
+    let mut closed = false;
+    // `None` can come from the ignored text, so only the close counts.
+    let _ = typeparse::walk(rest, |i, c, depth| {
+        if !closed && matches!((c, depth), (',', 1) | (')', 0)) {
+            args.push(rest[start..i].trim().to_string());
+            start = i + 1;
+            closed = c == ')';
+        }
+    });
+    closed.then_some(args)
 }
 
 /// Strip one level of quoting from an engine argument: a `'string'` literal,
@@ -1757,6 +1715,57 @@ mod tests {
             args[3], "cityHash64(concat(a, ',', b))",
             "nested parens stay one argument"
         );
+    }
+
+    /// The keys are what ClickHouse 26.3, 26.8 and 26.11 print under each
+    /// `show_create_query_identifier_quoting_style`.
+    #[test]
+    fn a_quoted_sharding_column_is_one_argument() {
+        for key in [
+            "`a'b`",
+            "`a,b`",
+            "xxHash64(`a,b`, `a)b`, `a(b`)",
+            r#"xxHash64(`a"b`, `a\`b`)"#,
+            r"xxHash64(`a\\b`, `a\nb`, `a-b`)",
+            r#""a'b""#,
+            r#""a,b""#,
+            r#"xxHash64("a,b", "a)b", "a(b")"#,
+            r#"xxHash64("a\"b", "a`b")"#,
+            r#"xxHash64("a\\b", "a\nb", "a-b")"#,
+            r#"xxHash64(`a"b`, `a``b`)"#,
+        ] {
+            assert_eq!(
+                engine_args(&format!("Distributed('default', 'default', 'l', {key})")),
+                Some(
+                    ["'default'", "'default'", "'l'", key]
+                        .map(String::from)
+                        .to_vec()
+                ),
+                "{key}"
+            );
+        }
+        // An escaped quote before a comma does not end the name.
+        for key in [r"`a\`,b`", r#""a\",b""#] {
+            let args = engine_args(&format!("Distributed('c', 'd', 'l', {key})")).unwrap();
+            assert_eq!(args[3..], [key]);
+        }
+    }
+
+    #[test]
+    fn parentheses_after_the_engine_add_no_argument() {
+        let args = engine_args("Distributed('c', 'd', 'l', k) SETTINGS s = (1, 2)");
+        assert_eq!(
+            args,
+            Some(["'c'", "'d'", "'l'", "k"].map(String::from).to_vec())
+        );
+    }
+
+    #[test]
+    fn a_quote_inside_a_literal_opens_no_name() {
+        for cluster in ["'a`b'", "'a\"b'"] {
+            let args = engine_args(&format!("Distributed({cluster}, 'd', 'l', k)")).unwrap();
+            assert_eq!(args, [cluster, "'d'", "'l'", "k"]);
+        }
     }
 
     #[test]

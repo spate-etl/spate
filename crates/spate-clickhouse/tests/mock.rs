@@ -1303,6 +1303,30 @@ async fn the_three_sample_refusals_read_as_documented() {
     );
 }
 
+/// A row cannot name a column whose name needs quoting, so the refusal comes
+/// from `router` and names the column.
+#[tokio::test]
+async fn a_sharding_column_no_row_can_name_is_refused_by_name() {
+    let mock = Mock::new();
+    let builder = distributed_builder(&mock, 1);
+    mock.add(handlers::provide(vec![dist_over_orders("xxHash64(`a'b`)")]));
+    mock.add(handlers::provide(cluster(&[1])));
+    mock.add(handlers::provide(system_columns(&[
+        ("id", "UInt64", ""),
+        ("name", "String", ""),
+        ("score", "Nullable(Float64)", ""),
+        ("a'b", "String", ""),
+    ])));
+    answer_views(&mock, &[1]);
+    let sink = connect(builder).await.expect("connect reads the key");
+    let err = sink.router::<Owned<TestRow>>().unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "sink.clickhouse.distributed: sharding column `a'b` of `orders_dist` is not among \
+         the row's columns [\"id\", \"name\", \"score\"]"
+    );
+}
+
 #[tokio::test]
 async fn a_key_type_the_form_does_not_take_is_refused_with_its_reason() {
     for (expr, want) in [
@@ -3375,6 +3399,22 @@ async fn an_expression_change_fails_the_check() {
         format!(
             "{DRIFT}the sharding expression of `orders_dist` changed since the sink \
              connected, from `xxHash64(id)` to `xxHash64(name)`"
+        )
+    );
+}
+
+/// A new key with a quote in its column's name is read as a change.
+#[tokio::test]
+async fn a_change_to_a_quoted_column_fails_the_check() {
+    let reason = drift(|mock| {
+        mock.add(handlers::provide(vec![dist_over_orders("xxHash64(`a'b`)")]));
+    })
+    .await;
+    assert_eq!(
+        reason,
+        format!(
+            "{DRIFT}the sharding expression of `orders_dist` changed since the sink \
+             connected, from `xxHash64(id)` to `xxHash64(`a'b`)`"
         )
     );
 }

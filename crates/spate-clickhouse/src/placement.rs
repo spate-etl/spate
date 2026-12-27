@@ -8,7 +8,7 @@
 
 use crate::hash::{city_hash64, hash128_to_64, int_hash64, xx_hash64};
 use crate::schema::Wire;
-use crate::schema::typeparse::ChType;
+use crate::schema::typeparse::{ChType, walk};
 
 /// The most arguments a hash call in a sharding expression may have. Each one
 /// is read and hashed for every record.
@@ -195,21 +195,15 @@ impl Lexer<'_> {
     }
 
     /// How many more comma-separated arguments follow, for a refusal's count.
-    /// Counts top-level commas up to the closing parenthesis; quoted text is
-    /// skipped whole.
+    /// Counts the commas of this call alone, up to its closing parenthesis.
     fn remaining_args(&self) -> usize {
         let mut count = 0;
-        let mut quote = None;
-        for c in self.rest.chars() {
-            match (quote, c) {
-                (Some(q), c) if c == q => quote = None,
-                (Some(_), _) => {}
-                (None, '`' | '"') => quote = Some(c),
-                (None, ',') => count += 1,
-                (None, ')') => break,
-                (None, _) => {}
+        // The call's own `)` is unmatched here, and ends the walk.
+        let _ = walk(self.rest, |_, c, depth| {
+            if c == ',' && depth == 0 {
+                count += 1;
             }
-        }
+        });
         count
     }
 }
@@ -571,6 +565,13 @@ mod tests {
         // The commas inside a quoted name past the cap are not arguments.
         let ten = "xxHash64(a, b, c, d, e, f, g, h, i, `j,k,l`)";
         assert_eq!(parse_expr(ten), Err(ExprError::TooManyArgs(10)));
+        // An escaped quote does not end the name.
+        let escaped = r"xxHash64(a, b, c, d, e, f, g, h, i, `j\`,k`)";
+        assert_eq!(parse_expr(escaped), Err(ExprError::TooManyArgs(10)));
+        // The commas of a nested call are not arguments, and the argument
+        // after it is.
+        let nested = "xxHash64(a, b, c, d, e, f, g, h, i, concat(j, ',', k), l)";
+        assert_eq!(parse_expr(nested), Err(ExprError::TooManyArgs(11)));
     }
 
     fn accepts(form: Form, ty: &str) -> Result<KeyType, &'static str> {

@@ -250,11 +250,15 @@ fn split_top_level(s: &str) -> Option<Vec<&str>> {
     Some(parts)
 }
 
-/// Call `each` with every character of `s` outside a `'literal'` or a
-/// `` `name` ``, its byte offset and the parenthesis depth around it. `None`
-/// when a parenthesis or a quote is unbalanced; a stray `)` stops the walk
-/// there.
-fn walk(s: &str, mut each: impl FnMut(usize, char, u32)) -> Option<()> {
+/// Call `each` with every character of `s` outside a `'literal'`, a
+/// `` `name` `` or a `"name"`, its byte offset and the parenthesis depth
+/// around it. `None` when a parenthesis or a quote is unbalanced; a stray `)`
+/// stops the walk there.
+///
+/// The server prints a type's names in backticks. It prints the names in a
+/// table's `engine_full` in the quotes the account's
+/// `show_create_query_identifier_quoting_style` sets.
+pub(crate) fn walk(s: &str, mut each: impl FnMut(usize, char, u32)) -> Option<()> {
     let mut depth = 0u32;
     let mut quote = None;
     let mut escape = false;
@@ -267,7 +271,7 @@ fn walk(s: &str, mut each: impl FnMut(usize, char, u32)) -> Option<()> {
             '\\' if quote.is_some() => escape = true,
             _ if quote == Some(c) => quote = None,
             _ if quote.is_some() => {}
-            '\'' | '`' => quote = Some(c),
+            '\'' | '`' | '"' => quote = Some(c),
             '(' => {
                 each(i, c, depth);
                 depth += 1;
@@ -484,6 +488,8 @@ mod tests {
         );
         // An unknown escape keeps its text.
         assert_eq!(names(r"Tuple(`a\qb` UInt8)"), [r"a\qb"]);
+        // A double quote inside backticks opens no name.
+        assert_eq!(names(r#"Tuple(`a"b` UInt8, `c,d` UInt8)"#), ["a\"b", "c,d"]);
     }
 
     #[test]
@@ -532,8 +538,9 @@ mod tests {
         assert_eq!(parse("Enum8('a' = 1, 'b' = 2)"), ChType::Enum8);
         // A quoted value containing commas, parens, and an escaped quote.
         assert_eq!(parse("Enum8('a,b)' = 1, 'c\\'d' = 2)"), ChType::Enum8);
-        // A backtick inside a literal opens no name.
+        // A backtick or a double quote inside a literal opens no name.
         assert_eq!(parse("Enum8('a`b' = 1)"), ChType::Enum8);
+        assert_eq!(parse("Enum8('a\"b' = 1)"), ChType::Enum8);
         assert_eq!(parse("Enum16('x' = 300)"), ChType::Enum16);
     }
 

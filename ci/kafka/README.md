@@ -83,8 +83,8 @@ The `kafka-brokers` leg leaves some suites to the primary lane.
   notifications to Redpanda.
 - `tls_system_ca` and `tls_root_ca`: they configure Apache Kafka's SSL
   listener through `KAFKA_*` variables.
-- `e2e_leader_move`: a leader move on Redpanda can stall the client in two
-  librdkafka defects, a lock-order deadlock
+- `feed_leader_move` and `e2e_leader_move`: a leader move on Redpanda can stall
+  the client in two librdkafka defects, a lock-order deadlock
   ([confluentinc/librdkafka#5476](https://github.com/confluentinc/librdkafka/issues/5476))
   and a partition left on a broker that no longer leads it
   ([confluentinc/librdkafka#5629](https://github.com/confluentinc/librdkafka/issues/5629)).
@@ -104,8 +104,8 @@ as v26.1.20 after v26.2.6, sorts below the pin and is not proposed.
 
 `spate_test_support::KafkaCluster` starts three nodes of the selected broker on
 a Docker network the caller names, with node ids 1 to 3. Spate's
-`e2e_leader_move`, on the primary lane only, and two tests of spate-kafka's
-`kafka_broker` suite run on it.
+`e2e_leader_move` and spate-kafka's `feed_leader_move`, on the primary lane
+only, and two tests of spate-kafka's `kafka_broker` suite run on it.
 Each node is a `KafkaBroker` with a cluster arm per broker:
 
 - Apache Kafka runs three KRaft nodes, each a broker and a controller. Its

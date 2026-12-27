@@ -22,8 +22,9 @@ tls = [
     "dep:tokio",
     "dep:tokio-rustls",
 ]
-# `KafkaBroker`, `SingleBroker` and `KafkaCluster`.
-kafka = ["dep:spate-xtask", "dep:testcontainers"]
+# `KafkaBroker`, `SingleBroker` and `KafkaCluster`, and `pause_container` and
+# `unpause_container`.
+kafka = ["dep:futures-util", "dep:spate-xtask", "dep:testcontainers"]
 # What a test does through a Kafka client: `create_topics`, `producer`,
 # `transactional_producer` and `send`; the readers of committed offsets, high
 # watermarks and a topic's partition count; and `KafkaCluster::await_brokers`
@@ -42,9 +43,10 @@ kafka-config-tls = ["kafka-config", "rdkafka/ssl-vendored", "dep:openssl-sys"]
 s3 = ["container", "kafka", "dep:http", "dep:object_store", "dep:tokio"]
 # `ElasticMq`.
 elasticmq = ["container"]
-# `container_image` and `selected_lane`, which `kafka` turns on too, and `ready`
-# and `ready_async`, which wait for a started container's service.
-container = ["dep:spate-xtask", "dep:testcontainers", "dep:tokio"]
+# `container_image`, `selected_lane`, `pause_container` and
+# `unpause_container`, which `kafka` turns on too, and `ready` and
+# `ready_async`, which wait for a started container's service.
+container = ["dep:futures-util", "dep:spate-xtask", "dep:testcontainers", "dep:tokio"]
 # The `events` corpus.
 events = ["dep:serde", "dep:spate-bench"]
 # `reported_executable`.
@@ -62,6 +64,7 @@ descriptors = ["dep:libc"]
 [dependencies]
 apache-avro = { workspace = true, optional = true }
 base64 = { workspace = true, optional = true }
+futures-util = { workspace = true, optional = true }
 # The admin requests `s3.rs` builds, signs and sends.
 http = { workspace = true, optional = true }
 object_store = { workspace = true, optional = true, features = ["aws"] }

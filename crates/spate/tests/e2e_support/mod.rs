@@ -40,12 +40,11 @@ use spate_test::{HANG, PipelineRun, metric_series, metric_value};
 use spate_test_support::{
     CLUSTER_NODES, KafkaBroker, KafkaCluster, PartitionState, RegistryStub, SingleBroker,
     avro_datum, committed_offsets, consumer, container_image, create_topics, docker_name,
-    free_port, high_watermark, high_watermark_once, http, producer, ready, send,
-    topic_partitions_once, transactional_producer,
+    free_port, high_watermark, high_watermark_once, http, pause_container, producer, ready, send,
+    topic_partitions_once, transactional_producer, unpause_container,
 };
 use std::net::SocketAddr;
 use std::ops::Range;
-use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, LazyLock};
@@ -293,11 +292,11 @@ impl Harness {
 
     /// Pause/unpause the ClickHouse container (simulated sink outage).
     pub fn pause_clickhouse(&self) {
-        docker(&["pause", self.ch.id()]);
+        pause_container(&self.ch).unwrap_or_else(|e| panic!("{e}"));
     }
 
     pub fn unpause_clickhouse(&self) {
-        docker(&["unpause", self.ch.id()]);
+        unpause_container(&self.ch).unwrap_or_else(|e| panic!("{e}"));
     }
 
     // ── Kafka ──────────────────────────────────────────────────────────
@@ -305,11 +304,11 @@ impl Harness {
     /// Pause/unpause the single broker: its sockets stay open and answer nothing,
     /// so it reads as a silent coordinator.
     pub fn pause_broker(&self) {
-        docker(&["pause", self.single_broker().id()]);
+        pause_container(self.single_broker()).unwrap_or_else(|e| panic!("{e}"));
     }
 
     pub fn unpause_broker(&self) {
-        docker(&["unpause", self.single_broker().id()]);
+        unpause_container(self.single_broker()).unwrap_or_else(|e| panic!("{e}"));
     }
 
     fn single_broker(&self) -> &Container<KafkaBroker> {
@@ -1203,18 +1202,6 @@ fn ends_by(
 }
 
 // ── Plumbing ───────────────────────────────────────────────────────────
-
-fn docker(args: &[&str]) {
-    let out = Command::new("docker")
-        .args(args)
-        .output()
-        .expect("run docker CLI");
-    assert!(
-        out.status.success(),
-        "docker {args:?} failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
 
 /// The registry path that serves schema `id`.
 fn schema_path(id: u32) -> String {

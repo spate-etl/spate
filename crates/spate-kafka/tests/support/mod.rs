@@ -34,6 +34,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub(crate) mod feed;
+pub(crate) mod feed_job;
 pub(crate) mod group;
 pub(crate) mod latest;
 pub(crate) mod meter;

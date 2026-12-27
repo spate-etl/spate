@@ -549,14 +549,19 @@ impl RowCheck {
     fn see<T: Serialize + ?Sized>(&mut self, schema: &RowSchema, row: &T) -> Result<(), SinkError> {
         let first = matches!(self.row, Shape::Unknown);
         let (added, result) = probe::record(&mut self.row, row);
-        let fields = match (&mut self.row, result) {
-            // The failed record left the row unrecorded, so the next one is
-            // the first.
-            (_, Err(ProbeError::Custom(_))) if first => return Ok(()),
-            (_, Err(e)) if first => return self.unreadable(schema, &e),
-            // A later record that failed is still compared for what it added.
-            (Shape::Struct(fields), _) => fields,
-            (other, _) => {
+        if first && let Err(e) = result {
+            // Compare nothing of a first record that failed, even one that
+            // failed after its last field. The next record is then the first.
+            self.row = Shape::Unknown;
+            return match e {
+                ProbeError::Custom(_) => Ok(()),
+                e => self.unreadable(schema, &e),
+            };
+        }
+        // A later record that failed is still compared for what it added.
+        let fields = match &mut self.row {
+            Shape::Struct(fields) => fields,
+            other => {
                 let e = ProbeError::NotAStruct(probe::kind_name(other));
                 return self.unreadable(schema, &e);
             }

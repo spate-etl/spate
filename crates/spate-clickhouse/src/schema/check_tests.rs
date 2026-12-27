@@ -6,7 +6,7 @@ use crate::native::NativeSchema;
 use crate::schema::{RowCheck, RowSchema, Wire};
 use crate::types::Decimal64;
 use bytes::BytesMut;
-use serde::ser::SerializeStruct;
+use serde::ser::{Error as _, SerializeStruct};
 use serde::{Serialize, Serializer};
 use spate_core::deser::Owned;
 use spate_core::error::{ErrorClass, SinkError};
@@ -406,6 +406,80 @@ fn a_tuple_row_is_checked_by_neither_format() {
     assert!(err.reason().contains("got a tuple"), "{err}");
 }
 
+/// A row that parses `raw` while it is written, and so can fail between its two
+/// fields, or after both when `raw` is `"late"`.
+#[derive(Clone)]
+struct Parses {
+    a: Option<u8>,
+    raw: &'static str,
+}
+
+impl Serialize for Parses {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let mut row = s.serialize_struct("Parses", 2)?;
+        row.serialize_field("a", &self.a)?;
+        let late = self.raw == "late";
+        let b = if late { Ok(1) } else { self.raw.parse() };
+        row.serialize_field("b", &Decimal64::<4>(b.map_err(S::Error::custom)?))?;
+        let row = row.end()?;
+        if late {
+            return Err(S::Error::custom("too late"));
+        }
+        Ok(row)
+    }
+}
+
+/// A first record that fails between two fields, or after the last one, leaves
+/// the whole check to the next record.
+#[test]
+fn a_first_record_that_fails_outside_a_field_leaves_nothing_behind() {
+    for raw in ["x", "late"] {
+        let bad = Parses { a: None, raw };
+        let good = |a| Parses { a, raw: "1" };
+
+        let mut enc = row_binary(&[("a", "Nullable(UInt8)"), ("b", "Decimal(18, 2)")]);
+        let err = encode(&mut enc, bad.clone()).unwrap_err();
+        assert_eq!(err.class(), ErrorClass::RecordLevel, "{raw}: {err}");
+        let err = encode(&mut enc, good(None)).expect_err("the scale is wrong");
+        assert_eq!(err.class(), ErrorClass::Fatal, "{raw}: {err}");
+
+        let mut enc = row_binary(&[("a", "Nullable(UInt8)"), ("b", "Decimal(18, 4)")]);
+        encode(&mut enc, bad).unwrap_err();
+        encode(&mut enc, good(None)).expect("the row matches");
+        encode(&mut enc, good(Some(1))).expect("the row matches");
+    }
+}
+
+/// The same inside a column that a later record is the first to fill.
+#[test]
+fn a_struct_that_fails_between_fields_where_it_first_appears_is_not_a_mismatch() {
+    let row = |raw| One {
+        a: vec![Parses { a: Some(1), raw }],
+    };
+    let ty = "Array(Tuple(a Nullable(UInt8), b Decimal(18, 4)))";
+    let mut enc = row_binary(&[("a", ty)]);
+    encode(&mut enc, One { a: vec![] }).unwrap();
+    let err = encode(&mut enc, row("x")).unwrap_err();
+    assert_eq!(err.class(), ErrorClass::RecordLevel, "{err}");
+    encode(&mut enc, row("1")).expect("the row matches");
+}
+
+/// An `Option` is refused for a type the parser does not know, so an empty
+/// array of one keeps the check open.
+#[test]
+fn an_option_for_an_unknown_type_is_refused_when_it_first_appears() {
+    let mut enc = row_binary(&[("a", "Array(SomeFutureType)")]);
+    encode(&mut enc, One { a: vec![] }).unwrap();
+    let err = encode(
+        &mut enc,
+        One {
+            a: vec![Some(1u16)],
+        },
+    )
+    .unwrap_err();
+    assert_eq!(err.class(), ErrorClass::Fatal, "{err}");
+}
+
 /// Whether the check is over after `rows`, which all pass.
 #[track_caller]
 fn settled<T: Serialize>(ty: &str, rows: &[T]) -> bool {
@@ -417,8 +491,8 @@ fn settled<T: Serialize>(ty: &str, rows: &[T]) -> bool {
     check.done
 }
 
-/// The check ends once every part a known type describes has been seen, and a
-/// part under a type the parser does not know never holds it open.
+/// The check ends once every part has been seen. Any value ends it for a type
+/// the parser does not know.
 #[test]
 fn the_check_ends_when_nothing_is_left_to_see() {
     type Pairs = BTreeMap<u8, Option<u8>>;
@@ -443,8 +517,10 @@ fn the_check_ends_when_nothing_is_left_to_see() {
     assert!(!settled(pair, &[(none, Some(1u8))]));
     assert!(settled(pair, &[(Some(1u8), none), (none, Some(1u8))]));
 
-    assert!(settled("Nullable(SomeFutureType(1))", &[none]));
-    assert!(settled("Array(SomeFutureType)", &[Vec::<u8>::new()]));
+    assert!(!settled("Nullable(SomeFutureType(1))", &[none]));
+    assert!(settled("Nullable(SomeFutureType(1))", &[none, Some(1)]));
+    assert!(!settled("Array(SomeFutureType)", &[Vec::<u8>::new()]));
+    assert!(settled("Array(SomeFutureType)", &[vec![Vec::<u8>::new()]]));
 }
 
 /// A newtype is as open as what it holds, and one of this crate's wrappers is

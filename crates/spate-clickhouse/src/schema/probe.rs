@@ -167,8 +167,8 @@ pub(crate) fn kind_name(shape: &Shape) -> &'static str {
 /// [`Shape::Unknown`], and leaves every recorded part as it is.
 ///
 /// Returns whether it recorded anything, beside the error that ended the walk.
-/// Parts recorded before an error stay recorded, except in a container the
-/// same walk began: that one goes back to [`Shape::Unknown`].
+/// Parts recorded before an error stay recorded, except in a container the same
+/// walk began and did not finish: that one goes back to [`Shape::Unknown`].
 pub(crate) fn record<T: Serialize + ?Sized>(
     row: &mut Shape,
     value: &T,
@@ -396,8 +396,8 @@ struct Parts<'a> {
     added: &'a mut bool,
     /// The position of the next tuple element or struct field.
     next: usize,
-    /// Whether this walk began the container, so its fields are still being
-    /// added.
+    /// Whether this walk began the container and has not reached its end, so
+    /// its fields are still being added.
     fresh: bool,
 }
 
@@ -414,15 +414,16 @@ impl Parts<'_> {
         let Some(at) = pick(self.at) else {
             return Ok(());
         };
-        let result = value.serialize(Recorder {
+        value.serialize(Recorder {
             at,
             added: self.added,
-        });
-        if self.fresh && result.is_err() {
-            // A container cut off here would read as a shorter one.
-            *self.at = Shape::Unknown;
-        }
-        result
+        })
+    }
+
+    /// Keep the container: it was walked to its end.
+    fn finish(mut self) -> Result<(), ProbeError> {
+        self.fresh = false;
+        Ok(())
     }
 
     /// Record the next tuple element or struct field, or skip a closed one.
@@ -472,6 +473,17 @@ impl Parts<'_> {
     }
 }
 
+impl Drop for Parts<'_> {
+    /// Forgets a container this walk began and did not finish, whether a value
+    /// in it failed or the `Serialize` impl gave up between two values. It
+    /// would read as a shorter one.
+    fn drop(&mut self) {
+        if self.fresh {
+            *self.at = Shape::Unknown;
+        }
+    }
+}
+
 impl ser::SerializeSeq for Parts<'_> {
     type Ok = ();
     type Error = ProbeError;
@@ -485,7 +497,7 @@ impl ser::SerializeSeq for Parts<'_> {
     }
 
     fn end(self) -> Result<(), ProbeError> {
-        Ok(())
+        self.finish()
     }
 }
 
@@ -499,7 +511,7 @@ impl ser::SerializeTuple for Parts<'_> {
     }
 
     fn end(self) -> Result<(), ProbeError> {
-        Ok(())
+        self.finish()
     }
 }
 
@@ -513,7 +525,7 @@ impl ser::SerializeTupleStruct for Parts<'_> {
     }
 
     fn end(self) -> Result<(), ProbeError> {
-        Ok(())
+        self.finish()
     }
 }
 
@@ -538,7 +550,7 @@ impl ser::SerializeMap for Parts<'_> {
     }
 
     fn end(self) -> Result<(), ProbeError> {
-        Ok(())
+        self.finish()
     }
 }
 
@@ -556,15 +568,11 @@ impl ser::SerializeStruct for Parts<'_> {
     }
 
     fn skip_field(&mut self, key: &'static str) -> Result<(), ProbeError> {
-        if self.fresh {
-            // As in `visit`: the struct would read as one field short.
-            *self.at = Shape::Unknown;
-        }
         Err(ProbeError::SkippedField(key))
     }
 
     fn end(self) -> Result<(), ProbeError> {
-        Ok(())
+        self.finish()
     }
 }
 
@@ -745,12 +753,14 @@ fn tuple_compatible(
 }
 
 /// Marks each tuple element and struct field under `shape` as open when a part
-/// of it is still [`Shape::Unknown`] and `ty` says what it has to be. Returns
-/// whether `shape` itself is open.
+/// of it is still [`Shape::Unknown`]. Returns whether `shape` itself is open.
 ///
 /// Call it on a shape [`compatible`] accepted. A type this parser does not know
-/// accepts any value, so it opens nothing.
+/// refuses only an `Option`, so any value recorded for it closes the part.
 pub(crate) fn mark_open(shape: &mut Shape, ty: &ChType) -> bool {
+    if matches!(shape, Shape::Unknown) {
+        return true;
+    }
     match ty {
         ChType::LowCardinality(inner) => return mark_open(shape, inner),
         ChType::Named(n) => {
@@ -764,7 +774,6 @@ pub(crate) fn mark_open(shape: &mut Shape, ty: &ChType) -> bool {
         return false;
     }
     match (shape, ty) {
-        (Shape::Unknown, _) => true,
         (Shape::Option(inner), ChType::Nullable(t)) | (Shape::Seq(inner), ChType::Array(t)) => {
             mark_open(inner, t)
         }

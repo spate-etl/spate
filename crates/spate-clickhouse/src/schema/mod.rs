@@ -13,9 +13,10 @@
 //!   `INSERT` column list maps by name.
 //! - **First record** (`check_first_record`, driven by both encoders): the
 //!   row struct's probed field names, order and type classes against the
-//!   declared columns, a nested struct's names against its named `Tuple`, including wire-wrapper scale against the column's
-//!   declared parameters (`DateTime64Millis` into `DateTime64(6)`, or
-//!   `Decimal64<4>` into `Decimal(18, 2)`, fail here). This still needs a
+//!   declared columns, and a nested struct's field names against its named
+//!   `Tuple`. The type check covers a wire wrapper's scale against the
+//!   column's declared parameters (`DateTime64Millis` into `DateTime64(6)`,
+//!   or `Decimal64<4>` into `Decimal(18, 2)`, fail here). This still needs a
 //!   real record: `COLUMNS` is names and order alone, and a shape needs a
 //!   value to record. It also still catches a hand-written
 //!   `ClickHouseRowFamily` impl (see [`crate::ClickHouseRowFamily`]) or a

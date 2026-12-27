@@ -251,8 +251,9 @@ fn split_top_level(s: &str) -> Option<Vec<&str>> {
 }
 
 /// Call `each` with every character of `s` outside a `'literal'` or a
-/// `` `name` ``, its byte offset and the parenthesis depth around it. `None` when a parenthesis or a
-/// quote is unbalanced; a stray `)` stops the walk there.
+/// `` `name` ``, its byte offset and the parenthesis depth around it. `None`
+/// when a parenthesis or a quote is unbalanced; a stray `)` stops the walk
+/// there.
 fn walk(s: &str, mut each: impl FnMut(usize, char, u32)) -> Option<()> {
     let mut depth = 0u32;
     let mut quote = None;

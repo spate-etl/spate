@@ -63,11 +63,14 @@ The sink cannot see these mistakes in a nested value:
 
 - Names or types that differ inside an array, a map or a nullable value that is
   empty on the first record.
+- Names or types that differ after the first element of an array or the first
+  entry of a map. If that first value is null or empty, nothing inside the array
+  or map is compared, even when later values are present.
 - Names that differ in a row that `format: native` cannot read field names from.
 - Names inside a type the client does not know, such as `Variant`.
 - A field that `skip_serializing_if` leaves out of a tuple struct.
 
-The first three can store wrong values with no error. The last sends the row one
+The first four can store wrong values with no error. The last sends the row one
 value short.
 :::
 
@@ -148,10 +151,10 @@ actually serializes, and the two cases that need a real value regardless: a
 type-class mismatch, and a nested struct with names that differ from its
 `Tuple`. An array or map that is empty on the first record has no such value, so
 its elements are not checked, on that record or later. The same holds for an
-`Option` that is `None`. A mismatch is a
-fatal error that stops the pipeline before the batch is sent. Steady-state cost
-after the first record is one predictable branch, with nothing on the
-per-record hot path.
+`Option` that is `None`. Only the first element of an array and the first entry
+of a map are compared. A mismatch is a fatal error that stops the pipeline
+before the batch is sent. Steady-state cost after the first record is one
+predictable branch, with nothing on the per-record hot path.
 
 **Every insert** is the server's own check, against the header. This is the one
 that survives a table altered while the pipeline is already running: the client

@@ -4,9 +4,10 @@
 //! between shapes and parsed ClickHouse types.
 //!
 //! Shape-vs-type checking is permissive: a `u32` field may feed `UInt32`,
-//! `DateTime`, or `IPv4`, and unknown server types always pass. One hard
-//! rule applies: the `Nullable` prefix byte is a wire-format difference, so
-//! `Option`-ness must match exactly in both directions.
+//! `DateTime`, or `IPv4`, and unknown server types always pass. Two hard
+//! rules apply. The `Nullable` prefix byte is a wire-format difference, so
+//! `Option`-ness must match exactly in both directions. A nested struct's
+//! field names must equal the names of its `Tuple`'s elements, in order.
 
 use super::typeparse::{ChType, TupleElement};
 use serde::ser::{self, Serialize};

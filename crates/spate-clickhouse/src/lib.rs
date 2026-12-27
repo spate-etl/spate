@@ -95,8 +95,9 @@
 //! A struct nested inside a row is also written by position. When its `Tuple`
 //! column names its elements, the first-record check compares those names with
 //! the struct's fields, in order. An array, map or `Option` that is empty on
-//! that record is not checked. [Row types](#row-types) has the full type
-//! mapping.
+//! that record is not checked. Only the first element of an array and the
+//! first entry of a map are compared. [Row types](#row-types) has the full
+//! type mapping.
 //!
 //! Each request body opens with a header naming those columns and the types
 //! `system.columns` reported for them, so the server checks the description

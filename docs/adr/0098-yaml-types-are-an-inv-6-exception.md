@@ -71,7 +71,7 @@ were written to meet. ADR-0089 wraps `foldhash` in newtypes to keep it out of
 
 ### Confirmation
 
-Nothing yet. [INV-6](../INVARIANTS.md#inv-6) states the rule and both
+Nothing yet. [INV-6](../developer/invariants.md#inv-6) states the rule and both
 exceptions. #2062 asks for a check that fails when `spate-core`'s public API
 names a 0.x crate outside them.
 
@@ -87,7 +87,7 @@ rig.
 ## More information
 
 - Landed with the pull request that closes #1903.
-- [INV-6](../INVARIANTS.md#inv-6) — the rule and its exceptions, stated once.
+- [INV-6](../developer/invariants.md#inv-6) — the rule and its exceptions, stated once.
 - [ADR-0011](0011-msrv-and-dependency-policy.md) — the dependency policy this
   record adds an exception to.
 - [ADR-0008](0008-metrics-facade.md) — the first exception, for the `metrics`

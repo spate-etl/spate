@@ -49,7 +49,7 @@ sink:
 `compression`, `format` and the three timeouts show their defaults.
 The framework's sink keys, such as `batch` and `queue`, sit beside `clickhouse:`
 in the sink section, and the
-[sink section reference](https://spate.kainth.dev/docs/user-guide/reference/configuration#sink-section)
+[sink section reference](https://spate.kainth.dev/docs/user/reference/configuration#sink-section)
 lists them.
 
 Loading the store fails when it lists no shards, a shard has no replicas, a
@@ -84,10 +84,10 @@ schema.
 wires the sink into a whole pipeline.
 
 The
-[Configuration section of the ClickHouse sink page](https://spate.kainth.dev/docs/user-guide/connectors/sinks/clickhouse#configuration)
+[Configuration section of the ClickHouse sink page](https://spate.kainth.dev/docs/user/connectors/sinks/clickhouse#configuration)
 has the full key table. The `distributed` block, which names the `Distributed`
 table the router places rows by, is on
-[Distributed parity](https://spate.kainth.dev/docs/user-guide/connectors/sinks/clickhouse/distributed-parity).
+[Distributed parity](https://spate.kainth.dev/docs/user/connectors/sinks/clickhouse/distributed-parity).
 
 ## Delivery
 
@@ -104,7 +104,7 @@ table the router places rows by, is on
   batch at once. A retryable one abandons it when `retry.max_attempts` is
   reached, and the default `0` retries until the drain deadline.
 
-[Delivery guarantees](https://spate.kainth.dev/docs/user-guide/concepts/delivery-guarantees)
+[Delivery guarantees](https://spate.kainth.dev/docs/user/concepts/delivery-guarantees)
 covers the framework's side.
 
 ## Writes and retries
@@ -147,9 +147,9 @@ reads either as a login whatever its case, and the store's `username` and
 `password` are the sink's one login. A replica that refuses `deduplicate_insert = 'enable'`, such as a server
 older than ClickHouse 26.2, fails the sink's startup.
 
-[Deduplication tokens and the window warning](https://spate.kainth.dev/docs/user-guide/connectors/sinks/clickhouse#deduplication-tokens-and-the-window-warning)
+[Deduplication tokens and the window warning](https://spate.kainth.dev/docs/user/connectors/sinks/clickhouse#deduplication-tokens-and-the-window-warning)
 and
-[Replica rotation and the circuit breaker](https://spate.kainth.dev/docs/user-guide/connectors/sinks/clickhouse#replica-rotation-and-the-circuit-breaker)
+[Replica rotation and the circuit breaker](https://spate.kainth.dev/docs/user/connectors/sinks/clickhouse#replica-rotation-and-the-circuit-breaker)
 cover the mechanism.
 
 ## Column contract
@@ -178,9 +178,9 @@ Three checks hold the struct to the table:
   inside a `None` or an empty array or map is compared on the first record that
   has a value there. A mismatch is fatal before that row is sent.
 
-[Schema validation](https://spate.kainth.dev/docs/user-guide/connectors/sinks/clickhouse/schema-validation)
+[Schema validation](https://spate.kainth.dev/docs/user/connectors/sinks/clickhouse/schema-validation)
 walks through the three checks, and
-[ClickHouse column types](https://spate.kainth.dev/docs/user-guide/connectors/sinks/clickhouse/column-types)
+[ClickHouse column types](https://spate.kainth.dev/docs/user/connectors/sinks/clickhouse/column-types)
 lists the column types each format writes.
 
 ## Sharp edges
@@ -188,36 +188,36 @@ lists the column types each format writes.
 - **Re-homing.** Changing shard weights, the sharding key or the shard count
   sends some keys to a different shard, and their rows already written stay on
   the old one. Plan the change as a migration. See
-  [Distributed parity](https://spate.kainth.dev/docs/user-guide/connectors/sinks/clickhouse/distributed-parity#weights).
+  [Distributed parity](https://spate.kainth.dev/docs/user/connectors/sinks/clickhouse/distributed-parity#weights).
 - **One confirming replica.** The sink writes each batch to one replica and
   relies on replication for the rest. A batch acknowledged by a replica that is
   lost before the part replicates is lost. `insert_quorum` in `settings`
   requires more replicas. See
-  [Durability and replica loss](https://spate.kainth.dev/docs/user-guide/connectors/sinks/clickhouse#durability-and-replica-loss).
+  [Durability and replica loss](https://spate.kainth.dev/docs/user/connectors/sinks/clickhouse#durability-and-replica-loss).
 
 ## Metrics
 
 The sink registers no metric families of its own. The framework's sink families
 carry `component_type="clickhouse"`, and the replica-level ones a redacted
 replica URL. The
-[Metrics section of the ClickHouse sink page](https://spate.kainth.dev/docs/user-guide/connectors/sinks/clickhouse#metrics)
+[Metrics section of the ClickHouse sink page](https://spate.kainth.dev/docs/user/connectors/sinks/clickhouse#metrics)
 says which ones to watch.
 
 ## Related
 
 - [`spate`](https://crates.io/crates/spate) — the facade an application depends
   on, with the Cargo snippet.
-- [ClickHouse sink page](https://spate.kainth.dev/docs/user-guide/connectors/sinks/clickhouse)
+- [ClickHouse sink page](https://spate.kainth.dev/docs/user/connectors/sinks/clickhouse)
   — every key, the `settings` passthrough, TLS and the supported server
   versions.
 - [API documentation on docs.rs](https://docs.rs/spate-clickhouse) — the
   configuration types, the sink's encoder, the writer and the RowBinary type
   mapping.
-- [Native format](https://spate.kainth.dev/docs/user-guide/connectors/sinks/clickhouse/native-format)
+- [Native format](https://spate.kainth.dev/docs/user/connectors/sinks/clickhouse/native-format)
   — when the columnar format pays for its client CPU.
-- [Multi-table split](https://spate.kainth.dev/docs/user-guide/connectors/sinks/clickhouse/multi-table)
+- [Multi-table split](https://spate.kainth.dev/docs/user/connectors/sinks/clickhouse/multi-table)
   — one table per record kind from one pipeline.
-- [Performance tuning](https://spate.kainth.dev/docs/user-guide/connectors/sinks/clickhouse/performance-tuning)
+- [Performance tuning](https://spate.kainth.dev/docs/user/connectors/sinks/clickhouse/performance-tuning)
   — batch size, writer parallelism and compression.
 - [`kafka_avro_to_clickhouse.rs`](https://github.com/spate-etl/spate/blob/main/crates/spate/examples/kafka_avro_to_clickhouse.rs)
   — an Avro order stream from Kafka into ClickHouse.

@@ -50,7 +50,7 @@ The rules:
   with `header: false`. It declares none otherwise.
 
 The field rules are on the
-[CSV and TSV page](../user-guide/04-connectors/formats/csv/README.mdx#field-rules).
+[CSV and TSV page](../user/04-connectors/formats/csv/README.mdx#field-rules).
 
 ### Consequences
 
@@ -78,6 +78,6 @@ The field rules are on the
 
 The pull request that adds `spate-csv`'s decoding. The rules are described for
 users on the
-[CSV and TSV page](../user-guide/04-connectors/formats/csv/README.mdx#what-is-not-a-record),
+[CSV and TSV page](../user/04-connectors/formats/csv/README.mdx#what-is-not-a-record),
 and the resync contract is `RecordFramer::resync_delimiter` in
 `crates/spate-core/src/framing/mod.rs`.

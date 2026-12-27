@@ -44,13 +44,27 @@ test('the sidebar groups its entries by reader', async ({page, colorMode}) => {
   const entries = await sidebar(page)
     .locator(':scope > li')
     .evaluateAll((items) => items.map((li) => (li.querySelector('.menu__link') ?? li).textContent!.trim()));
-  const [use, metrics, built, decisions] = ['Use Spate', 'Metrics', 'How Spate is built', 'Decisions'].map((label) =>
-    entries.indexOf(label),
-  );
+  const [use, reference, built, invariants, decisions] = [
+    'Use Spate',
+    'Reference',
+    'How Spate is built',
+    'Spate invariants',
+    'Decisions',
+  ].map((label) => entries.indexOf(label));
   expect(use, entries.join(', ')).toBe(0);
-  expect(metrics).toBeGreaterThan(use);
-  expect(built).toBeGreaterThan(metrics);
-  expect(decisions).toBeGreaterThan(built);
+  expect(reference).toBeGreaterThan(use);
+  expect(built).toBeGreaterThan(reference);
+  expect(invariants).toBe(built + 1);
+  expect(decisions).toBeGreaterThan(invariants);
+  expect(entries.filter((label) => label === 'Introduction')).toHaveLength(1);
+  expect(entries).not.toContain('Metrics');
+});
+
+test('the metrics page is listed under Reference', async ({page, colorMode}) => {
+  await page.setViewportSize(VIEWPORTS.desktop);
+  await gotoRoute(page, 'configuration', colorMode);
+  const reference = sidebar(page).locator(':scope > li').filter({has: page.getByRole('link', {name: 'Reference', exact: true})});
+  await expect(reference.getByRole('link', {name: 'Metrics', exact: true})).toHaveAttribute('href', '/docs/user/reference/metrics');
 });
 
 test.describe('phone menu', () => {

@@ -15,7 +15,7 @@ on a failing test, not on reasoning that reads well.
 
 ## Invariants (do not break)
 
-[`docs/INVARIANTS.md`](docs/INVARIANTS.md) numbers and states the engine's
+[`docs/developer/invariants.md`](docs/developer/invariants.md) numbers and states the engine's
 invariants in full, and is the only place they are stated. **Read it before
 changing engine behavior.** It records any exception to a property.
 

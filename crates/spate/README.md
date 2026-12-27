@@ -35,16 +35,16 @@ connector and never resolves `rdkafka` into its lockfile.
 
 | Role | Connector | Feature | Crate |
 | --- | --- | --- | --- |
-| Source | [Kafka](https://spate.kainth.dev/docs/user-guide/connectors/sources/kafka) | `kafka` | [`spate-kafka`](https://crates.io/crates/spate-kafka) |
-| Source | [S3 (object storage)](https://spate.kainth.dev/docs/user-guide/connectors/sources/s3) | `s3` | [`spate-object-store`](https://crates.io/crates/spate-object-store) |
-| Source | [Datagen](https://spate.kainth.dev/docs/user-guide/connectors/sources/datagen) | `datagen` | [`spate-datagen`](https://crates.io/crates/spate-datagen) |
-| Sink | [ClickHouse](https://spate.kainth.dev/docs/user-guide/connectors/sinks/clickhouse) | `clickhouse` | [`spate-clickhouse`](https://crates.io/crates/spate-clickhouse) |
-| Sink | [Kafka](https://spate.kainth.dev/docs/user-guide/connectors/sinks/kafka) | `kafka` | [`spate-kafka`](https://crates.io/crates/spate-kafka) |
-| Format | [Avro](https://spate.kainth.dev/docs/user-guide/connectors/formats/avro) | `avro` | [`spate-avro`](https://crates.io/crates/spate-avro) |
-| Format | [CSV and TSV](https://spate.kainth.dev/docs/user-guide/connectors/formats/csv) | `csv` | [`spate-csv`](https://crates.io/crates/spate-csv) |
-| Format | [JSON](https://spate.kainth.dev/docs/user-guide/connectors/formats/json) | `json` | [`spate-json`](https://crates.io/crates/spate-json) |
-| Feed | [Amazon SQS](https://spate.kainth.dev/docs/user-guide/connectors/feeds/sqs) | `sqs` | [`spate-sqs`](https://crates.io/crates/spate-sqs) |
-| Feed | [Kafka](https://spate.kainth.dev/docs/user-guide/connectors/feeds/kafka) | `kafka` | [`spate-kafka`](https://crates.io/crates/spate-kafka) |
+| Source | [Kafka](https://spate.kainth.dev/docs/user/connectors/sources/kafka) | `kafka` | [`spate-kafka`](https://crates.io/crates/spate-kafka) |
+| Source | [S3 (object storage)](https://spate.kainth.dev/docs/user/connectors/sources/s3) | `s3` | [`spate-object-store`](https://crates.io/crates/spate-object-store) |
+| Source | [Datagen](https://spate.kainth.dev/docs/user/connectors/sources/datagen) | `datagen` | [`spate-datagen`](https://crates.io/crates/spate-datagen) |
+| Sink | [ClickHouse](https://spate.kainth.dev/docs/user/connectors/sinks/clickhouse) | `clickhouse` | [`spate-clickhouse`](https://crates.io/crates/spate-clickhouse) |
+| Sink | [Kafka](https://spate.kainth.dev/docs/user/connectors/sinks/kafka) | `kafka` | [`spate-kafka`](https://crates.io/crates/spate-kafka) |
+| Format | [Avro](https://spate.kainth.dev/docs/user/connectors/formats/avro) | `avro` | [`spate-avro`](https://crates.io/crates/spate-avro) |
+| Format | [CSV and TSV](https://spate.kainth.dev/docs/user/connectors/formats/csv) | `csv` | [`spate-csv`](https://crates.io/crates/spate-csv) |
+| Format | [JSON](https://spate.kainth.dev/docs/user/connectors/formats/json) | `json` | [`spate-json`](https://crates.io/crates/spate-json) |
+| Feed | [Amazon SQS](https://spate.kainth.dev/docs/user/connectors/feeds/sqs) | `sqs` | [`spate-sqs`](https://crates.io/crates/spate-sqs) |
+| Feed | [Kafka](https://spate.kainth.dev/docs/user/connectors/feeds/kafka) | `kafka` | [`spate-kafka`](https://crates.io/crates/spate-kafka) |
 
 A feed carries work units to a source. The S3 source reads its work from a feed,
 and a pipeline with an S3 source and no `feed:` section fails to start. The
@@ -71,7 +71,7 @@ cargo run -p spate --example memory_pipeline
 
 It prints the pipeline's exit state, the final watermarks and the rows the sink
 wrote. The
-[quickstart](https://spate.kainth.dev/docs/user-guide/getting-started/quickstart)
+[quickstart](https://spate.kainth.dev/docs/user/getting-started/quickstart)
 walks through the same program step by step.
 
 ## Delivery semantics
@@ -79,7 +79,7 @@ walks through the same program step by step.
 Delivery is at-least-once. A source commits its position only after every record
 derived from it is durably written to the sink or deliberately dropped. This
 holds across rebalances, graceful shutdown and crashes. [INV-1 in Spate
-invariants](https://spate.kainth.dev/docs/INVARIANTS#inv-1) states the property
+invariants](https://spate.kainth.dev/docs/developer/invariants#inv-1) states the property
 and its exceptions.
 
 Records can arrive more than once after a crash. Each sealed batch carries a
@@ -87,29 +87,29 @@ dedup token that stays the same across retries of that batch, so a destination
 with insert deduplication can drop a retried batch. A restart replays records in
 new batches with new tokens, and those rows land twice. Design target tables to
 tolerate duplicates. The
-[ClickHouse sink page](https://spate.kainth.dev/docs/user-guide/connectors/sinks/clickhouse#deduplication-tokens-and-the-window-warning)
+[ClickHouse sink page](https://spate.kainth.dev/docs/user/connectors/sinks/clickhouse#deduplication-tokens-and-the-window-warning)
 covers the deduplication window and `ReplacingMergeTree`.
 
 A record that fails is skipped or stops the pipeline. No policy drops a record
 without counting it. [Error
-handling](https://spate.kainth.dev/docs/user-guide/concepts/error-handling)
+handling](https://spate.kainth.dev/docs/user/concepts/error-handling)
 lists the metrics that count each outcome.
 
-[Delivery guarantees](https://spate.kainth.dev/docs/user-guide/concepts/delivery-guarantees)
+[Delivery guarantees](https://spate.kainth.dev/docs/user/concepts/delivery-guarantees)
 explains the mechanism, and
-[Guarantees at a glance](https://spate.kainth.dev/docs/user-guide/#guarantees-at-a-glance)
+[Guarantees at a glance](https://spate.kainth.dev/docs/user/#guarantees-at-a-glance)
 lists the framework's guarantees in one table.
 
 ## Minimum supported Rust version
 
 Rust 1.96.
-[Installation](https://spate.kainth.dev/docs/user-guide/getting-started/installation#toolchain-requirements)
+[Installation](https://spate.kainth.dev/docs/user/getting-started/installation#toolchain-requirements)
 states the policy and what the `kafka` and `kafka-tls` features need on the
 build host.
 
 ## Documentation and examples
 
-- [User guide](https://spate.kainth.dev/docs/user-guide/) — concepts, how-to
+- [User guide](https://spate.kainth.dev/docs/user/) — concepts, how-to
   guides and a page for each connector.
 - [API reference on docs.rs](https://docs.rs/spate) — every type, built with all
   features on.

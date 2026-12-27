@@ -80,10 +80,10 @@ The attribute goes on the struct, and `crate` is its only key.
 - [API documentation on docs.rs](https://docs.rs/spate-clickhouse) — the
   `ClickHouseRow` trait and, in the crate docs' row types section, the Rust
   field each column type takes.
-- [ClickHouse sink page](https://spate.kainth.dev/docs/user-guide/connectors/sinks/clickhouse)
+- [ClickHouse sink page](https://spate.kainth.dev/docs/user/connectors/sinks/clickhouse)
   — configuration and `connect`.
-- [ClickHouse column types](https://spate.kainth.dev/docs/user-guide/connectors/sinks/clickhouse/column-types)
+- [ClickHouse column types](https://spate.kainth.dev/docs/user/connectors/sinks/clickhouse/column-types)
   — the column types each format writes, including `Nested` columns named with
   `#[serde(rename)]`.
-- [Schema validation](https://spate.kainth.dev/docs/user-guide/connectors/sinks/clickhouse/schema-validation)
+- [Schema validation](https://spate.kainth.dev/docs/user/connectors/sinks/clickhouse/schema-validation)
   — the three checks that hold the row struct to the table.

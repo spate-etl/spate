@@ -81,7 +81,7 @@ mod tests {
 
     #[test]
     fn documentation_and_changelog_fragments_cover_no_package() {
-        assert!(packages(&["docs/user-guide/a.md", "changelog.d/x.fixed.md"]).is_empty());
+        assert!(packages(&["docs/user/a.md", "changelog.d/x.fixed.md"]).is_empty());
     }
 
     /// `spate` compiles the root README as a doctest.
@@ -93,7 +93,7 @@ mod tests {
     /// `cargo xtask public-deps` holds `spate-core` to INV-6's exceptions.
     #[test]
     fn the_invariants_cover_the_core() {
-        assert!(packages(&["docs/INVARIANTS.md"]).contains("spate-core"));
+        assert!(packages(&["docs/developer/invariants.md"]).contains("spate-core"));
     }
 
     /// `spate-object-store` depends on `spate-json` only as a dev-dependency.

@@ -47,7 +47,7 @@ issued, so a read from the controller thread can pass a record the tracker has
 not heard of. That rules out the second option, and with it the statistics
 snapshot's `app_offset`, which is a stale copy of the same figure. Correcting
 the figure alone leaves the broker's group lag reporting the same offsets, which
-`docs/METRICS.md` calls comparable with the framework's, and a restart reading
+`docs/user/07-reference/metrics.md` calls comparable with the framework's, and a restart reading
 high until the lane is polled. Documenting the reading leaves the alert firing.
 
 ### Consequences
@@ -80,5 +80,5 @@ Landed with the pull request that closes #1709.
 [#1709](https://github.com/spate-etl/spate/issues/1709) reports the defect.
 [ADR-0090](0090-a-kafka-source-runs-a-configured-number-of-consumers.md) holds
 the consumer model the lanes run under.
-[Kafka source: Transaction markers](../user-guide/04-connectors/sources/kafka/README.mdx#transaction-markers)
+[Kafka source: Transaction markers](../user/04-connectors/sources/kafka/README.mdx#transaction-markers)
 states the behaviour and its readings.

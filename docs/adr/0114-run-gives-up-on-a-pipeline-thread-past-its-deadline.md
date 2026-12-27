@@ -122,4 +122,4 @@ The tests in `crates/spate-core/src/pipeline/tests.rs`:
   bound on the teardown after the final commit, whose set-aside scope this
   covers.
 - The behaviour is described in
-  [Graceful shutdown](../user-guide/03-guides/graceful-shutdown.mdx#a-pipeline-thread-that-does-not-stop).
+  [Graceful shutdown](../user/03-guides/graceful-shutdown.mdx#a-pipeline-thread-that-does-not-stop).

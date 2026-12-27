@@ -105,6 +105,6 @@ same read without pruning counted 1. Probe run by hand; no committed rig.
   [#2745](https://github.com/spate-etl/spate/issues/2745).
 - [ADR-0006](0006-per-shard-sink-workers.md) chose the routing seam the router
   plugs into.
-- [ClickHouse Distributed parity](../user-guide/04-connectors/sinks/clickhouse/distributed-parity.mdx)
+- [ClickHouse Distributed parity](../user/04-connectors/sinks/clickhouse/distributed-parity.mdx)
   describes the `distributed` block, the expressions and types the router
   reproduces, and the grants.

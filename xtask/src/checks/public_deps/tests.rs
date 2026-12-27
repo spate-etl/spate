@@ -619,7 +619,7 @@ fn the_exceptions_are_the_code_spans_of_their_sentence() {
     let inv = |text: &str| format!("- <Anchor id=\"inv-6\" />{text}\n- <Anchor id=\"inv-7\" />");
     assert_eq!(names(PAGE).unwrap(), ["metrics", "yaml_serde::Value"]);
 
-    let none = "INV-6 in docs/INVARIANTS.md needs one `Exceptions:` sentence, which lists the \
+    let none = "INV-6 in docs/developer/invariants.md needs one `Exceptions:` sentence, which lists the \
                 excused names";
     let elsewhere = format!("{} Exceptions: `metrics`.", inv("A rule."));
     for page in [
@@ -631,7 +631,7 @@ fn the_exceptions_are_the_code_spans_of_their_sentence() {
     }
     assert_eq!(
         names(&inv("Exceptions: none. `metrics` is prose.")).unwrap_err(),
-        "the `Exceptions:` sentence of INV-6 in docs/INVARIANTS.md names nothing in backticks"
+        "the `Exceptions:` sentence of INV-6 in docs/developer/invariants.md names nothing in backticks"
     );
     for name in ["a::b::C", "a b", "a::", ""] {
         assert_eq!(
@@ -639,7 +639,10 @@ fn the_exceptions_are_the_code_spans_of_their_sentence() {
             format!("INV-6 excuses `{name}`, which is neither `crate` nor `crate::Item`")
         );
     }
-    assert_eq!(names("").unwrap_err(), "docs/INVARIANTS.md has no INV-6");
+    assert_eq!(
+        names("").unwrap_err(),
+        "docs/developer/invariants.md has no INV-6"
+    );
 }
 
 /// The committed page names at least one exception in the form this reads.

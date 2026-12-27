@@ -86,5 +86,5 @@ pass the failed batch, and a dead letter counts as unacknowledged.
   failure mode this record narrows for seeded runs.
 - [ADR-0095](0095-a-seeded-run-ends-on-an-empty-feed-and-completes-over-its-dead-letters.md)
   — how a seeded run ends and reports its dead letters.
-- [S3 source](../user-guide/04-connectors/sources/s3/README.mdx#a-run-on-a-seeded-feed)
+- [S3 source](../user/04-connectors/sources/s3/README.mdx#a-run-on-a-seeded-feed)
   — how a seeded run behaves.

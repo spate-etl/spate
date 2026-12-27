@@ -132,7 +132,7 @@ lister run beyond the fingerprint's read and its conditional create.
   — the job location, the end marker and the fingerprint.
 - [ADR-0074](0074-a-lister-resumes-after-the-last-key-it-checkpointed-once-the-feed-confirmed-it.md)
   — the checkpoint and resume.
-- [Scaling out](../user-guide/05-deployment/scaling-out.mdx#reading-from-a-feed)
+- [Scaling out](../user/05-deployment/scaling-out.mdx#reading-from-a-feed)
   — the lister run and worker shapes.
-- [S3 source](../user-guide/04-connectors/sources/s3/README.mdx#the-lister-run)
+- [S3 source](../user/04-connectors/sources/s3/README.mdx#the-lister-run)
   — running the lister.

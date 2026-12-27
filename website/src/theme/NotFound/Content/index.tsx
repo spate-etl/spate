@@ -19,7 +19,7 @@ export default function NotFoundContent({className}: Props): React.JSX.Element {
           <h1 className="not-found__title">No page at this address.</h1>
           <p className="home-lead">Check the URL, or return to the guide.</p>
           <div className="not-found__actions">
-            <Link className="home-btn home-btn--primary" to="/docs/user-guide">
+            <Link className="home-btn home-btn--primary" to="/docs/user">
               Open documentation
             </Link>
             <Link className="not-found__home" to="/">

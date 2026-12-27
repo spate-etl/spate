@@ -12,7 +12,7 @@ tracker is protecting.
 
 It will not give you the intuition, and this codebase punishes its absence. The
 properties the engine holds to are mostly *negative*: what must never happen, on
-a path that looks fine when it does. `docs/INVARIANTS.md` states them, each
+a path that looks fine when it does. `docs/developer/invariants.md` states them, each
 numbered `INV-N` and cited everywhere else by that number. Read them yourself, in
 the source, before changing engine behavior.
 

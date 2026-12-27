@@ -72,7 +72,7 @@ There are six on purpose. A **breaking** change is not a seventh type — it is
 one of these six, opened with a `**Breaking:**` marker. Pre-1.0 a breaking
 change ships in a minor bump, which is easy to miss in a version number, so say
 it in words.
-[Compatibility](../docs/user-guide/07-reference/compatibility.mdx) says which
+[Compatibility](../docs/user/07-reference/compatibility.mdx) says which
 changes are breaking, and
 [Choose the breaking marker](../docs/developer/10-before-review.md#choose-the-breaking-marker)
 shows how to decide, with examples.

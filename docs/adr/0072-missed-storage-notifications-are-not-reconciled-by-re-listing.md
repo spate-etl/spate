@@ -40,8 +40,8 @@ cost per listing, and is added only when a deployment needs it.
 - Bad, because a notification the store drops is an object never ingested,
   and nothing in Spate reports it.
 - Bad, because correctness depends on the store settings the
-  [S3 source](../user-guide/04-connectors/sources/s3/README.mdx#storage-notifications)
-  and [SQS feed](../user-guide/04-connectors/feeds/sqs/README.mdx) pages state,
+  [S3 source](../user/04-connectors/sources/s3/README.mdx#storage-notifications)
+  and [SQS feed](../user/04-connectors/feeds/sqs/README.mdx) pages state,
   and Spate observes only one of them. RustFS writes each Kafka event with
   timestamp 0, and time-based retention deletes such records at the broker's
   next retention check. The Kafka feed refuses at connect a work topic whose
@@ -84,5 +84,5 @@ loss under fault.
 
 - Landed in the pull request that closed #1092, with
   [ADR-0071](0071-a-work-unit-is-one-object-or-one-byte-range-of-one-object.md).
-- [S3 source](../user-guide/04-connectors/sources/s3/README.mdx#storage-notifications)
+- [S3 source](../user/04-connectors/sources/s3/README.mdx#storage-notifications)
   — each store's notification settings.

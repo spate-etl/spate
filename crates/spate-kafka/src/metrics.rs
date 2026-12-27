@@ -35,7 +35,7 @@
 //! reports `rtt` in microseconds but `throttle` in milliseconds; both are
 //! converted to seconds here.
 //!
-//! [the metrics reference]: https://spate.kainth.dev/docs/METRICS
+//! [the metrics reference]: https://spate.kainth.dev/docs/user/reference/metrics
 
 use rdkafka::statistics::{Broker, Partition, Statistics};
 use spate_core::hash::{FastMap, FastSet};

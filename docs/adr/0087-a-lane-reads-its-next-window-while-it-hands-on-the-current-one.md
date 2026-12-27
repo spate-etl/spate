@@ -123,5 +123,5 @@ Related: [ADR-0054](0054-s3-byte-range-subdivision.md), whose decision stands,
 whose hand-off-bound consequence this removes, and
 [ADR-0086](0086-an-unset-units-held-holds-twice-the-pipeline-thread-count.md).
 The
-[S3 source page](../user-guide/04-connectors/sources/s3/README.mdx#read-parallelism)
+[S3 source page](../user/04-connectors/sources/s3/README.mdx#read-parallelism)
 states the memory figure.

@@ -23,8 +23,8 @@ const MANIFEST: &str = "Cargo.toml";
 const SNIPPET_FILES: [&str; 4] = [
     "README.md",
     "crates/spate/README.md",
-    "docs/user-guide/01-getting-started/01-installation.mdx",
-    "docs/user-guide/04-connectors/_securing-kafka.mdx",
+    "docs/user/01-getting-started/01-installation.mdx",
+    "docs/user/04-connectors/_securing-kafka.mdx",
 ];
 
 /// The tracked files `check` scans for snippet-shaped lines.

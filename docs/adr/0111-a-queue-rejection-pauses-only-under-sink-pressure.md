@@ -161,5 +161,5 @@ windows per leg, base against the landed code. Process CPU is
 - ADR-0107 is the first decision to wait `min_pause` before a pause, and the
   reason given there applies here.
 - The behavior is described in
-  [Backpressure](../user-guide/02-concepts/03-backpressure.mdx#detecting-the-pressure-bounded-queues-and-the-byte-budget)
-  and [Queues](../user-guide/05-deployment/tuning.mdx#queues).
+  [Backpressure](../user/02-concepts/03-backpressure.mdx#detecting-the-pressure-bounded-queues-and-the-byte-budget)
+  and [Queues](../user/05-deployment/tuning.mdx#queues).

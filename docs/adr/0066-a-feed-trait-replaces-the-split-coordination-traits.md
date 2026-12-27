@@ -101,7 +101,7 @@ review; nothing checks the trait's signatures.
   [work-feed record](0080-a-work-feed-replaces-leased-fenced-split-coordination.md)
   — the work feed this trait serves, and the break that removes the coordination
   traits.
-- [Work feed](../user-guide/02-concepts/09-work-feed.mdx) — units, the ack
+- [Work feed](../user/02-concepts/09-work-feed.mdx) — units, the ack
   rule, redelivery and dead-lettering as a source sees them.
-- [Feed-reading sources](../user-guide/06-extending/custom-source.mdx#feed-reading-sources)
+- [Feed-reading sources](../user/06-extending/custom-source.mdx#feed-reading-sources)
   — implementing a source or a backend against the trait.

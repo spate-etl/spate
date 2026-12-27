@@ -105,7 +105,7 @@ function Section({
   );
 }
 
-const QUICKSTART = '/docs/user-guide/getting-started/quickstart/';
+const QUICKSTART = '/docs/user/getting-started/quickstart/';
 const INSTALL_COMMAND = 'cargo add spate --features kafka,clickhouse,avro';
 
 function InstallCommand(): React.JSX.Element {
@@ -150,12 +150,12 @@ export function Hero(): React.JSX.Element {
           </h1>
           <p className="home-lead home-hero__lead">{SUBLINE}</p>
           <p className="home-hero__workflow">
-            <Link to="/docs/user-guide/getting-started/first-pipeline/">
+            <Link to="/docs/user/getting-started/first-pipeline/">
               Kafka → Avro transforms in Rust → ClickHouse
             </Link>
           </p>
           <div className="home-ctas">
-            <Link className="home-btn home-btn--primary" to="/docs/user-guide/getting-started/">
+            <Link className="home-btn home-btn--primary" to="/docs/user/getting-started/">
               Get started
             </Link>
             <Link className="home-btn home-btn--ghost" to="/benchmarks/">
@@ -212,7 +212,7 @@ export function WhyFast(): React.JSX.Element {
         ))}
       </ul>
       <p className="home-performance__links">
-        The <Link to="/docs/user-guide/concepts/architecture/">architecture guide</Link> explains the execution
+        The <Link to="/docs/user/concepts/architecture/">architecture guide</Link> explains the execution
         model. The <Link to="/benchmarks/">benchmarks</Link> measure the complete pipeline on the published workload.
       </p>
     </Section>
@@ -230,8 +230,8 @@ export function Delivery(): React.JSX.Element {
       <Responsibilities />
       <Incident />
       <p className="home-delivery__links">
-        See the <Link to="/docs/user-guide/concepts/delivery-guarantees/">delivery guarantees</Link> and{' '}
-        <Link to="/docs/INVARIANTS">numbered invariants</Link> for the contract.
+        See the <Link to="/docs/user/concepts/delivery-guarantees/">delivery guarantees</Link> and{' '}
+        <Link to="/docs/developer/invariants">numbered invariants</Link> for the contract.
       </p>
     </Section>
   );
@@ -258,7 +258,7 @@ export function Code(): React.JSX.Element {
           <p>
             An operator a closure cannot express is a type that implements <code>Stage</code>.
             The type compiles into the same loop. See the custom operators guide to{' '}
-            <Link to="/docs/user-guide/extending/custom-operators/#write-an-operator-as-a-stage">
+            <Link to="/docs/user/extending/custom-operators/#write-an-operator-as-a-stage">
               write an operator as a <code>Stage</code>
             </Link>
             .
@@ -324,7 +324,7 @@ export function Connectors(): React.JSX.Element {
           </div>
           <p>A source or sink is a small trait. Writing your own is a supported path.</p>
           <div className="home-card__foot">
-            <Link to="/docs/user-guide/extending/">Extending</Link>
+            <Link to="/docs/user/extending/">Extending</Link>
             <Link href={`${githubUrl}/blob/main/crates/spate/examples/custom_source_sink.rs`} className="home-mono home-connector__filename">
               custom_source_sink.rs
             </Link>
@@ -360,7 +360,7 @@ export function Deploy(): React.JSX.Element {
             ))}
           </div>
           <p>
-            <Link to="/docs/user-guide/deployment/">The deployment guide</Link> covers sizing, scaling out and
+            <Link to="/docs/user/deployment/">The deployment guide</Link> covers sizing, scaling out and
             monitoring.
           </p>
         </>

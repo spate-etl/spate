@@ -1,0 +1,430 @@
+---
+description: "Feeding framework metric handles, labeling a component, and registering custom families under the metric namespace."
+---
+
+# Instrumenting connectors
+
+The engine already measures the pipeline your connector plugs into, without you
+writing a line of instrumentation: records, bytes, poll and flush durations,
+retries, errors, watermark age, end-to-end latency. This page is about the
+seams where a connector *adds* to that picture: feeding a framework handle with
+signals only the connector can see (consumer lag, a rebalance), carrying the
+right labels so your series line up with everyone else's, and registering your
+own metric on the same facade the framework uses when the taxonomy doesn't
+cover something.
+
+The taxonomy every framework series belongs to is [Metrics](../07-reference/metrics.md);
+the operator's-eye view of the model is
+[Monitoring](../05-deployment/monitoring.mdx). Read the first for names, the
+second for the hot-path rules.
+
+Runnable examples carry most of the Rust on this page:
+[`custom_metrics.rs`](repo:crates/spate/examples/custom_metrics.rs) for the
+registration patterns and
+[`instrumented_operator.rs`](repo:crates/spate/examples/instrumented_operator.rs)
+for the operator one. Either runs as-is:
+
+```sh
+cargo run -p spate --example custom_metrics
+cargo run -p spate --example instrumented_operator
+```
+
+## What you get for free
+
+Every stage is pre-instrumented by the engine, not by the connector. A source's
+records and bytes are counted as the driver polls it; a sink's flushes, batch
+sizes, retries, and errors are counted by the sink worker as it drains and
+writes; the checkpointer owns commit and watermark metrics; the runtime records
+the calls a source makes on its feed. A hand-rolled
+`Source`/`ChunkEncoder`/`ShardWriter`/`Feed` inherits all of it the moment it is
+wired into a pipeline. So the question is never "how do I emit
+`spate_sink_records_total`", since the framework does, but "what does my
+connector know that the framework can't measure from the outside?"
+
+## Feeding a framework handle
+
+Some signals live inside the connector and nowhere else: per-partition lag that
+only the client can compute, an assignment callback firing. The framework
+defines the handle
+([`SourceMetrics`](../07-reference/README.mdx)); the connector holds it and
+drives it. The handle arrives in the `SourceMetricsCtx` that
+`Source::attach_metrics` receives before `open`. Take it there, never through a
+builder of your own. What follows is a translation from what the
+client reports into what the series means. A shipped source's translation, as a
+worked reference
+([`spate-kafka/src/source.rs`](repo:crates/spate-kafka/src/source.rs)):
+
+```rust file=crates/spate-kafka/src/source.rs region=lag title="source.rs"
+```
+
+`publish_lag` takes the handle as an argument rather than reaching for one, and
+some of the rules stated below are already visible in it: a partition whose lag
+the client has not measured is skipped rather than published as `0`, and
+publication is restricted to the partitions this member still owns.
+
+The handle is resolved once at build time and injected; the connector never
+looks up a metric name on the hot path, it only calls methods on a handle it was
+handed. Lag is the *only* part of it a source drives: keep `stage_metrics` from
+the context in `attach_metrics` and call `set_partition_lag` and
+`retain_partitions`. Leave the rest
+alone. Records, bytes, poll duration, rebalance counts, and active lanes are
+all recorded by the runtime from the events your source returns, so a source
+that also increments `rebalance_assigned` makes the counter read double.
+The rebalance counter counts one `assign` for each `LanesAssigned` and one
+`revoke` for each `LanesRevoked`, whatever the lane count. `LanesAdded` and
+`LanesRetired` count nothing.
+
+:::danger Take the handle from `SourceMetricsCtx`
+Publish only measured values, and clean up what you lose. Every one of these is
+scar tissue.
+
+**Take the handle from `SourceMetricsCtx`.** A builder the runtime cannot reach
+is dead code, not an option: the runtime registers the series either way, so a
+connector that never receives its handle leaves the gauge rendering a permanent
+`0`. That is worst for lag, where a maximally backlogged source reports nothing
+wrong and every alert keyed on it stays green.
+
+**Publish a value only once you have measured it.** A
+registered-but-unwritten gauge renders `0`, and for lag a `0` is
+indistinguishable from "caught up". `SourceMetrics::set_partition_lag`
+registers a partition's series on first call, so *not calling it* is how you
+say "unknown". A client that reports "I don't know this partition's lag" must
+be passed through as silence, never flattened to zero.
+
+**Clean up the series you stop owning.** A per-partition series does not go
+away when you lose the partition: the exporter has no deletion and no idle
+timeout is configured, so dropping your handle is invisible. The series
+renders its last value for the life of the process, and a reader summing across
+members counts that partition twice. The fix: filter publication to the live
+assignment, since a stale client snapshot still lists partitions you have lost;
+and call `SourceMetrics::retain_partitions` with the **new** assignment once the
+assignment change settles, which zeroes what you lost. Do
+not prune on revocation: a source whose protocol revokes everything before
+handing most of it back would blank partitions you still own and are still
+draining.
+
+Worked reference for all of them:
+[`spate-kafka/src/source.rs`](repo:crates/spate-kafka/src/source.rs) and
+[`spate-kafka/src/metrics.rs`](repo:crates/spate-kafka/src/metrics.rs).
+
+Test the wiring, not the registration: assert a **value** arrives end to end.
+A test that only asserts the family appears in the exposition passes happily
+against every one of these bugs.
+:::
+
+`SourceMetrics` is the one framework handle a connector is expected to drive.
+Sink-side signals (flush outcomes, retries, replica health) are derived
+by the sink worker and circuit breaker from the results your `ShardWriter`
+returns. You report them by returning the right outcome, not by touching a
+metrics handle. See [Custom sinks](custom-sink.mdx).
+
+## Labeling your component
+
+Every framework series carries three standard labels (`pipeline`, `component`,
+`component_type`), plus stage-specific ones (`shard`, `replica`, `partition`).
+On a chain, `pipeline` and `component` come from the arguments of
+`chain(deser, pipeline, component)`. Every component declares its
+`component_type`: a source, a deserializer or a feed backend through its
+trait's required `component_type` method, and a sink as the first argument of
+`SinkParts::new`. Every shipped
+connector declares the key its YAML section sits under, and yours should name
+your implementation. The other labels you set as a sink author are on the sink
+builder:
+
+- `SinkParts::with_replica_labels(...)` supplies the display names bound to the
+  `replica` label, so per-replica health and error series identify the right
+  endpoint. The warnings for a failed write and a failed probe name the replica
+  by the same label, so never put a credential in one.
+
+[Custom sinks](custom-sink.mdx) is the reference for both, and this page doesn't
+repeat the plumbing. Pick a stable, low-cardinality
+`component_type` and give replicas human-meaningful names.
+
+## Owning a metric family
+
+When the taxonomy lacks something your connector or pipeline needs, register it
+through a [`Meter`](../07-reference/README.mdx). A `Meter` is a small, cloneable
+scope bound to one component's three standard labels: every handle it mints
+inherits them, and its name is **auto-prefixed under the `spate_` umbrella**, so
+your series sit right alongside the framework's and an operator finds the whole
+pipeline's telemetry under one greppable `spate_` root.
+
+A connector claims a namespace segment of its own; a pipeline author reaches
+for `Meter::new` and the shared `spate_custom_` bucket instead. Either way you
+pass the local name and the scope supplies the prefix:
+
+```rust file=crates/spate/examples/custom_metrics.rs region=namespace title="custom_metrics.rs"
+```
+
+That counter renders as one series, carrying the scope's three standard labels
+alongside the extra one it was minted with:
+
+```text
+spate_storefront_orders_fetched_total{pipeline="metrics-demo",component="orders-in",component_type="storefront",shop="eu-west"}
+```
+
+The rules the `Meter` enforces for you:
+
+- **You never type the prefix.** `Meter::new(...)` uses the `custom` namespace
+  (`spate_custom_*`), the bucket for pipeline-author metrics;
+  `.with_namespace(...)` on it claims a connector segment
+  (`spate_<namespace>_*`). The namespace is validated once, when it is set, and
+  **cannot be or begin with a reserved framework stage root** (`source`, `sink`,
+  `deser`, …), so a custom family can never collide with a current or future
+  framework metric. This is the shape Prometheus's own
+  `namespace_subsystem_name` convention describes: a single application prefix,
+  with everything below it owned by the application.
+- **Standard labels are automatic.** The `extra` slice is `&[]` for none;
+  values are `SharedString`, so `"prod".into()` and an owned `String` from
+  config both work. Push per-instance identity (a topic, a shard) into `extra`
+  labels, not the name, keeping the name low-cardinality.
+- **Store the handles** (`Counter` / `Gauge` / `Histogram`, re-exported from
+  `spate_core::metrics`) in your own struct, with no direct `metrics`
+  dependency.
+
+A crate that provides **both a source and a sink**, appearing at both ends of
+one pipeline, is separated by the runtime, not by you: when it injects a
+component's `Meter` it derives the end from the source-vs-sink position and
+scopes the family `spate_<namespace>_source_*` / `spate_<namespace>_sink_*`, so
+its source `bytes_total` and its sink `bytes_total` land under distinct names.
+Your connector code is identical at either end. You never name the role, and a
+`Meter` local name may not itself begin with a role segment, such as `source_`,
+`feed_` or `deser_`, which the framework reserves for scoping a component by
+role.
+Instance identity, such as two sinks of the same type, stays in the `component`
+label, where same-meaning series belong.
+
+A `Meter` you build by hand, with `Meter::new` or `.with_namespace(...)`, holds
+no role segment anywhere: neither the namespace (`kafka_feed`) nor a local name
+(`http_sink_errors_total`) may contain one. Such a name could spell the family
+the runtime scopes for a component, and your counter would sum into that
+component's series. The runtime adds the role itself, so a namespace names the
+connector alone. Every local name uses only lowercase `[a-z0-9_]`, because the
+exporter rewrites any other character to `_`, and `feed-units_total` would
+render with the role segment `feed`.
+
+### From a pipeline author's operators
+
+A `Meter` is also how you instrument an **operator** you write. An operator
+closure is handed a record and nothing else, with no per-record context,
+so the pattern is *mint at build time, close the handle over the
+closure*. The chain factory hands you a
+[`ChainCtx`](../07-reference/README.mdx); call `ctx.meter(component,
+component_type)` there (it uses the `custom` namespace):
+
+```rust file=crates/spate/examples/instrumented_operator.rs region=chain title="instrumented_operator.rs"
+```
+
+The example carries on past this region to render its own exposition and assert
+each series by name, label set and value. That is the assertion worth copying,
+and the one [Testing](#testing) below is about. It renders through the handle
+rather than scraping an endpoint, so it needs no admin server.
+
+## Dropping to the raw facade
+
+If you need a metric **outside** the governed `spate_` namespace, mirroring a
+third-party library's own naming for instance, record it straight onto the
+[`metrics`](https://crates.io/crates/metrics) facade. You get no standard labels
+and no namespace enforcement, so the collision-avoidance is yours: prefix with
+your own name, **not** `spate_` (that umbrella belongs to the `Meter`).
+
+```rust file=crates/spate/examples/custom_metrics.rs region=facade title="custom_metrics.rs"
+```
+
+Pre-registration and batch-boundary counting bind here exactly as they do
+through a `Meter`, and these series carry only the labels
+typed into the macro.
+[Monitoring § The hot-path discipline](../05-deployment/monitoring.mdx#the-hot-path-discipline)
+states those rules in full. Prefer the `Meter` above unless you
+want to live outside the `spate_` taxonomy.
+
+## Contracts
+
+The framework's own stages follow these, and so must anything you add; the
+handle method shapes exist to make them the path of least resistance:
+
+- **Pre-register at build time.** Resolve every name and label once and keep the
+  handle; never resolve a metric name or build a label set on the per-record
+  path. `SourceMetrics::new(...)` and `metrics::counter!(...)` both belong in
+  construction, not the poll loop.
+- **Count at batch boundaries.** Increment counters once per batch with the
+  batch's totals; observe a batch's duration once (as a mean where per-record
+  granularity would matter), never per record.
+- **Follow the naming rules.** Through a `Meter` the `spate_<namespace>_`
+  prefix is added for you (you pass the local name); only a raw-facade metric
+  needs a prefix you choose yourself, and that one must **not** be `spate_`.
+  The local name follows these rules:
+  - A counter counts a plural noun and ends in `_total`. A qualifier, when
+    there is one, sits next to the noun: `records_dropped_total`,
+    `abandoned_batches_total`, `records_in_total`.
+  - A gauge that counts things in a state puts the state first and the counted
+    noun last: `inflight_batches`, `remaining_objects`.
+  - A gauge that measures a subject names the subject, then the measure:
+    `queue_depth`, `queue_capacity`.
+  - A gauge that reads 0 or 1 names its subject, then its state:
+    `replica_healthy`.
+  - A name measured in a unit carries the unit as its last word, before
+    `_total` on a counter: `_seconds`, `_bytes` or `_rows` (`batch_bytes`,
+    `bytes_total`). Name a latency histogram `*_duration_seconds`
+    specifically: the exporter's default bucket layout is matched by that
+    suffix, so a bare `*_seconds` histogram renders as a summary instead (see
+    [Metrics § Histogram buckets](../07-reference/metrics.md)).
+  - The one exception in the framework is
+    `spate_backpressure_paused_seconds_total`, a gauge that only rises and
+    ends in `_total` after its unit.
+  - A label key names one dimension, with one meaning in the framework and
+    every connector: `partition` is always a source partition, and `shard` is
+    always a sink shard. A key's values may differ per family: `error_type`
+    classifies an error, and each family that carries it states its own
+    classes.
+- **Keep cardinality bounded.** `shard` and `replica` are bounded by cluster
+  topology and always on; `partition` is gated behind
+  `metrics.per_partition_detail` (default off) because it is unbounded.
+  The one exception is `spate_source_lag_records`, which is ungated
+  because it has no aggregate series to fall back to (see the box above).
+  Don't attach an unbounded label (a key, an offset) to any series.
+- **One live owner per gauge series.** A handle struct claims its series when it
+  is constructed, and a duplicate claim on the same key is refused rather than
+  shared. Two live owners would be two writers racing to describe one piece of
+  state, and the exposition cannot show that happened. Through the builder a
+  collision is fatal (`BuildError` / `StartError`). Direct construction cannot
+  fail a build, so it logs and the loser becomes a **shadow**: it still counts,
+  because counters sum, but it publishes no gauge. A shadow is the failure you
+  are most likely to meet in tests. See [Testing](#testing) below for why your
+  fixtures need per-test labels.
+- **Claim a gauge that another live instance could write.** A gauge from
+  `Meter::gauge` holds no claim. `Meter::try_claim_gauge` claims the gauge's
+  series and returns a `ClaimedGauge`, which holds the claim until it drops.
+  When another live owner holds the series, `try_claim_gauge` returns
+  `MetricsError::DuplicateSeries`, so call it where your code can refuse to
+  build. An `attach_metrics` hook cannot return an error, so call
+  `Meter::claim_gauge_or_shadow` there: on a collision it logs an error and
+  returns a shadow whose writes are dropped. When the pipeline runs the hook
+  of your source, sink or feed, that collision also fails the build or the
+  start with `MetricsError::DuplicateSeries`.
+- **Claim from a component built once per pipeline.** A source, a sink, a feed
+  or a shared resource such as a lookup table is built once. The `Meter` from
+  `ChainCtx::meter` and the one a deserializer receives are minted once per
+  pipeline thread with the same labels, so a claim through either collides on
+  the second thread.
+- **Give an `absolute()` counter one writer for the life of the process.**
+  Under the Prometheus exporter Spate installs, `Counter::absolute` keeps the
+  largest value the process has seen, and the series outlives the component
+  that wrote it. If a second writer reports a lower total, such as a client
+  rebuilt in the same process whose totals start from zero, the series stays
+  flat until that total passes the old one.
+
+:::warning
+The exporter installs a **process-global** recorder, and a handle binds to
+whatever recorder exists at construction. In a real pipeline
+`Pipeline::from_config` installs the exporter from your YAML *before* any handle
+is built; if you register metrics in a standalone tool, call `metrics::install`
+first or your handles record into the void. See
+[Monitoring](../05-deployment/monitoring.mdx).
+:::
+
+## Testing
+
+Assert your instrumentation against a recorder local to the test, so tests
+stay isolated and parallel. `spate_test::render_metrics(|| { /* drive the
+connector */ })` runs the closure under one, with the histogram buckets the
+exporter uses, and returns the rendered exposition. Build your handles inside
+the closure, since a handle binds to the recorder present at construction.
+`metric_value(&rendered, "spate_source_records_total", &[("component",
+"orders_in")])` reads one series back, `metric_sum` adds up every match, and
+`metric_series` returns the matching samples with their labels.
+
+**Give each test its own `pipeline` and `component` labels.** A local recorder
+isolates the *exposition*, but it does not isolate the gauge-ownership claim
+described above, which is process-wide. `cargo test` runs a binary's tests in
+one process, so two tests building the same handle with the same labels have the
+second one become a shadow, whose counters still sum but whose gauges publish
+nothing, so the assertion fails somewhere unrelated to the change that broke
+it. Distinct labels per test avoid the collision entirely, and
+`spate_test::unique_name("orders_in")` returns a name no other call in the
+process returns.
+
+## Receive a Meter in a source, sink, feed backend or deserializer
+
+A `Meter` you construct with `Meter::new(...)`, or take from `ChainCtx`, covers
+pipeline authors. A **`Source`, sink `ShardWriter`, `Feed` backend or
+`Deserializer`** you implement doesn't construct one: the framework hands it a
+pre-scoped `Meter`, so a connector never wires the pipeline name, the labels,
+or the prefix.
+
+- **Declare a `component_type`.** A source implements
+  [`Source::component_type`](../07-reference/README.mdx); a sink passes it to
+  `SinkParts::new`. That string is both the standard `component_type` label
+  *and* the metric namespace, so it must be a distinct, non-reserved segment:
+  a reserved root such as `"source"`, a value that begins with one such as
+  `"queue_reader"`, and the pipeline-author bucket `"custom"` opt out (see
+  below).
+- **Receive the `Meter`.** A source overrides `Source::attach_metrics`, which
+  the runtime calls once before `configure_feed` and `open`, with a
+  `SourceMetricsCtx` holding the `Meter`. A sink's writer overrides
+  `ShardWriter::attach_metrics`, which the builder calls once before the writer
+  is shared, with a `SinkMetricsCtx` holding the `Meter`. The runtime scopes it
+  by **role**, `source` or `sink` derived from the wiring position, so one
+  crate's source families land under `spate_<namespace>_source_*` and its sink
+  families under `spate_<namespace>_sink_*`, under distinct names. The
+  connector's code is identical at either end.
+- **A feed backend** overrides
+  [`Feed::attach_metrics`](../07-reference/README.mdx), which the runtime calls
+  before it hands the feed to the source, with a `FeedMetricsCtx` holding the
+  `Meter` and the pipeline's `per_partition_detail`. Its namespace is its
+  `Feed::component_type`, the key its `feed:` section names, and its families
+  land under `spate_<component_type>_feed_*`
+  with `component="feed"`, beside the framework's own `spate_feed_*` families
+  for the same feed. The backend's own tasks and calls go without the `Meter`
+  until it arrives, and a feed handed to a source directly never receives one,
+  so treat the handles as optional.
+- **A deserializer** implements
+  [`Deserializer::component_type`](../07-reference/README.mdx) and overrides
+  `Deserializer::attach_metrics`, which a chain calls when it starts, with a
+  `DeserMetricsCtx` holding the `Meter`. Its
+  families land under `spate_<component_type>_deser_*` with
+  `component="<component>.deserializer"`, the labels of the chain's own
+  `spate_deser_*` stage, so the two join. A deserializer that wraps another
+  forwards both methods to the inner one, and `check_source_framing` too.
+
+The source's two methods below are a shape rather than a program: the
+`impl Source for` header is left out, so this fence is written to be read
+rather than compiled.
+
+```rust
+// A source:
+fn component_type(&self) -> &str { "kafka" }
+fn attach_metrics(&mut self, cx: SourceMetricsCtx) {
+    if let Some(m) = &cx.meter {
+        self.queued = Some(m.gauge("fetch_queue_messages", &[])); // spate_kafka_source_fetch_queue_messages
+    }
+}
+```
+
+`SourceMetricsCtx` carries `per_partition_detail` (the `metrics` config flag),
+and so does the `FeedMetricsCtx` a feed backend receives; the sink's
+`SinkMetricsCtx` carries none. The flag lets a connector's own per-partition
+families honor the operator's cardinality choice. It gates your families and the
+framework's `spate_checkpoint_*` detail; it does **not** gate
+`spate_source_lag_records`, which is ungated by design.
+
+The `Meter` is `None` when the `component_type` can't scope a family: a reserved
+root such as `"source"` or the author-reserved `"custom"` opts out silently. A
+value that begins with a reserved root, such as `"queue_reader"`, is logged at
+`warn` with the root it begins with, and yields `None`. A value that is a legal
+label but an illegal metric-name segment (a hyphen, say) is logged at `warn` and
+also yields `None`. The rule is the same for every role.
+
+A feed backend family counted per feed call takes its `op` label from
+[`FeedOp::label`](../07-reference/README.mdx), the values the framework's
+`spate_feed_*` families use, so the two join on `op`. `FeedOp::ALL` lists every
+call, for resolving one handle per value in `attach_metrics`.
+
+Worked reference for the full production shape, including lazily-registered
+per-endpoint series and detail-gated per-partition series:
+[`spate-kafka/src/metrics.rs`](repo:crates/spate-kafka/src/metrics.rs), whose
+families are documented on the
+[Kafka source](../04-connectors/sources/kafka/README.mdx#metrics) page. For a
+minimal template see [`spate-test`](repo:crates/spate-test)'s `ScriptedSource` /
+`CaptureWriter`, exercised end-to-end in
+[`spate-test/tests/component_metrics.rs`](repo:crates/spate-test/tests/component_metrics.rs).

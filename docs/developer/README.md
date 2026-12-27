@@ -40,4 +40,4 @@ A page here links the document that owns a fact, and does not restate it.
 | [`SECURITY.md`](repo:SECURITY.md) | The threat model and the disclosure route |
 | [`ci/README.md`](repo:ci/README.md) | The pinned service images and their lanes |
 | [`changelog.d/README.md`](repo:changelog.d/README.md) | When a change needs a changelog fragment, and how to write one |
-| [Spate invariants](../INVARIANTS.md) | The numbered properties the engine holds to |
+| [Spate invariants](invariants.md) | The numbered properties the engine holds to |

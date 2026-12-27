@@ -4,8 +4,8 @@
 //! Every framework metric is registered through these constants; nothing
 //! else may hard-code a metric name. Names follow [the naming rules].
 //!
-//! [the metrics reference]: https://spate.kainth.dev/docs/METRICS
-//! [the naming rules]: https://spate.kainth.dev/docs/user-guide/extending/instrumenting-connectors#contracts
+//! [the metrics reference]: https://spate.kainth.dev/docs/user/reference/metrics
+//! [the naming rules]: https://spate.kainth.dev/docs/user/extending/instrumenting-connectors#contracts
 
 // Standard labels attached to every framework metric.
 
@@ -335,7 +335,7 @@ metric_names! {
 }
 
 // Namespace policy for connector- and user-owned families (see
-// `docs/METRICS.md` and the `Meter` docs). Every framework metric lives under
+// `docs/user/07-reference/metrics.md` and the `Meter` docs). Every framework metric lives under
 // the `spate_` umbrella so an operator greps one root for the whole
 // pipeline's telemetry. A custom family registered through `Meter` must join
 // that umbrella and must not land under a reserved stage root.

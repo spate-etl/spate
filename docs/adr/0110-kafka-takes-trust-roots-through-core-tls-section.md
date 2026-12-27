@@ -73,5 +73,5 @@ parses. The loader is pinned by the unit tests in
 - [ADR-0105](0105-connectors-share-one-trust-root-loader-in-core.md) — the
   shared loader, with no fallback bundle; its decision on an empty system store
   stands.
-- [Securing Kafka](../user-guide/04-connectors/sources/kafka/README.mdx#security-tls-mtls-sasl)
+- [Securing Kafka](../user/04-connectors/sources/kafka/README.mdx#security-tls-mtls-sasl)
   — how the Kafka connectors take `tls.root_ca`.

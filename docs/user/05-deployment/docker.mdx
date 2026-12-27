@@ -1,0 +1,190 @@
+---
+description: "Packaging a pipeline into a minimal image, the admin server's probes, and sizing SIGTERM against the drain timeout."
+---
+
+# Docker
+
+A pipeline is one static-ish binary plus one YAML file. The repository ships
+a flagship image at
+[`examples/docker/Dockerfile`](repo:examples/docker/Dockerfile) that packages
+the [first-pipeline tutorial's](../01-getting-started/03-first-pipeline.mdx)
+binary from [the example crate](repo:crates/spate/examples). Treat it as the
+template for any pipeline you build on the framework.
+
+## The flagship image
+
+Build from the repository root:
+
+```sh
+docker build -f examples/docker/Dockerfile -t spate-pipeline .
+docker run -e KAFKA_BROKERS=broker:9092 -e CLICKHOUSE_URL=http://ch:8123 \
+           -p 9090:9090 spate-pipeline
+```
+
+The Dockerfile is two stages:
+
+```dockerfile file=examples/docker/Dockerfile region=image
+```
+
+Why this shape:
+
+- **Distroless runtime** (`gcr.io/distroless/cc-debian12:nonroot`): the
+  binary needs only glibc and libgcc. No shell, no package manager, runs as
+  UID 65532. The attack surface is the pipeline itself.
+- **Vendored C dependencies build from source** in the builder stage, so
+  no system packages are needed beyond the Rust image's toolchain. Some
+  connectors pull in a sizeable one, so expect
+  the first build to take several minutes; for CI, layer a
+  [cargo-chef](https://github.com/LukeMathWalker/cargo-chef) stage in front
+  to cache dependencies.
+- **Build settings come from this repository.** The image builds inside the
+  repository, so it takes `lto = "thin"` from the repository's `Cargo.toml`. A
+  copy of this Dockerfile in your own project builds with your own release
+  profile. The image also keeps the system allocator. Set both in your own
+  crate as
+  [Build the binary for throughput](tuning.mdx#build-the-binary-for-throughput)
+  describes.
+- **One image, one pipeline.** The framework's operational unit is one
+  process running one pipeline; scale by replicas, not by packing pipelines
+  into a pod.
+
+## Configuration: `SPATE_CONFIG` and mounted YAML
+
+The binary reads a single YAML file from the path in `SPATE_CONFIG` (the image
+defaults it to `/etc/spate/pipeline.yaml` and bakes in the example config).
+Every `${VAR:-default}` in the file interpolates from the process
+environment at startup, and every `${file:/path}` from the file it names. See
+[Configuring pipelines](../03-guides/configuring-pipelines.mdx) for the exact
+interpolation semantics. The Kubernetes pattern:
+
+- **ConfigMap** mounted over `/etc/spate/pipeline.yaml` (or anywhere, with
+  `SPATE_CONFIG` pointing at it) owns the structure: connectors, tuning,
+  topology.
+- **Environment variables** (plain or Secret-backed) own credentials and
+  endpoints: they land in the YAML through interpolation, so secrets never
+  live in the ConfigMap. A Secret mounted as a volume reaches the YAML through
+  `${file:/path}` instead, and stays out of the environment.
+
+:::note
+There is no config hot-reload, by design. Reconfigure with a rolling
+restart: annotate the pod template with a checksum of the ConfigMap so
+config edits trigger a rollout.
+:::
+
+## Probes and the admin server
+
+The admin server binds `admin.listen` (default `0.0.0.0:9090`) when the pipeline
+is built, before any connector is built. The server serves:
+
+- `GET /readyz` — 200 once the source has received an assignment (lanes are
+  live), every shard of each sink reads ready, no sink check has found a change
+  and refused its sink, and every condition the program registered with
+  `Pipeline::readiness_input` is met.
+  Otherwise it answers 503, and the body names each condition not met, one per
+  line, for example `awaiting sink connection`. Wire this to `readinessProbe`,
+  so a rollout counts the pod as ready, and a disruption budget counts it as
+  available, only while the pod can write to every shard.
+
+  A shard that writes reads ready while one of its replicas takes writes, the
+  rule `spate_sink_shard_healthy` reports. It reads not ready as soon as every
+  replica is quarantined, whatever the connectivity probe answers. A failed
+  write never makes a shard ready, so a sink that is down at start stays not
+  ready until a write succeeds or the probe answers for it.
+
+  A shard that no write has reached for 30 seconds is probed, and reads ready
+  while one of its replicas answers. A replica that fails its probe keeps the
+  pod ready while another replica of its shard answers, because the sink
+  writes to a shard through any replica that takes writes. The pipeline logs a
+  warning that names the replica when it starts failing, and logs again when it
+  answers. `spate_sink_replica_probe_failing` reads `1` for the replica in
+  between. A shard that went down while idle can read ready for about 2 minutes
+  before a probe round reaches it, and 30 seconds more for each sink check that
+  runs to its bound. A sink with no probe reads its
+  shards ready while they are idle.
+
+  Readiness does not hold back the source. A pod that reads not ready keeps its
+  assignment and keeps reading.
+- `GET /healthz` — 200 while the pipeline is being built, whatever that work
+  takes. Once the pipeline threads start, it answers 200 while every thread's
+  poll loop heartbeat is fresh and no checkpoint watermark has stalled behind
+  a failed batch for over 5 minutes while data flows. Wire this to
+  `livenessProbe` so a wedged pipeline gets restarted instead of idling
+  forever.
+- `GET /metrics` — Prometheus exposition, when an exporter is installed; 404
+  otherwise. See [Monitoring](monitoring.mdx) and the canonical taxonomy in
+  [Metrics](../07-reference/metrics.md).
+
+Both probes answer regardless of `metrics.exporter`. Setting `admin.listen` to
+`none` removes them, along with the port.
+
+The admin server has no authentication. Put the port on a network that only
+the kubelet and your metrics scraper can reach, for example one a Kubernetes
+`NetworkPolicy` restricts.
+
+Each connection carries one request. The server closes it after 30 seconds at
+the latest, whether or not the client has finished sending the request or
+reading the response, so a scrape that takes longer to read is cut off.
+
+The server serves at most 256 connections at once, across all clients. A new
+connection past that closes the oldest one, so a probe is still answered while
+slow clients hold the rest.
+
+When `accept` fails, for example because the process is out of file
+descriptors, the server logs a warning and tries again a second later. A
+failure that concerns one connection, such as a client resetting it before the
+server accepts it, is skipped without a pause or a warning.
+
+```yaml
+readinessProbe: { httpGet: { path: /readyz, port: 9090 } }
+livenessProbe:  { httpGet: { path: /healthz, port: 9090 }, periodSeconds: 10 }
+```
+
+For a pipeline built with the builder, these two probes are enough even when its
+startup work takes minutes. A liveness probe does not restart the pod during
+that work, because `/healthz` answers 200 from the moment the server binds.
+Leave out a `startupProbe` on `/readyz`. A pod can be not ready at start for
+reasons a restart does not fix, such as a sink that is down, and a startup probe
+would restart it after its budget. A load that never finishes leaves the pod not
+ready, and `/readyz` names the load it waits on.
+
+## SIGTERM and the grace period
+
+On SIGTERM the pipeline runs the same drain choreography as a consumer
+rebalance: stop the lanes, flush the operator chains, give in-flight sink
+batches `checkpoint.drain_timeout` (default **25s**) to complete, commit offsets
+synchronously, close the source, exit. A source on a feed that hands back first
+reads on the units it holds, inside the same budget. The details live in
+[Graceful shutdown](../03-guides/graceful-shutdown.mdx).
+
+:::warning
+Set `terminationGracePeriodSeconds` comfortably **above**
+`checkpoint.drain_timeout`, e.g. 30s for the default 25s. If Kubernetes
+kills the pod mid-drain nothing is lost (at-least-once: uncommitted
+offsets replay on the next member), but every SIGKILL turns a clean
+commit into replayed duplicates. Give the drain the time it was
+configured to take. The gap also has to hold the final commit and the source
+closing, and [Graceful shutdown](../03-guides/graceful-shutdown.mdx) gives the
+sum.
+:::
+
+If a sink is down when the drain deadline hits, unflushed batches are
+abandoned loudly (`spate_sink_abandoned_batches_total` plus a log line) and
+replay after restart. Delivery stays at-least-once either way.
+
+## Resources and scaling
+
+- `pipeline.threads` defaults to `available_parallelism` minus the I/O
+  reserve, and `available_parallelism` honors cgroup CPU limits. **Set a
+  CPU limit or set `pipeline.threads` explicitly.** A pod without limits
+  sees the node's cores and spawns a thread per core. See
+  [Tuning](tuning.mdx).
+- Each pod joins the source's assignment. Scaling the Deployment
+  triggers a rebalance; revoked work drains and commits before release, so a
+  scale event costs redelivery of only the uncommitted tail.
+- Memory is dominated by `backpressure.max_inflight_bytes` plus whatever the
+  source client buffers on its own; size `resources.limits.memory` above their
+  sum with headroom. The sizing rule is in [Tuning](tuning.mdx).
+
+The full Kubernetes walkthrough (including the scaling and rebalance notes)
+lives next to the Dockerfile, in
+[`examples/docker/README.md`](repo:examples/docker/README.md).

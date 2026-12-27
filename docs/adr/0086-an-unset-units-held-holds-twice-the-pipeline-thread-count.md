@@ -102,5 +102,5 @@ runs. Related:
 [ADR-0079](0079-the-feed-is-configured-in-a-top-level-section-and-provisioned-by-the-operator.md)
 and [ADR-0085](0085-the-lister-packs-small-objects-into-shared-work-units.md).
 The
-[S3 source page](../user-guide/04-connectors/sources/s3/README.mdx#read-parallelism)
+[S3 source page](../user/04-connectors/sources/s3/README.mdx#read-parallelism)
 describes the default.

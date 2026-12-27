@@ -89,7 +89,7 @@ refusal.
 
 - Landed in the pull request that added `JsonDeserializerBuilder::framing`. The
   start check landed in the pull request before it.
-- [Framing vs deserialization](../user-guide/04-connectors/formats/README.mdx#framing-vs-deserialization)
+- [Framing vs deserialization](../user/04-connectors/formats/README.mdx#framing-vs-deserialization)
   and the
-  [JSON format](../user-guide/04-connectors/formats/json/README.mdx#the-three-framings)
+  [JSON format](../user/04-connectors/formats/json/README.mdx#the-three-framings)
   page describe the behaviour.

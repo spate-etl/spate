@@ -69,5 +69,5 @@ build with the key named. INV-1 is what it protects.
 - Landed in `6af6861` (#24).
 - [ADR-0016](0016-kafka-sink-ack-wiring.md) — the acknowledgment path this makes
   sound.
-- [Kafka sink](../user-guide/04-connectors/sinks/kafka/README.mdx) — the
+- [Kafka sink](../user/04-connectors/sinks/kafka/README.mdx) — the
   passthrough denylist table.

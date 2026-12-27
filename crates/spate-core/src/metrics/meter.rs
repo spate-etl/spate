@@ -64,7 +64,7 @@
 //! the taxonomy as a whole. The `Meter::counter` / `gauge` / `histogram`
 //! calls belong in construction, not the record loop.
 //!
-//! [the metrics reference]: https://spate.kainth.dev/docs/METRICS
+//! [the metrics reference]: https://spate.kainth.dev/docs/user/reference/metrics
 
 use super::MetricsError;
 use super::labels::{
@@ -352,7 +352,7 @@ impl Meter {
     /// labels, then `extra`. Pass `&[]` for the standard labels alone.
     /// Build-time only.
     ///
-    /// Name it by [the naming rules](https://spate.kainth.dev/docs/user-guide/extending/instrumenting-connectors#contracts), and push
+    /// Name it by [the naming rules](https://spate.kainth.dev/docs/user/extending/instrumenting-connectors#contracts), and push
     /// per-instance identity (a topic, a shard) into `extra` labels rather
     /// than the name, keeping the name low-cardinality.
     ///
@@ -371,7 +371,7 @@ impl Meter {
     }
 
     /// Resolve a gauge under this scope (local name, auto-prefixed).
-    /// Build-time only. Name it by [the naming rules](https://spate.kainth.dev/docs/user-guide/extending/instrumenting-connectors#contracts).
+    /// Build-time only. Name it by [the naming rules](https://spate.kainth.dev/docs/user/extending/instrumenting-connectors#contracts).
     ///
     /// The gauge holds no claim on its series, so a second handle on the same
     /// series writes over it. Take [`try_claim_gauge`](Self::try_claim_gauge)
@@ -476,7 +476,7 @@ impl Meter {
     }
 
     /// Resolve a histogram under this scope (local name, auto-prefixed).
-    /// Build-time only. Name it by [the naming rules](https://spate.kainth.dev/docs/user-guide/extending/instrumenting-connectors#contracts).
+    /// Build-time only. Name it by [the naming rules](https://spate.kainth.dev/docs/user/extending/instrumenting-connectors#contracts).
     ///
     /// # Panics
     ///

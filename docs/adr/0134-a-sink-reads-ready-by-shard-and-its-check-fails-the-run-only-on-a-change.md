@@ -511,9 +511,9 @@ cover by arithmetic.
   holds for a batch abandoned after a write error.
 - [ADR-0133](0133-a-sinks-probe-names-and-bounds-each-replica.md) names and
   bounds each replica, which this record keeps.
-- [Docker, probes and the admin server](../user-guide/05-deployment/docker.mdx#probes-and-the-admin-server)
+- [Docker, probes and the admin server](../user/05-deployment/docker.mdx#probes-and-the-admin-server)
   describes what `/readyz` reports,
-  [Custom sink](../user-guide/06-extending/custom-sink.mdx) states the check's
+  [Custom sink](../user/06-extending/custom-sink.mdx) states the check's
   contract, and
-  [ClickHouse Distributed parity](../user-guide/04-connectors/sinks/clickhouse/distributed-parity.mdx)
+  [ClickHouse Distributed parity](../user/04-connectors/sinks/clickhouse/distributed-parity.mdx)
   describes what the re-read reads and what fails the run.

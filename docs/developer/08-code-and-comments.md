@@ -123,7 +123,7 @@ Write "the lease expired" where you would write "the lease has expired".
 
 ### Use one word for one meaning
 
-Define a term once, in [the glossary](../user-guide/07-reference/glossary.mdx), and use it consistently after.
+Define a term once, in [the glossary](../user/07-reference/glossary.mdx), and use it consistently after.
 
 Put at most three nouns in a row, unless they are an identifier or a glossary term.
 "The timeout for a partition lease renewal" is easier to read than "the partition lease renewal timeout".

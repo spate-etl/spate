@@ -1,0 +1,517 @@
+---
+description: "The ClickHouse sink writes directly to shard-local tables over HTTP, encoding RowBinary or Native rows with deduplication tokens for at-least-once retries."
+---
+
+# ClickHouse sink
+
+The ClickHouse sink (`spate-clickhouse`, feature `clickhouse` on the `spate`
+facade) writes **directly to shard-local tables** over HTTP: rows are
+encoded to RowBinary on the pipeline threads, shipped to sink workers as
+pre-formatted frames, and inserted one `INSERT ... FORMAT
+RowBinaryWithNamesAndTypes` per sealed batch with a deterministic
+`insert_deduplication_token`. RowBinary is the default; `format: native`
+encodes columnar blocks and inserts `FORMAT Native` instead; see
+[Native format](./native-format.mdx).
+
+The sink is built in two steps, because its insert needs the row type and the
+table's schema as well as the configuration.
+`ClickHouseSinkBuilder::from_component_config` validates the pipeline's opaque
+section and the [`clickhouse` store](#the-clickhouse-store) it names, and
+returns a builder. `ClickHouseSinkBuilder::new` does the same for a
+`ClickHouseSinkConfig` and a `ClickHouseStoreConfig` built in code. The
+builder's `connect::<F>()` then takes the row type, generates the insert column
+list from `#[derive(ClickHouseRow)]` and fetches the table's schema. The result
+is a `SinkBundle` that drops straight into the pipeline builder:
+
+```rust file=crates/spate/examples/kafka_avro_to_clickhouse.rs region=sink
+```
+
+That is from
+[`kafka_avro_to_clickhouse.rs`](repo:crates/spate/examples/kafka_avro_to_clickhouse.rs),
+a complete program that builds under the `kafka`, `clickhouse` and `avro`
+features. The single `sink:` section is addressed as `"default"`; a named sink
+resolves under its own name. The fetch that `connect` performs is what the
+encoder and the insert header are both built from, and `sink.encoder()` hands
+out the encoder for the configured `format`; see
+[Schema validation](./schema-validation.mdx).
+
+To write to **several tables** from one pipeline (one per record kind), see
+[multi-table split](./multi-table.mdx).
+
+## Configuration
+
+The `sink: { clickhouse: ... }` section deserializes into
+`ClickHouseSinkConfig`
+([`spate-clickhouse/src/config.rs`](repo:crates/spate-clickhouse/src/config.rs));
+unknown fields are rejected with the offending key. The framework's sink keys,
+such as `batch` and `queue`, sit beside `clickhouse:` in the
+[sink section](../../../07-reference/configuration.mdx#sink-section). The
+shards, the login and the trust roots come from the
+[`clickhouse` store](#the-clickhouse-store) the section names with `store:`
+beside `clickhouse:`. The insert column list is not one of its keys:
+`#[derive(ClickHouseRow)]` on the row struct generates it from field
+declaration order, honoring `#[serde(rename = "...")]` for a flattened
+`Nested` column's dotted `outer.inner` name, and rejects a duplicate or
+malformed name at compile time; [Column types](./column-types.mdx) has the
+detail. `connect::<F>()` supplies the row type to the builder.
+
+```yaml
+stores:
+  warehouse:
+    clickhouse:
+      shards:
+        - replicas: ["https://ch-0-0:8443", "https://ch-0-1:8443"]
+        - replicas: ["https://ch-1-0:8443", "https://ch-1-1:8443"]
+      username: default
+      password: ${CLICKHOUSE_PASSWORD}
+sink:
+  batch: { max_rows: 500000, max_bytes: 128MiB, linger: 1s }
+  inflight: { max_per_shard: 2 }
+  store: warehouse
+  clickhouse:
+    table: orders_local            # or db.orders_local
+    send_timeout: 30s              # 0s turns a timeout off
+    end_timeout: 180s
+    startup_timeout: 30s
+    compression: lz4               # none | lz4 | zstd | zstd:<1-22>
+```
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `table` | string | `required` | Target table, optionally `database.table`-qualified. |
+| `database` | string | `none` | Default database for unqualified tables. |
+| `settings` | string map | `{}` | Extra per-insert ClickHouse settings, applied verbatim — see [below](#the-settings-passthrough-and-the-denylist). Values render `<redacted>` in `Debug` output. |
+| `send_timeout` | duration | `30s` | ClickHouse-only. Per-send timeout (one frame reaching the socket); configures the HTTP client, not the shared pool. `0s` turns it off. |
+| `end_timeout` | duration | `180s` | End-to-end insert timeout: the server fully processing the insert, materialized views included. `0s` turns it off, and an insert is then bounded only by `checkpoint.drain_timeout` at [shutdown](../../../03-guides/graceful-shutdown.mdx). |
+| `startup_timeout` | duration | `30s` | Timeout of each request the sink sends a replica at startup: the schema read, the settings check and the `distributed` block's queries. The `distributed` block's queries while the sink runs take it too, and each also ends at its share of the [re-read](./distributed-parity.mdx#while-the-sink-runs), `0s` included. `connect` sends each of these requests to up to 32 replicas at a time, and the first request that fails ends startup. A replica that gives no answer within it fails startup with an error of kind `Unavailable` naming the replica. `0s` turns it off, and startup waits on each replica for as long as it takes. |
+| `compression` | string | `lz4` | Transport compression of insert bodies: `none`, `lz4`, `zstd` (level 3), or `zstd:N` with N in `1..=22`. Insert bodies are compressed on the pipeline threads as each chunk seals, and sent with `decompress=1`. Unrelated to on-disk column codecs. |
+| `format` | string | `rowbinary` | Insert wire format: `rowbinary` (row-wise, default) or `native` (columnar blocks). See [Native format](./native-format.mdx). It is the sink's own wire format, so the sink reads no [`encoder:`](../../../07-reference/configuration.mdx#encoder) block. |
+| `distributed` | section | `none` | The `Distributed` table whose placement the router follows. `connect` reads its sharding expression, its cluster's weights and its key columns after the settings check, and refuses one the router cannot reproduce. It then asks each replica which shard of the cluster it is, and refuses a store whose order a replica contradicts. While the sink runs, it reads the block again, and a changed placement fails the run. `sink.router()` needs it. Absent means no queries are issued. Its keys are on [Distributed parity](./distributed-parity.mdx). |
+
+## The `clickhouse` store
+
+The sink reads its cluster and login from the `clickhouse` store its section
+names: an entry under the pipeline's top-level
+[`stores:` section](../../../07-reference/configuration.mdx#stores), named with
+`store:` beside the `clickhouse:` key. Several sinks can name one store. The
+store deserializes into `ClickHouseStoreConfig`
+([`spate-clickhouse/src/store.rs`](repo:crates/spate-clickhouse/src/store.rs));
+unknown fields are rejected with the offending key.
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `shards` | list of `{ replicas: [url] }` | `required` | One entry per shard, each with its replica HTTP(S) URLs. A URL that carries credentials, a query or a fragment fails at load. |
+| `username` | string | `none` | The user every request logs in as (interpolate secrets via `${VAR}` or `${file:/path}`). |
+| `password` | string | `none` | The password for `username` (interpolate secrets via `${VAR}` or `${file:/path}`). Renders `<redacted>` in `Debug` output. |
+| `tls.root_ca` | path | `none` | PEM bundle of root CAs trusted in addition to the system trust store. Requires an `https://` replica. See [Security](#security-tls). |
+
+A store's errors name its keys, such as
+`stores.warehouse.clickhouse.shards: must not be empty`. A store built in code
+names them under `clickhouse`, such as `clickhouse.shards`.
+
+Each of these fails at load, at `sink.store`:
+
+- a section that names no store;
+- a section naming a store of another kind, such as a `kafka` store.
+
+## The `settings` passthrough and the denylist
+
+`settings` reaches any per-insert ClickHouse setting without waiting for a
+typed field: `insert_quorum`, `async_insert`, `max_insert_block_size` and the
+rest are all set through it, and its values are applied verbatim to every
+insert.
+
+The keys below are managed by the sink and **cannot be overridden**. The
+delivery guarantees are defined in terms of the settings, the typed `database`
+field owns `database`, and the store owns the login:
+
+| Reserved key | Why |
+|---|---|
+| `insert_deduplication_token` | Minted per sealed batch, so a retried batch carries the same token and is deduplicated. |
+| `deduplicate_insert` | Forced to `enable`, so the server deduplicates a retried batch by its token whatever the server or profile default. |
+| `insert_deduplicate` | Forced to `1`; `deduplicate_insert` decides deduplication and the sink holds it at `enable`. |
+| `wait_end_of_query` | Forced to `1`: the server answers once the insert and its materialized views are done, and the checkpoint commits behind that answer. |
+| `input_format_with_names_use_header` | Forced to `1`: with it off the server ignores the insert header and maps the rows by position. |
+| `input_format_with_types_use_header` | Forced to `1`: it is what compares the header's types against the table's. |
+| `decompress` | Set to `1` on every compressed insert: the sink sends blocks it compressed itself, and the server decodes them only with it on. |
+| `database` | Owned by the typed `database` field: the startup checks read the table in that database, and inserts go to the table they checked. |
+| `user` | Owned by the store's `username` field. Refused in any case. |
+| `password` | Owned by the store's `password` field. Refused in any case. |
+
+A reserved key in `settings` fails at load, and the error names the key and
+the reason:
+
+```text
+sink.clickhouse: settings."deduplicate_insert" cannot be overridden: forced to `enable`, so the server deduplicates a retried batch by its token whatever the server or profile default
+```
+
+The settings the sink manages and `database` are refused by their exact name.
+ClickHouse has no alias of these names, and the server fails a request that
+carries another spelling, such as `DEDUPLICATE_INSERT` or `DATABASE`.
+
+`user` and `password` are refused in any case, because ClickHouse reads a `user`
+or `password` URL parameter as a login whatever its case. A value under another
+spelling would reach the server's login check before the request fails. The
+error names the spelling that was refused:
+
+```text
+sink.clickhouse: settings."USER" cannot be overridden: owned by the store's `username` field (`USER` sets the same login parameter as `user`)
+```
+
+`role` and `quota_key` are taken. `role` picks the active roles among those
+granted to the store's user, and `quota_key` picks the quota bucket. Neither
+changes which user logs in.
+
+When the sink is built, it sends `settings` to every replica on a `SELECT 1`,
+together with `deduplicate_insert`. A setting a replica refuses fails startup
+with an error that names the replica and holds the server's message as its
+source. Logs print both, and so does `spate::error::chain`. That covers a name
+the server does not know and a value it cannot parse. The error is of kind
+`Refused` when the server's code is one an insert also treats as fatal, such as
+an unknown name, a constraint that pins the setting, or a bool that does not
+parse. Any other code, such as the one for a value an enum setting does not
+accept, is of kind `Unavailable`. A misspelled `insert_quorum` fails like this,
+as `chain` prints it:
+
+```text
+the ClickHouse sink cannot start: sink.clickhouse: replica http://ch-1.internal:8123 failed the settings check: bad response: Code: 115. DB::Exception: Setting insert_qourum is neither a builtin setting nor started with the prefix 'SQL_' registered for user-defined settings: Maybe you meant ['insert_quorum']. (UNKNOWN_SETTING) …
+```
+
+An insert that a replica answers with `UNKNOWN_SETTING` mid-run is a
+[fatal error](../../../02-concepts/04-error-handling.mdx#fatal-errors-panics-and-stalled-watermarks).
+The batch is not retried on another replica, and the pipeline fails once
+`checkpoint.stalled_fail_after` elapses. A
+[seeded S3 run](../../sources/s3/README.mdx#a-run-on-a-seeded-feed) fails each
+unit in the batch back to its feed instead.
+
+Under `format: rowbinary`, the server caps each String value in an insert at
+`format_binary_max_string_size` and each Array or Map value at
+`format_binary_max_array_size`. Both settings can be set through `settings`. An
+insert with a value over either cap is a fatal error in the same way, because
+every retry sends the same value. Under `format: native` the server does not
+apply `format_binary_max_string_size`.
+
+## Security (TLS)
+
+No feature flag is needed for TLS. Point a replica at an `https://` URL and the
+connection is encrypted (rustls is always compiled in), with the store's
+`username` and `password` authenticating over it. Keep the password out of the
+file with `${VAR}` or `${file:/path}`
+[interpolation](../../../03-guides/configuring-pipelines.mdx#environment-interpolation).
+A replica or `distributed.endpoint` URL that carries credentials or a
+fragment is rejected at load.
+
+So is one that carries a query, even a bare `?`, because the client replaces
+the query on every request. The login goes in the store's `username` and
+`password`, the database in the sink's `database`, and other server settings in
+its `settings`:
+
+```text
+stores.warehouse.clickhouse.shards[0].replicas[0]: carries a query; the client replaces it on every request; set the login in the store's `username` and `password`, and the database and server settings in the sink's `database` and `settings`
+```
+
+A non-empty store `password` with an `http://` replica or
+`distributed.endpoint` logs one warning when the sink is built. The
+warning names the store's `password`, and each sink that reads the store logs
+its own. The pipeline keeps running, and a loopback host gets the same warning.
+
+```text
+stores.warehouse.clickhouse.password: a replica or distributed.endpoint uses http://; the credential is sent without TLS
+```
+
+```yaml
+stores:
+  warehouse:
+    clickhouse:
+      shards:
+        - replicas: ["https://ch-1.internal:8443", "https://ch-2.internal:8443"]
+      username: spate
+      password: "${CLICKHOUSE_PASSWORD}"
+      tls:
+        root_ca: /etc/spate/clickhouse-ca.pem   # only for a private CA
+```
+
+The sink verifies an `https://` replica against the system trust store, which
+on macOS includes the Keychain. When `SSL_CERT_FILE` or `SSL_CERT_DIR` is set,
+the certificates they name replace the system store. The system store or the
+`clickhouse` store's `tls.root_ca` must hold the CA of every replica. If neither
+holds a certificate the client can use, as on a container image without a CA
+package, the sink fails at startup with an error at the store's `tls.root_ca`
+that names the fixes. When the only `https://` URL is the sink's
+`distributed.endpoint`, the error is at that key instead, because the
+store refuses `tls.root_ca` with no `https://` replica. The sink has no built-in
+root bundle to fall back to.
+
+For a private CA, set the store's `tls.root_ca` to a PEM file. Its certificates
+are trusted in addition to the system store. A relative path resolves against
+the working directory, and a file that cannot be read, holds no certificate or
+holds one that does not parse fails the sink at startup. A store with no
+`https://` replica rejects `tls.root_ca`, whatever a sink's
+`distributed.endpoint` is. A sink with no `https://` URL reads no trust
+store.
+
+A replica certificate that fails verification is a
+[fatal error](../../../02-concepts/04-error-handling.mdx#fatal-errors-panics-and-stalled-watermarks),
+and its source carries the rustls reason, such as `UnknownIssuer` or
+`certificate expired`. The check uses the client's clock, so a clock that is
+wrong can fail a valid certificate the same way. A TLS alert with which the
+server rejects the handshake, such as `HandshakeFailure` or
+`CertificateRequired`, is fatal too, and so is a server that shares no protocol
+version, cipher suite or other handshake parameter with the client. The source
+names the alert or the mismatch. A user the server does not know, a wrong
+password and a denied grant are fatal the same way, and the source carries the
+server's exception, such as `Code: 516` (`AUTHENTICATION_FAILED`). Startup fails
+with that error, as it does on any other TLS failure. Mid-run, the
+`sink write failed` warning carries it, the batch is not retried on another
+replica, and the pipeline fails once `checkpoint.stalled_fail_after` elapses, or
+on a [seeded S3 run](../../sources/s3/README.mdx#a-run-on-a-seeded-feed) fails
+each unit in the batch back to its feed. Any other TLS failure, such as a
+malformed message, an `InternalError` alert or a connection closed during the
+handshake, is retryable mid-run. A proxy in front of ClickHouse that answers
+`401` or `403` with a body is retryable too, because the client reports the body
+without the status.
+
+Client-certificate (**mTLS**) authentication is not supported. For the
+framework-wide view of transport security across connectors, see
+[Securing connections](../../../03-guides/securing-connections.mdx).
+
+## Supported server versions
+
+| ClickHouse | Support |
+| --- | --- |
+| 26.8 LTS | Guaranteed |
+| 26.3 LTS | Guaranteed |
+| Newest stable release | Guaranteed |
+
+Guaranteed means every change to this sink is exercised against that server
+before it ships, and a defect you hit on one is a defect this project fixes.
+The set is the two LTS lines ClickHouse still supports, plus whatever the newest
+stable release is on the day.
+
+Other versions from 26.2 on usually work. The wire formats this sink uses have
+been stable across releases for years.
+
+A server older than 26.2 fails at startup, because it does not know the
+`deduplicate_insert` setting that the sink sets on every insert. The error
+names the replica and carries the server's `UNKNOWN_SETTING` message.
+
+## Encoding on pipeline threads
+
+Encoding is CPU work, so it happens on the pipeline threads. The sink's
+`ChunkEncoder`, from `sink.encoder()`, writes each row in the format the
+`format` key names. Its type parameter is the record *family*, not the row
+type, so owned rows are wrapped as `Owned<Row>` (e.g.
+`sink.encoder::<Owned<OrderRow>>()`), while the encode path itself needs only
+`Row: serde::Serialize`. Sink workers on the I/O runtime only merge frames, seal
+batches, and drive inserts; they never touch a record.
+
+Columns map by name. `#[derive(ClickHouseRow)]` generates the insert column list
+from the row struct's fields, so the struct and the table can declare them in
+different orders. The header that opens each request body names the columns and
+their types, so the server rejects a body that no longer describes the table.
+The sink also checks the struct against the same schema, starting with the
+first record.
+[Schema validation](./schema-validation.mdx) covers these checks, the order that
+a hand-written column list must follow, and the names that a nested struct must
+have.
+
+Which column types each format writes is in
+[ClickHouse column types](./column-types.mdx). The Rust field each one takes is
+in the row types section of the
+[`spate-clickhouse` reference](https://docs.rs/spate-clickhouse).
+
+## Deduplication tokens and the window warning
+
+Every sealed batch carries a deterministic `insert_deduplication_token`, so
+a retry of the same batch (including on another replica after a timeout) is
+idempotent, and the server drops the duplicate insert.
+
+The sink sets `deduplicate_insert = 'enable'` on every insert. This setting
+decides deduplication from ClickHouse 26.2, so a server, user or profile default
+of `disable` does not turn deduplication off for the sink.
+
+A replica whose settings constraints pin `deduplicate_insert` to another value
+would refuse every insert. The `SELECT 1` the sink sends each replica when it
+is built carries the same value, so such a replica fails the build, and the
+error names the replica and the setting. The
+[permissions page](./permissions.mdx) lists what the writer's profile must
+allow.
+
+:::warning
+**Deduplication is silently off on plain `MergeTree`.** Token
+deduplication only works if the server keeps a deduplication window.
+`Replicated*MergeTree` keeps one by default;
+**plain `MergeTree` defaults to `0`, and the token does nothing**: no
+error, no warning, duplicates on every retry. Set it explicitly:
+
+```sql
+CREATE TABLE orders (...) ENGINE = MergeTree ORDER BY order_id
+SETTINGS non_replicated_deduplication_window = 100;
+```
+:::
+
+Tokens cover *same-batch retries* only. Every token carries an id minted once
+per process run, so crash replay carries different tokens and replayed rows
+land again. Design target tables to tolerate duplicates;
+`ReplacingMergeTree` with a version column is the sanctioned pattern. See
+[Delivery guarantees](../../../02-concepts/02-delivery-guarantees.mdx).
+
+## Replica rotation and the circuit breaker
+
+Each shard has one worker that seals batches and dispatches up to
+`inflight.max_per_shard` concurrent writes, rotating round-robin across that
+shard's **healthy** replicas. A write that fails with a retryable error retries
+the *same sealed batch* (same token) on the next healthy replica with capped
+exponential backoff. A fatal error, such as a certificate that does not verify
+or a rejected password, abandons the batch instead. Per-replica circuit breakers
+quarantine a replica after `failure_threshold` consecutive failures for
+`open_for`, then admit trial writes again. The first probe to succeed closes the
+breaker, and `half_open_probes` caps how many probes run concurrently in one
+half-open episode rather than how many must succeed. ClickHouse wants few big
+inserts, so per-shard workers (rather than per-replica) keep batches full-sized
+while `max_per_shard` still provides replica parallelism.
+
+## Durability and replica loss
+
+The sink writes to **one** healthy replica per shard and relies on
+`ReplicatedMergeTree` (via ClickHouse Keeper) to replicate the part to the
+shard's other replicas and to heal a replica that was down when it returns. This
+is the client-side equivalent of `internal_replication=true`, where the sink
+never *fans out* a block to several replicas as a delivery strategy (that is the
+`internal_replication=false` footgun, where replicas drift). Cross-replica
+**retries** are the one deliberate exception. A write that fails with a
+retryable error re-sends the same sealed batch to the next healthy replica, and
+the deduplication token makes an ambiguous double-landing a server-side no-op
+rather than a duplicate.
+
+Replication is **asynchronous** by default (`insert_quorum=0`), which is the
+right posture for high-throughput streams. That creates a boundary:
+a batch acknowledged by one replica that is destroyed before the part
+replicates is lost. That window, one confirming replica and no quorum, is the
+explicit edge of the sink's at-least-once guarantee. Pipelines that cannot
+tolerate it can require a write quorum by passing `insert_quorum` (and, if
+wanted, `insert_quorum_parallel` / `insert_quorum_timeout`) through the sink's
+[**`settings` passthrough**](#the-settings-passthrough-and-the-denylist); they
+are not among the reserved settings, so
+they work without framework changes. Quorum composes correctly with
+the deduplication the sink always enables. When a retried batch is
+recognized as a duplicate of an already-committed part, ClickHouse still
+waits for quorum on that *existing* part before acknowledging, and throws
+`UNKNOWN_STATUS_OF_INSERT` if it cannot verify, so a deduplicated retry cannot
+bypass the quorum (verified against the `ReplicatedMergeTreeSink`
+implementation in ClickHouse 24.8 LTS and current master; treat older
+servers with suspicion). The cost is availability: a quorum insert fails
+with `TOO_FEW_LIVE_REPLICAS` when live replicas drop below the quorum, so a
+single replica outage can block writes to that shard. The framework itself
+stays async and takes no position on the tradeoff.
+
+When **no** replica of a shard is circuit-closed, write attempts park until
+the next half-open probe window, or until a probe already in flight reports
+(each probe is a real batch write, retried every `open_for` plus the failing
+probe's own duration, since the re-open deadline is stamped when the failure is
+reported), in-flight slots
+stay held, and the shard's queue fills, so backpressure reaches the source and
+the source watermark stalls rather than losing or misrouting data. Records
+are never rerouted to another shard (that would break the record→shard
+placement and the dedup-token scheme).
+With the default unbounded `retry.max_attempts` this holds indefinitely;
+with a bounded one, exhausted batches fail their acks and replay after
+restart instead, and the watermark stalls either way. Recovery is automatic
+once any probe succeeds. This whole-shard condition is surfaced distinctly
+as `spate_sink_shard_healthy == 0` (with per-replica
+`spate_sink_replica_errors_total` to attribute the failures); see
+[Metrics](../../../07-reference/metrics.md).
+
+## Why direct-to-shard, not a Distributed table
+
+Writes go to shard-local tables (with `internal_replication=true` topology)
+rather than through a `Distributed` table: bigger blocks, less merge
+pressure, and (crucially for checkpointing) a **synchronous server
+acknowledgment**. The sink always sets `wait_end_of_query=1`, so a
+successful write means the server fully processed the insert, materialized
+views included; that success is the durable-ack point that lets watermarks
+advance. Sharding across shards is the pipeline's job (the chain's router,
+e.g. `KeyHashRouter`).
+
+## `SinkBundle` and the readiness probe
+
+`ClickHouseSink` implements `SinkBundle`, so `pipeline.sink(sink)` derives
+everything: per-shard queues, per-shard metrics labeled by replica URL, the
+workers, the drain hook, and a readiness probe (`probe_fn`) that answers for
+each shard no write has reached for 30 seconds. The probe asks every replica of
+each such shard with `SELECT 1`, up to 32 at a time. The probe deliberately uses
+its own client set, since sharing the insert clients would report the write path
+healthy only because probing keeps its connections warm.
+
+The sink reads ready while every shard does. A shard that writes reads ready
+while one of its replicas takes writes, the rule `spate_sink_shard_healthy`
+reports. A shard that no write has reached for 30 seconds reads ready while one
+of its replicas answers the probe. A replica that fails, or does not answer
+within 10 seconds, holds no readiness while another replica of its shard
+answers. The pipeline logs a warning with the replica's URL when it starts
+failing, and logs again when it answers. The rule does not take `insert_quorum`
+into account: a shard with one replica that answers reads ready whatever quorum
+its inserts ask for.
+
+A probe round ends 30 seconds after it starts, and each shard it asks reads
+ready when the shard had a replica that answered by then. Each of the 32 places
+fits three 10-second waits in a round, so a round gets past at most 96 replicas
+that never answer. Each shard is asked first at the replica that answered first
+for it in the last round. A shard with no answer in the last round starts one
+replica further on, so an outage that takes the same replica of every shard
+costs one round, however many shards the store has. With every replica
+answering, 1000 single-replica shards take 32 turns of 32 answers, so the sink
+reads ready while each answer takes under about 0.94 seconds.
+
+With a `distributed` block, the sink also attaches a check that reads the block
+again after each probe round, and asks each replica over the probe's clients. A
+changed placement fails the run, and `/readyz` reads not ready until the
+run ends. A re-read cannot tell when any replica fails to answer it. The
+sink then goes on writing, `/readyz` reads as the sink's shards leave it, and
+`spate_sink_check_failing` reads `1` until a re-read passes; see
+[While the sink runs](./distributed-parity.mdx#while-the-sink-runs).
+
+## Metrics
+
+This sink registers no families of its own. Its behavior is fully described by
+the framework's `spate_sink_*` stage families, labeled
+`component_type="clickhouse"`. Most are per shard; the replica-level families
+(`spate_sink_replica_healthy`, `spate_sink_replica_probe_failing`,
+`spate_sink_replica_errors_total` and `spate_sink_breaker_opens_total`) carry
+`replica` as well. Both labels are bounded by the configured topology rather
+than by the assignment, so neither sits behind `metrics.per_partition_detail`
+and both are always on.
+
+The ones worth watching here are `spate_sink_shard_healthy`, which reads `0`
+when no replica of a shard is circuit-closed;
+`spate_sink_replica_errors_total`, which attributes failures to a replica URL;
+`spate_sink_replica_probe_failing`, which reads `1` for a replica of an idle
+shard that fails its readiness probe;
+`spate_sink_write_duration_seconds{outcome}` for insert latency; and, with a
+`distributed` block, `spate_sink_check_failing`, which reads `1` while a
+re-read of the placement cannot tell. See
+[Metrics](../../../07-reference/metrics.md).
+
+## Related
+
+- [Schema validation](./schema-validation.mdx) — the three checks end to end,
+  and the encoder handoff they enable.
+- [Multi-table split](./multi-table.mdx) — write to one table per record kind
+  from a single pipeline (the `sinks:` map + the split terminal).
+- [Native format](./native-format.mdx) — the opt-in columnar
+  `format: native`: when to use it, and the measured trade-off (server
+  CPU/wire vs client CPU).
+- [ClickHouse column types](./column-types.mdx) — which column types each
+  wire format writes, and what to do about the rest.
+- [Performance tuning](./performance-tuning.mdx) — batch/part size, writer
+  parallelism, `async_insert`, and the reasoning behind each starting-point
+  setting.
+- [Distributed parity](./distributed-parity.mdx) — place rows by a
+  `Distributed` table's sharding key, read from the server at connect, so
+  cluster reads can prune shards.
+- [Permissions](./permissions.mdx) — the ClickHouse GRANTs the sink machinery
+  needs (minimal `INSERT`, plus the conditional system-table reads).
+- [Tuning](../../../05-deployment/tuning.mdx) — batch sizing and its coupling to
+  `backpressure.max_inflight_bytes` (the sizing rule).
+- [Graceful shutdown](../../../03-guides/graceful-shutdown.mdx) — what happens
+  to in-flight batches at the drain deadline.

@@ -134,7 +134,7 @@ impl SinkShardMetrics {
     /// [`MetricsError::DuplicateSeries`] when another live handle set already
     /// owns the shard's series.
     ///
-    /// [the metrics reference]: https://spate.kainth.dev/docs/METRICS
+    /// [the metrics reference]: https://spate.kainth.dev/docs/user/reference/metrics
     pub(crate) fn try_new(
         labels: &ComponentLabels,
         shard: u32,
@@ -202,7 +202,7 @@ impl SinkShardMetrics {
         // first retry. "This shard is not backing off" is true of a shard that
         // has never written. (Contrast `spate_source_lag_records`, where
         // absence carries information; see the "Absent, zero, and stale"
-        // section of `docs/METRICS.md`.)
+        // section of `docs/user/07-reference/metrics.md`.)
         let retry_backoff = OwnedGauge::new(
             labels.gauge1(
                 names::SINK_RETRY_BACKOFF_SECONDS,

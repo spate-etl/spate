@@ -225,7 +225,7 @@ fn generated_and_historical_files_are_left_out_of_the_scan() {
         assert!(scan_excluded(path), "{path}");
     }
     assert!(!scan_excluded("README.md"));
-    assert!(!scan_excluded("docs/user-guide/x.mdx"));
+    assert!(!scan_excluded("docs/user/x.mdx"));
 }
 
 /// A dated release post keeps the dependency line it was written with, so a

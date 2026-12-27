@@ -78,5 +78,5 @@ measured by `crates/spate-core/benches/chain_wall.rs`.
 - Landed in `c8973e6`.
 - [ADR-0013](0013-zero-copy-seam.md) — the boundary this erases at, and why a
   lifetime-parameterized record can cross it.
-- [Writing operators](../user-guide/06-extending/custom-operators.mdx) —
+- [Writing operators](../user/06-extending/custom-operators.mdx) —
   including the `map_rec` tier and when it is needed.

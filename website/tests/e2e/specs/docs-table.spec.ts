@@ -21,11 +21,11 @@ async function tabTo(page: Page, target: Locator, maxPresses = 200): Promise<voi
   throw new Error(`did not reach the target element within ${maxPresses} Tab presses`);
 }
 
-// Anchored on the Kafka source page's Metrics table, not docs/METRICS.md:
+// Anchored on the Kafka source page's Metrics table, not the metrics reference:
 // axe's scrollable-region-focusable passes a scroll container that already
-// has a focusable descendant, and 8 of METRICS.md's 99 rows hold a link.
-// This table's cells hold only `<code>`, so a link added to a cell here
-// would neuter the sweep the way it does not on METRICS.md.
+// has a focusable descendant, and some rows of that reference hold a link.
+// This table's cells hold only `<code>`, and a link added to one would
+// neuter the sweep.
 test.describe('overflowing Metrics table (#396)', () => {
   test('the wrapper overflows the docs column at this viewport', async ({page, colorMode}) => {
     await gotoRoute(page, 'kafkaSource', colorMode);

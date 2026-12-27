@@ -140,16 +140,15 @@ const config: Config = {
       'classic',
       {
         docs: {
-          // Read the repo docs/ tree in place, keeping docs/INVARIANTS.md,
-          // docs/METRICS.md and the rest at the paths the root documents link
-          // to.
+          // Read the repo docs/ tree in place, at the paths the root documents
+          // link to.
           path: '../docs',
           routeBasePath: 'docs',
           sidebarPath: './sidebars.ts',
           // `sidebars.ts` lists the user guide's landing page itself, first and under its own label.
           sidebarItemsGenerator: async ({defaultSidebarItemsGenerator, ...args}) =>
             (await defaultSidebarItemsGenerator(args)).filter(
-              (item) => !(item.type === 'doc' && item.id === 'user-guide/README'),
+              (item) => !(item.type === 'doc' && item.id === 'user/README'),
             ),
           editUrl: `${githubUrl}/edit/${SOURCE_REF}/docs/`,
           showLastUpdateTime: true,

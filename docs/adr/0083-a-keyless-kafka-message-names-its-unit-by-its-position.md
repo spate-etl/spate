@@ -79,5 +79,5 @@ the Docker job, and `crates/spate-kafka/tests/feed_notifications.rs`'s
   — the publish identity attempts count under.
 - [ADR-0082](0082-a-notification-key-is-read-as-written-when-its-record-names-ceph-rgw.md)
   — how the S3 source reads an RGW notification's key.
-- [Kafka feed](../user-guide/04-connectors/feeds/kafka/README.mdx#message-mapping)
+- [Kafka feed](../user/04-connectors/feeds/kafka/README.mdx#message-mapping)
   — the message mapping.

@@ -99,7 +99,7 @@ proc-macro crates. Review holds the rest.
 
 ## More information
 
-- [Compatibility](../user-guide/07-reference/compatibility.mdx) states the
+- [Compatibility](../user/07-reference/compatibility.mdx) states the
   promise.
 - [#2827](https://github.com/spate-etl/spate/issues/2827) raised the question
   about log lines, and

@@ -55,7 +55,7 @@ reads also implements `framing::RecordFramer`, which cuts a byte stream into
 records. A format that writes message bodies implements `sink::PayloadEncoder`,
 which a message sink can wrap. A feed backend implements `feed::Feed`.
 
-[Extending](https://spate.kainth.dev/docs/user-guide/extending) walks through
+[Extending](https://spate.kainth.dev/docs/user/extending) walks through
 each contract, and the [API reference on docs.rs](https://docs.rs/spate-core)
 has the signatures.
 [`custom_source_sink.rs`](https://github.com/spate-etl/spate/blob/main/crates/spate/examples/custom_source_sink.rs)
@@ -64,12 +64,12 @@ is a compiled example of a source and a sink, and needs no infrastructure.
 ## Invariants
 
 The properties the engine holds to are numbered in
-[Spate invariants](https://spate.kainth.dev/docs/INVARIANTS). A change that
+[Spate invariants](https://spate.kainth.dev/docs/developer/invariants). A change that
 touches one of them cites its number and says how the property still holds.
 
 ## Stability
 
-[Compatibility](https://spate.kainth.dev/docs/user-guide/reference/compatibility)
+[Compatibility](https://spate.kainth.dev/docs/user/reference/compatibility)
 lists what a release keeps and what can change in any release.
 
 - Every publishable Spate crate releases at one version. The `spate` facade
@@ -83,11 +83,11 @@ lists what a release keeps and what can change in any release.
   check until a changelog entry marked `**Breaking:**` announces a break for the
   coming release, and that release is then a minor one.
 - [ADR-0011](https://spate.kainth.dev/docs/adr/msrv-and-dependency-policy) and
-  [INV-6](https://spate.kainth.dev/docs/INVARIANTS#inv-6) limit which
+  [INV-6](https://spate.kainth.dev/docs/developer/invariants#inv-6) limit which
   dependency types the public API can carry.
 - The `testing` feature is for tests only, and it is off by default. Its items
   are `#[doc(hidden)]`, so they can change in any release, and the semver check
   skips them.
 - The minimum supported Rust version is 1.96.
-  [Installation](https://spate.kainth.dev/docs/user-guide/getting-started/installation#toolchain-requirements)
+  [Installation](https://spate.kainth.dev/docs/user/getting-started/installation#toolchain-requirements)
   states the policy.

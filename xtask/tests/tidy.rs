@@ -44,7 +44,7 @@ fn table() -> Vec<(&'static str, String)> {
         ),
         (
             "supported-versions",
-            "(reads ci/clickhouse/*/Dockerfile and ci/clickhouse/UNSUPPORTED against docs/user-guide/04-connectors/sinks/clickhouse/README.mdx)\n"
+            "(reads ci/clickhouse/*/Dockerfile and ci/clickhouse/UNSUPPORTED against docs/user/04-connectors/sinks/clickhouse/README.mdx)\n"
                 .to_owned(),
         ),
         (

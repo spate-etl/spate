@@ -2468,7 +2468,7 @@ fn quarantine_contention() -> SinkPoolConfig {
 // A batch parked because a shard's only half-open probe is already taken has
 // made no attempt, so it must not have moved along its retry ladder either.
 //
-// docs/METRICS.md presents the counter and the gauge as complementary readings
+// docs/user/07-reference/metrics.md presents the counter and the gauge as complementary readings
 // of the same retry loop. It states no arithmetic identity between them, so
 // this pins the stronger one the loop maintains and the docs lean on: with
 // `jitter` at zero (required, since jitter shortens a delay) a batch that has

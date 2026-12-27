@@ -82,5 +82,5 @@ drop, and worker or runtime teardown.
   original design rather than as a later change; it is documented here because
   the outcome (records deliver, collections fail) is one decision with two
   halves.
-- [Delivery guarantees](../user-guide/02-concepts/02-delivery-guarantees.mdx) —
+- [Delivery guarantees](../user/02-concepts/02-delivery-guarantees.mdx) —
   the acknowledgment chain from record to watermark.

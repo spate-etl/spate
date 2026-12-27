@@ -62,7 +62,7 @@ ecosystem works, and a Prometheus endpoint and health probes ship on the admin
 server.
 
 The properties behind those four paragraphs are numbered in the
-[invariants](/docs/INVARIANTS). A pull request that touches one has to say how
+[invariants](/docs/developer/invariants). A pull request that touches one has to say how
 the property still holds. That rule is what makes me trust the framework, and I
 wrote it.
 
@@ -148,9 +148,9 @@ fail, I would rather know now.
 
 ## Try it
 
-[Installation](/docs/user-guide/getting-started/installation) is one line in
-`Cargo.toml`, with a feature for each connector you turn on. The [quickstart](/docs/user-guide/getting-started/quickstart) runs a whole
+[Installation](/docs/user/getting-started/installation) is one line in
+`Cargo.toml`, with a feature for each connector you turn on. The [quickstart](/docs/user/getting-started/quickstart) runs a whole
 pipeline in memory in five minutes, with no broker and no warehouse. The
-[user guide](/docs/user-guide/) covers the rest. If something is unclear or
+[user guide](/docs/user/) covers the rest. If something is unclear or
 wrong, [open an issue](https://github.com/spate-etl/spate/issues). I read all of
 them.

@@ -1,0 +1,651 @@
+---
+description: "The Amazon SQS feed: work units in a standard queue, renewed while a worker reads them, deleted once read, and dead-lettered by the queue's redrive policy."
+---
+
+# Amazon SQS (feed)
+
+The Amazon SQS feed (`spate-sqs`, feature `sqs` on the `spate` facade) carries
+[work units](../../../07-reference/glossary.mdx#work-unit) in one SQS standard
+queue that every worker of a pipeline reads. A received unit stays hidden from
+the other workers while its reader renews it, is deleted once every record in it
+is acknowledged, and returns to the queue when its reader fails it or stops. The
+queue's redrive policy moves a unit that keeps failing to the dead-letter queue.
+The backend lives in its own crate so that a source names no backend
+([ADR-0069](../../../../adr/0069-feed-backends-live-in-their-own-crates.md)).
+
+Build the feed from the pipeline's `feed:` section and the `sqs` store it names
+with `SqsFeed::from_section`, which takes the I/O runtime handle, and pass it to
+`Pipeline::with_feed`:
+
+```rust file=crates/spate/examples/s3_sqs_backfill.rs region=connect
+```
+
+That code comes from
+[`s3_sqs_backfill.rs`](repo:crates/spate/examples/s3_sqs_backfill.rs), which
+reads a staged `file://` backfill through a queue as one bounded job:
+
+```sh
+JOB_LOCATION="file://$(mktemp -d)/" \
+  SQS_QUEUE_URL=https://sqs.eu-west-2.amazonaws.com/111122223333/jobs \
+  cargo run -p spate --features s3,json,sqs --example s3_sqs_backfill
+```
+
+Code that builds its pipeline without a file starts from
+`SqsFeedConfig::new(queue_url)`, sets the public fields it needs, and passes the
+config to `SqsFeed::connect` with an `SqsStoreConfig` for the connection and the
+I/O runtime handle. The config has the keys and defaults of the table under
+[Configuration](#configuration), and the store those under
+[The `sqs` store](#the-sqs-store).
+
+`SqsFeed::connect` first checks the config and the store, and fails as a
+configuration error on a value either refuses. It then reads the queue and its
+dead-letter queue once and runs the [startup checks](#startup-checks), so a
+missing queue, a refused credential or a queue the feed cannot dead-letter from
+fails there, before the pipeline starts. Connecting takes at most 30 seconds,
+every step included; past that it fails as unavailable, naming the step it was
+on.
+
+## Configuration
+
+`SqsFeedConfig::from_section` decodes the `feed: { sqs: ... }` section into an
+`SqsFeedConfig`
+([`spate-sqs/src/config.rs`](repo:crates/spate-sqs/src/config.rs)); unknown
+fields are rejected with the offending key. The region, the endpoint, the AWS
+identity and the trust roots come from the [`sqs` store](#the-sqs-store) the
+section names with `store:` beside `sqs:`.
+
+```yaml file=crates/spate/examples/s3_sqs_backfill.rs region=feed
+```
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `queue_url` | string | `required` | The queue's URL, as `GetQueueUrl` returns it. An `http` or `https` URL with no user, password or fragment. A FIFO queue, whose URL ends in `.fifo`, is refused. |
+| `visibility` | duration | `60s` | How long a received unit stays hidden from other workers without a renewal. Whole seconds from `3s` to `12h`. |
+
+`units_held` beside `sqs:` sets how many units a worker holds at once. The
+section's `attempt_cap` is refused on `sqs`, because SQS counts deliveries
+through the queue's `maxReceiveCount`. The refusal, and the `settling_window`
+floor under [Ending a bounded job](#ending-a-bounded-job), also apply to a feed
+built from a config in code: the runtime hands it the section before the source
+opens, and a lister run does before it lists.
+
+## The `sqs` store
+
+The SQS feed reads its connection from the `sqs` store its section names: an
+entry under the pipeline's top-level
+[`stores:` section](../../../07-reference/configuration.mdx#stores), named with
+`store:` beside the `sqs:` key. A section that names no store, or names a store
+of another kind, fails with an error at `feed.store`.
+
+The store's body deserializes into `SqsStoreConfig`
+([`spate-sqs/src/store.rs`](repo:crates/spate-sqs/src/store.rs)); unknown fields
+are rejected with the offending key. Every key is optional, so on AWS with the
+region in the queue URL the store is `sqs: {}`. An error in the store names its
+key under the store, such as `stores.work-queue.sqs.endpoint`.
+
+```yaml
+stores:
+  work-queue:
+    sqs:
+      region: eu-west-2
+feed:
+  store: work-queue
+  sqs:
+    queue_url: "https://sqs.eu-west-2.amazonaws.com/111122223333/jobs"
+```
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `region` | string | `none` | The AWS region. Unset, the region in the queue URL's host applies when the AWS SDK builds that host for the region (`sqs.<region>.amazonaws.com` and its FIPS and dual-stack forms, in every AWS partition the SDK lists), then `AWS_REGION`, the shared config file's profile (`profile` when set) and instance metadata. When none of them names a region, connecting fails at the store's `region`. |
+| `endpoint` | string | `none` | An endpoint in place of the region's, such as a local emulator or a VPC endpoint. An `http` or `https` URL with no user, password, query or fragment. Calls go to this endpoint when it is set, and to the region's otherwise, so a VPC endpoint in `queue_url` is reached only when it is also set here. Unset, an endpoint that `AWS_ENDPOINT_URL_SQS`, `AWS_ENDPOINT_URL` or the shared config file's `endpoint_url` sets applies under the same rule, and connecting fails at the store when it breaks the rule. |
+| `profile` | string | `none` | A profile in the AWS shared config and credentials files, the only source of the store's credentials. Environment keys, a web identity token and instance metadata are not tried. A profile that is missing or holds no credentials fails connecting with an error that names it. The profile's `region` and `endpoint_url` apply where the shared config file's do. Unset, credentials come from the default provider chain. |
+| `role_arn` | string | `none` | An IAM role, `arn:<partition>:iam::<account>:role/<name>`, that the store assumes through STS. The role is assumed with the credentials of `profile`, or of the default provider chain when `profile` is unset. The `s3` store's `object_store` map also takes a `role_arn`, which [means a web identity role there](../../sources/s3/README.mdx#security-credentials-and-region). |
+| `external_id` | string | `none` | The external ID the role's trust policy requires: 2 to 1224 letters, digits and `_+=,.@:/-`. Requires `role_arn`. A store's `Debug` output renders it as `<redacted>`. |
+| `role_session_name` | string | `none` | The name of the role's session, which CloudTrail records: 2 to 64 letters, digits and `_+=,.@-`. Requires `role_arn`. Unset, the AWS SDK names it `assume-role-provider-<milliseconds>`. |
+| `tls.root_ca` | path | `none` | PEM bundle of root CAs trusted in addition to the system trust store, for the feed's SQS, region and credential calls, STS included. Refused when `endpoint` is set and not `https://` and `role_arn` is not set. |
+
+In another AWS partition, the feed reads the region from the queue URL's host
+when the SDK's partition table lists that partition. A VPC endpoint host, a
+legacy queue host or a host in a partition the SDK does not list gives no
+region, so set `region`. Calls go to the region's endpoint in the SDK's
+partition table. For a private endpoint, or a partition the SDK does not list,
+set `endpoint` as well. A FIPS or dual-stack host gives only the region:
+`AWS_USE_FIPS_ENDPOINT` and `AWS_USE_DUALSTACK_ENDPOINT` choose those endpoints.
+With `endpoint` set, leave both unset and give the FIPS or dual-stack host as
+the endpoint.
+
+## Security (credentials, permissions and TLS)
+
+With no identity key set on the store, credentials come from the AWS SDK's
+default provider chain: the `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` /
+`AWS_SESSION_TOKEN` environment variables, a profile in the shared config and
+credentials files (`AWS_PROFILE`, SSO and `credential_process` included), a web
+identity token (IRSA), the container credentials endpoint (ECS task roles, EKS
+Pod Identity) and instance metadata. Neither the section nor the store takes a
+credential, and the store holds `external_id` as a secret. The general model is
+on the
+[securing hub](../../../03-guides/securing-connections.mdx).
+
+A store with `profile` takes its credentials from that profile alone, so two
+stores in one process can act as two identities. The profile can hold keys or
+name a role, a web identity token, an SSO login or a `credential_process`, as
+the AWS shared config file allows. The profile's `region` and `endpoint_url`
+apply after the store's `region` and `endpoint` and the environment's
+`AWS_REGION` and `AWS_ENDPOINT_URL`.
+
+A store with `role_arn` assumes that role through STS, in the store's region,
+with the credentials of `profile` or of the default provider chain. The feed
+calls SQS with the role's temporary credentials and assumes the role again
+before they expire. For a queue in another account, the role belongs to the
+queue's account and needs the actions below. `external_id` and
+`role_session_name` go with the `AssumeRole` call.
+
+STS is called through the same client as SQS, with the same trust store,
+`tls.root_ca`, proxy, timeouts and retries. The store's `endpoint` does not
+apply to STS. `AWS_ENDPOINT_URL_STS`, `AWS_ENDPOINT_URL` and a profile's
+`endpoint_url` do. That STS endpoint meets the rule the store's `endpoint`
+meets, and connecting fails at the store when it does not. The error names the
+endpoint's source as for SQS below.
+
+An `http://` STS endpoint carries the `AssumeRole` call and the temporary
+credentials in its reply in the clear. The feed connects, and logs one warning
+at the store's `role_arn` that names where the endpoint came from:
+
+```text
+stores.work-queue.sqs.role_arn: the STS endpoint AWS_ENDPOINT_URL_STS sets uses http://; the credential is sent without TLS
+```
+
+These checks cover the role that `role_arn` names. A role that a profile names,
+and a web identity role from the default provider chain, are assumed by STS
+clients the AWS SDK builds. Those clients read their endpoint from the same
+variables and shared config files without these checks, and read it even when
+`AWS_IGNORE_CONFIGURED_ENDPOINT_URLS` is set.
+
+The identity a worker runs as needs these actions:
+
+| Action | On |
+|---|---|
+| `sqs:ReceiveMessage`, `sqs:DeleteMessage`, `sqs:ChangeMessageVisibility` | The queue |
+| `sqs:GetQueueAttributes` | The queue and its dead-letter queue |
+| `sqs:SendMessage` | The queue, for a process that publishes units, a worker whose source re-enqueues units included |
+| `kms:Decrypt`, and `kms:GenerateDataKey` for a process that sends | The queue's key, when a customer-managed KMS key encrypts the queue |
+
+A [lister run](../../sources/s3/README.mdx#the-lister-run) publishes units and
+receives none, so it needs only `sqs:GetQueueAttributes` and `sqs:SendMessage`,
+and the two KMS actions above on a queue a customer-managed key encrypts.
+
+The client verifies SQS against the system trust store. When `SSL_CERT_FILE`
+or `SSL_CERT_DIR` is set, the certificates they name replace the system store.
+A bundle that `SSL_CERT_FILE` names replaces that store for the feed's SQS,
+region and credential calls, so it holds every root those calls need. The
+store's `tls.root_ca` adds its certificates instead, so a private CA can go
+there alone. A relative path resolves against the working directory. A file
+that cannot be read, holds no certificate or holds one that does not parse
+fails connecting.
+
+The endpoint the feed calls is the store's `endpoint`, else one the AWS
+configuration names (`AWS_ENDPOINT_URL_SQS`, `AWS_ENDPOINT_URL`, or an
+`endpoint_url` the shared config files set for the profile in use), else the
+region's, which is `https://`. An endpoint the AWS configuration names meets
+the rule the store's `endpoint` meets: connecting fails at the store when it is
+empty, is not an `http` or `https` URL, or carries userinfo, a query or a
+fragment. The error names the variable that holds the endpoint, or else the
+shared config files and the store's `profile` when it names one. It quotes no
+part of the value except a refused scheme. When that endpoint is `https://` and
+neither the system trust store nor the store's `tls.root_ca` holds a
+certificate the client can use, as on a container image without a CA package,
+connecting fails at the store's `tls.root_ca` with an error that names the
+fixes. With an `http://` endpoint the feed connects without one, and a call
+over TLS, such as a credential call, then fails the handshake. With `role_arn`
+set, the trust-root check also covers the STS endpoint, which is `https://`
+unless `AWS_ENDPOINT_URL_STS`, `AWS_ENDPOINT_URL` or the profile's
+`endpoint_url` names another.
+
+A server whose certificate comes from an unknown issuer fails the call with a
+hint to add the issuing CA to the system trust store, or to `tls.root_ca` when
+the feed accepts that key.
+
+The client goes through the proxy that `HTTPS_PROXY`, `HTTP_PROXY` or
+`ALL_PROXY` names, except for the hosts in `NO_PROXY`.
+
+A rejected credential, signature or token, a 401 or 403 answer that is not
+throttling, a missing queue, a rejected TLS handshake, a KMS key the queue
+cannot use (access denied, disabled, not found, in an invalid state, needing
+opt-in, or not usable for the operation) and any other 400 answer that
+carries an error code are fatal: connecting fails with them, and after
+startup the feed returns the error to every call and the pipeline stops.
+Throttling, KMS throttling included, and the in-flight message limit are
+retried at 400 or 403, and so are a 5xx answer, a 400 with no error code,
+any other 4xx answer such as a 408 or 429, a timeout and a failure to load
+credentials.
+
+STS refusing the store's role, or a role the provider chain assumes, with a
+401 or 403 that is not throttling is fatal in the same way. Any other STS
+answer is retried, a 400 such as an expired web identity token included, and
+so is an STS endpoint that does not answer.
+
+SSO answering 403 to the role a profile names is fatal in the same way. SSO
+gives it when the login holds no permission set for that role and account.
+
+Instance metadata answering 403 to a credentials load is fatal in the same
+way. Instance metadata gives it when it is turned off for the instance or does
+not allow the request.
+
+These credential failures are retried:
+
+- SSO answering 401. SSO gives it to a login that was revoked before it
+  expired.
+- An SSO login that has expired and cannot be refreshed.
+- A provider that returns credentials past their expiry, as a host whose clock
+  runs ahead sees them.
+- A `credential_process` that fails or prints output the SDK cannot read.
+- Instance metadata answering 401. Instance metadata gives it to a session
+  token that is no longer valid, and the SDK replaces its token before the
+  token expires.
+- Instance metadata answering that the instance's role does not trust EC2
+  (`AssumeRoleUnauthorizedAccess`).
+- A refusal from the container credentials endpoint.
+
+The feed loads new credentials before the ones in use expire. Credentials that
+an AWS service issued are refreshed from 15 minutes before their expiry. The
+refresh starts from 5 minutes before when they were loaded with 20 minutes or
+less left, and from an hour before when they were loaded with 90 minutes or
+more. Credentials from a `credential_process` are refreshed 10 seconds before.
+
+A refresh that fails leaves the feed on the credentials it has until 90 seconds
+before they expire. From then on the calls that need new credentials fail with
+the cause, and each cause is fatal or retried as listed above. A role refused
+while the feed runs therefore stops the pipeline in the last 90 seconds of its
+credentials. Until then each failed refresh logs `loading AWS credentials
+failed`, and the SDK logs `Credential refresh failed` and tries again after 1 to
+10 minutes.
+
+While the credentials in use have more than 90 seconds left, a call waits at
+most half a second for a refresh. A slower one logs the SDK's warning with `the
+credentials are still loading after 500ms`. The load goes on, and a later
+refresh uses what it returns. In the last 90 seconds, and so for every refresh
+of a `credential_process`, a call waits for the load to end.
+
+When SQS answers `ExpiredToken` to credentials that have not reached their
+expiry, the SDK loads new ones and sends the call again. If that load takes more
+than half a second the call fails, and the feed retries it. The answer is fatal
+in these cases:
+
+- SQS gives it to every attempt.
+- The call is a publish, which makes one attempt.
+- A refresh failed, or took more than half a second, shortly before. The SDK
+  then waits before it loads again, and sends each attempt with the same
+  credentials.
+
+The SDK writes `the credentials provider cannot issue new credentials until the
+caller acts` ahead of the cause of a refresh that failed or is still loading.
+The cause after it says whether there is anything to do.
+
+Inside each call other than a publish, the AWS SDK makes up to three attempts
+before the feed sees an error. A publish makes one attempt, as
+[Message mapping](#message-mapping) describes. The SDK retries SQS's request
+throttling, a 500, 502, 503 or 504 answer, a timeout and a broken connection.
+KMS throttling and the in-flight message limit reach the feed on the first
+attempt, and the feed retries them itself.
+
+The wait before an SDK retry is drawn at random up to a step that doubles each
+time, starting at 1 second after throttling and at 50 milliseconds after any
+other error. When the server answers with an `x-amz-retry-after` header, the
+SDK waits as long as the header asks, but at least the drawn wait and at most
+5 seconds more than it.
+
+The SDK's retries draw on a quota that every SQS client in the process shares
+for one region. A retry after throttling costs less of the quota than any
+other retry. Once the quota is spent, the SDK returns the error at once, and
+the feed retries the call itself as each section below describes. A receive
+that fails this way returns only after the wait its retry would have taken.
+
+A retry after a 500, 502, 503 or 504 answer opens a new connection, so the
+retry can reach another host.
+
+## Startup checks
+
+The operator creates the queue and its dead-letter queue. Spate creates neither.
+`SqsFeed::connect` refuses a queue it cannot dead-letter from:
+
+- a FIFO queue, told by the `.fifo` ending of the name in its ARN;
+- a queue with no redrive policy, or one whose policy it cannot read or that
+  names no SQS queue;
+- a dead-letter queue it cannot read, because it does not exist or the
+  identity lacks `sqs:GetQueueAttributes` on it;
+- a queue or dead-letter queue that does not report
+  `ApproximateNumberOfMessages`, `ApproximateNumberOfMessagesDelayed` and
+  `ApproximateNumberOfMessagesNotVisible` as numbers, which a bounded job's
+  [end check](#ending-a-bounded-job) reads;
+- a dead-letter queue whose `MessageRetentionPeriod` is no longer than the
+  queue's. SQS counts retention from a message's first send, so such a queue
+  can delete a unit as soon as it arrives. SQS keeps a message for at most 14
+  days, so the queue must keep messages for less than that.
+
+The dead-letter queue's URL is the queue URL with its last segment replaced
+by the dead-letter queue's name from its ARN in the redrive policy, so the feed
+needs no `sqs:GetQueueUrl`. When either queue reports no
+`MessageRetentionPeriod`, the feed logs a warning and skips the retention
+comparison. Connecting logs the queue's retention, its default visibility
+timeout, `maxReceiveCount` and the dead-letter queue's retention.
+
+The checks run only when the feed connects. A redrive policy removed, or a
+dead-letter queue's retention shortened, while the pipeline runs goes
+unnoticed (see [Retention](#retention)). A dead-letter queue deleted while the
+pipeline runs fails the dead-letter depth read the pipeline makes once a
+minute, which logs a warning each time.
+
+## Visibility and renewal
+
+A worker receives each unit hidden from the other workers for
+`visibility`. Every third of that period the feed extends the visibility of
+each unit handed to its reader or renewed since the last extension, back to
+the full period. Units the feed has received and not yet handed out are
+extended on the same tick while the reader keeps calling the feed, so a unit
+waiting for room in the reader keeps its place. From a stop until the feed
+closes, every unit handed to the reader is extended on each tick, renewed or
+not (see [Stop](#stop)). A worker that stops renewing, because it crashed or
+its control loop stalled, loses its units at most one visibility period after
+their last extension, those not yet handed out included, and SQS hands them
+to another worker. During a revocation's drain the worker keeps renewing its
+units, for as long as `checkpoint.drain_timeout` allows. A unit the feed has
+received and not yet handed out is kept the same way only while the worker
+still holds a unit it renews.
+
+The units due on one renewal tick are extended in batches of up to ten, all
+sent together. Each extension, the SDK's retries included, is given up after
+one renewal period, or half the time left to the earliest deadline among the
+units in its batch if that is shorter, and never after more than 30 seconds; a
+request already sent by then can still reach SQS just after. From a stop until
+the feed closes, each is given up after one second. A batch whose call fails,
+or is given up, with one renewal period or less to its earliest deadline is
+sent once more at once, so a unit the worker renews outlives one extension
+call that SQS does not answer. A credentials load that outlasts the call that
+started it keeps running, for up to a minute, and the next call that needs
+credentials waits for it. Each extension given up while it runs still fails,
+so a load that outlasts the time left to a unit's deadline lets that unit
+lapse. While the credentials in use have more than 90 seconds left, an extension
+waits at most half a second for a load and is then sent with them, unless SQS
+has rejected them.
+
+The long-poll wait is `visibility / 3` seconds, rounded down and at most 20.
+A unit that arrives at the end of a poll therefore still has two renewal
+periods before its visibility lapses. A unit that is less than one renewal
+period from its lapse when the reader asks for it is dropped unread and
+returns to the queue when it lapses. A unit not yet handed out whose
+extension SQS refused, because its receipt no longer holds the message, is
+dropped unread too. A unit already handed out whose extension SQS refused for
+that reason answers its next renewal `Gone`. A visibility under `60s` polls
+more often on an idle queue.
+
+## The 12-hour hold
+
+SQS keeps a message hidden for at most 12 hours from the receive that issued
+its receipt handle. The feed counts the hold from the moment each receive's
+reply arrives, less 30 seconds, and clamps the first visibility and every
+extension to it.
+
+A reader therefore holds a unit for at most 12 h − 30 s from the receive that
+handed it out. After that its visibility lapses and SQS hands the unit to a
+reader again, under a new hold. At a `12h` visibility, a unit the reader asks
+for more than 12 h − 30 s − `visibility / 3` after its receive, about 8 hours,
+is dropped unread, as any unit less than one renewal period from its lapse
+is.
+
+## Failing a unit
+
+A worker fails a unit it cannot read by setting its visibility to zero, so
+the queue hands it out again at once. A unit whose visibility has already
+lapsed is not touched, since it is back in the queue. The visibility change,
+the SDK's retries included, is given up at the earliest deadline among the
+units in its batch; a request already sent by then can still reach SQS just
+after. After
+`maxReceiveCount` receives the queue's redrive policy moves the unit to the
+dead-letter queue. The feed never sends to the dead-letter queue itself.
+
+## Redrive
+
+Every receive counts toward `maxReceiveCount`: a worker failing the unit, a
+worker that handed it back at a stop or crashed with it held, a crash loop
+around a sink outage, and a receive that drops a unit too close to its
+lapse. Set `maxReceiveCount` above
+the number of such receives a unit can see, or a unit that would have been
+read reaches the dead-letter queue.
+
+## Retention
+
+SQS deletes a message when the queue's retention period ends, counted from
+when it was first sent and kept when the message moves to the dead-letter
+queue. A unit deleted that way is lost, which INV-1 places outside its
+property (see [the invariants](../../../../developer/invariants.md#inv-1)). A
+dead-letter queue deleted after the pipeline starts loses the units moved to
+it.
+
+## Redriving dead-lettered units
+
+A job with no `location` keeps running past the units in its dead-letter
+queue, which `spate_feed_dead_letter_units` counts
+([Metrics](../../../07-reference/metrics.md#feed-spate_feed_)). A unit there is read
+again only once it is moved back to the queue with SQS's dead-letter queue
+redrive
+([AWS](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-configure-dead-letter-queue-redrive.html)):
+**Start DLQ redrive** in the console, or `StartMessageMoveTask` with the
+dead-letter queue as its source.
+
+A redriven unit is read from its start, as any delivery is, and its body
+carries everything the source reads. The records it delivered before it failed
+reach the sink again. SQS stores each redriven message as a new one, with a
+new message ID and its retention counted from the redrive. A storage
+notification's unit takes its message ID as its id, so the source's log lines
+name a redriven one by the new ID. A unit the source re-enqueued may keep its
+earlier id.
+
+A redrive moves every message in the dead-letter queue and filters none. A
+unit whose cause persists returns to the dead-letter queue once its receives
+reach `maxReceiveCount` again, so a redrive started before the cause is fixed
+sends the units back there. The
+[S3 source](../../sources/s3/README.mdx#object-errors-fail-the-unit) says which
+of its failures persist. Until the redrive, the dead-letter queue's
+[retention](#retention), counted from the unit's first send, deletes it.
+
+The identity that starts a redrive needs `sqs:StartMessageMoveTask`,
+`sqs:ReceiveMessage`, `sqs:DeleteMessage` and `sqs:GetQueueAttributes` on the
+dead-letter queue and `sqs:SendMessage` on the queue, plus `kms:Decrypt` and
+`kms:GenerateDataKey` on the keys of encrypted queues. A worker's role lacks
+`sqs:StartMessageMoveTask` and the receive and delete on the dead-letter
+queue.
+
+## Ending a bounded job
+
+A [bounded job](../../sources/s3/README.mdx#how-a-bounded-job-ends) reads the
+queue's depth from `GetQueueAttributes`: `ApproximateNumberOfMessages` as
+ready, `ApproximateNumberOfMessagesDelayed` as delayed, and
+`ApproximateNumberOfMessagesNotVisible` as received and not yet deleted. The
+feed adds the deletes and fails it has accepted and not yet sent. A worker
+reads them every 15 seconds over the settling window, and the window starts
+again on any read that is not all zeros. Once the window passes, the worker
+reads the dead-letter queue's three counts, and any message there fails the
+job as stalled, naming the dead-letter queue.
+
+SQS's counts are estimates, and AWS documents them as taking at least a minute
+after the producers stop to settle, so `sqs` refuses a `settling_window` below
+`1m`. ElasticMQ, which the CI suite runs against, reports exact counts, so no
+test checks the window against counts that lag. A read of the queue that SQS
+fails transiently starts the window again, and such a read of the dead-letter
+queue is tried again 15 seconds later. A read SQS refuses, such as for a missing
+permission, fails the job. The reads need `sqs:GetQueueAttributes` on both
+queues, which [the startup checks](#startup-checks) already need.
+
+The end check reads the dead-letter queue only after the window passes. A unit
+moved there earlier in the job and deleted at the end of the dead-letter queue's
+retention, counted from the unit's first send, leaves no trace, and the job ends
+completed over it. Keep a bounded job shorter than the dead-letter queue's
+retention, and alert on the dead-letter queue's depth while the job runs, which
+each instance publishes as `spate_feed_dead_letter_units`
+([Metrics](../../../07-reference/metrics.md#feed-spate_feed_)), whether or not the job
+names a `location`.
+
+Give each bounded job a queue and a dead-letter queue of its own. A dead-letter
+queue that holds an earlier job's messages fails a later job as stalled, and a
+queue that also receives storage notifications keeps the window from closing.
+
+## Stop
+
+A stop follows
+[the drain choreography](../../../03-guides/graceful-shutdown.mdx#the-drain-choreography).
+Once it begins, the feed receives nothing more and sets each unit it received
+and had not handed to the reader visible at once. A receive already waiting
+returns its units the same way, and one that answers after the feed closes
+leaves its units to return after one visibility period. That receive can take
+a unit the reader has just handed back. The feed then hands it back again,
+which costs the unit one more receive toward `maxReceiveCount`, and the close
+waits up to a second after the last hand-back for that receive to answer.
+Until each unit is
+acknowledged or handed back, the feed extends every unit it has handed out on
+each renewal tick.
+
+A unit the reader hands back is set visible at once, and another worker can
+receive it. A unit already past its deadline is visible again, and the feed
+sends it nothing; a deadline never falls after
+[the 12-hour hold](#the-12-hour-hold) ends. Each handed-back unit keeps the
+receive it used toward `maxReceiveCount`.
+
+The feed spends at most one renewal period at a time on hand-backs, retries
+included, and gives each call up after at most 30 seconds; a request already
+sent by then can still reach SQS just after. A hand-back not answered in that
+time is sent again after the next renewal tick, until its unit's deadline, so
+a slow hand-back delays the extension of the other units by at most one
+renewal period. A unit whose hand-back is never answered returns when its
+visibility lapses.
+
+After the final commit the feed sends its queued deletes and sets each unit it
+still holds visible, within what is left of `checkpoint.drain_timeout`. A
+delete not sent by then leaves its unit to return after one visibility period
+and be read again, and so does every unit of a worker killed before its
+hand-back reaches SQS.
+
+The close sets its units visible ten to a call, one call after another. When
+the sink is still writing at the drain deadline, the close has at most the one
+second that
+[the drain choreography](../../../03-guides/graceful-shutdown.mdx#the-drain-choreography)
+leaves it. The close then reaches every unit only when each call is answered
+within that time divided by the number of calls, which is at most 250 ms for 40
+held units. A lower `units_held` means fewer calls, so each has longer. A unit
+the close does not reach returns when its visibility lapses.
+
+Startup refuses a `checkpoint.drain_timeout` of `5s` or less with the SQS feed
+(see [`checkpoint:`](../../../07-reference/configuration.mdx#checkpoint)).
+
+## Message mapping
+
+| Unit | Message |
+|---|---|
+| Body | The message body, sent as text. A body that is not UTF-8, is empty, or holds a character SQS does not accept is refused before it is sent. |
+| Id | The String message attribute `spate.unit`. A message without it takes its `MessageId` as the unit's id. |
+| Delivery count | `ApproximateReceiveCount`, or 1 when absent. |
+
+A unit is at most 1 MiB as a message, its body and the `spate.unit`
+attribute counted together; a larger one is refused before it is sent.
+Publishes go out in batches of up to ten units and 1 MiB. Each publish is
+confirmed by its own entry: an entry SQS rejects as the sender's fault is
+refused, and any other failed entry is reported as retryable. When the feed
+stops on a fatal error, the batch it is sending is reported as retryable,
+since SQS may have stored it, and the publishes not yet sent are rejected
+with the error. A batch whose first send attempt fails on the fatal error
+is rejected with it too. The feed makes each send attempt itself, backing off
+from 200 ms up to 5 s between them, with each wait drawn at random between 80%
+and 100% of its step. A delete or visibility change SQS fails
+for one entry is dropped, and that unit returns to the queue when its
+visibility lapses.
+
+## Storage notifications
+
+An AWS S3 bucket can send its notifications to the queue, and a source that
+reads them takes each message as one unit. A notification carries no
+`spate.unit` attribute, so its unit's id is the message's `MessageId`. The
+queue receives the bucket's notifications only when
+([AWS](https://docs.aws.amazon.com/AmazonS3/latest/userguide/ways-to-add-notification-config-to-bucket.html)):
+
+- its access policy lets the bucket's account send to it from
+  `s3.amazonaws.com`;
+- an encrypted queue uses a customer managed KMS key whose key policy lets
+  Amazon S3 use it;
+- its maximum message size is at least 64 KB;
+- it is in the bucket's region.
+
+The bucket can instead send its events to EventBridge, where a rule forwards
+them to the queue. The bucket's EventBridge setting sends every event type for
+every object
+([AWS](https://docs.aws.amazon.com/AmazonS3/latest/userguide/enable-event-notifications-eventbridge.html)),
+so give the rule an event pattern on `source` `aws.s3`, `detail-type`
+`Object Created` and the bucket's name. Without that pattern, the other types
+S3 sends are acknowledged with nothing read, each at the cost of a receive and
+a delete. An `Object Created` event for another bucket, or an event of a type
+the S3 source does not list, is failed back and dead-lettered at the cap. The
+queue receives the rule's events only when
+([AWS](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-use-resource-based.html#eb-sqs-permissions)):
+
+- its access policy lets `events.amazonaws.com` send to it, with
+  `aws:SourceArn` set to the rule's ARN;
+- an encrypted queue uses a customer managed KMS key whose key policy lets
+  EventBridge use it
+  ([AWS](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-targets.html));
+- it is a standard queue, since the feed refuses a FIFO queue.
+
+Leave the target's input as the whole event. A target with an input path or an
+input transformer sends another body
+([AWS](https://docs.aws.amazon.com/eventbridge/latest/APIReference/API_PutTargets.html)),
+and the source fails that body back.
+
+Give the rule's target a dead-letter queue, a standard queue in the rule's
+region
+([AWS](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rule-dlq.html)).
+EventBridge drops an event it still cannot deliver once the target's retry
+policy runs out, 24 hours and 185 attempts by default
+([AWS](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rule-retry-policy.html)).
+An event that fails on a missing permission or a deleted queue is not retried
+and goes straight to the dead-letter queue. Without one, the source never
+reads the objects those events announce.
+
+The bucket's side, and which records the source reads, are on the
+[S3 source](../../sources/s3/README.mdx#storage-notifications) page.
+
+[`s3_sqs_notifications.rs`](repo:crates/spate/examples/s3_sqs_notifications.rs)
+reads a bucket's notifications from a queue as a continuous job.
+
+## Cost per request
+
+Each unit costs a send, a receive and a delete, each batched up to ten to a
+request, plus one visibility change per renewal period while it is held,
+batched the same way. A unit handed back at a stop costs one more visibility
+change. A worker that wants more units than it holds keeps one
+long poll open, so an idle worker sends a receive every `visibility / 3`
+seconds, at most every 20: three a minute at the default visibility, and
+thirty a minute at `6s`. Each worker also reads the dead-letter queue's depth
+once a minute, with one `GetQueueAttributes` request.
+
+## Metrics
+
+Registered through the feed's `Meter` (backend key `sqs`, role `feed`), so
+every family is prefixed `spate_sqs_feed_`. The handles are resolved when the
+runtime starts the pipeline. Events before that, and on a feed handed to a
+source directly, are not counted. Standard labels (`pipeline`,
+`component="feed"`, `component_type="sqs"`) are on all of them. The runtime
+also records the calls a source makes on the feed under the framework's
+`spate_feed_*` families; see [Metrics](../../../07-reference/metrics.md).
+
+| Metric | Type | Extra labels | Description |
+|---|---|---|---|
+| `spate_sqs_feed_extensions_refused_total` | counter | `code` (`ReceiptHandleIsInvalid`\|`MessageNotInflight`\|`other`) | Entries SQS refused in a renewal's visibility extension, for units the feed still held when the reply arrived. `ReceiptHandleIsInvalid` and `MessageNotInflight` mean the receipt no longer holds the message. A unit not yet handed out is dropped unread, and a unit handed out answers its next renewal `Gone`, counted in `spate_feed_errors_total{op="renew",error_type="gone"}`. Any other code, an empty one included, is `other`, and the unit keeps its deadline until the next renewal extends it. Fail and hand-back entries SQS refuses are not counted. |
+| `spate_sqs_feed_fails_dropped_total` | counter | | Fails the feed accepted and did not send, because the unit's deadline passed first. That covers a fail still queued when its deadline arrived, and a batch given up after transient failures when its next attempt would pass the earliest deadline in the batch, or when the wait before that attempt ends at or past that deadline. Either counts every fail in the batch. A fail called after its unit's deadline is answered `Gone` and counted in `spate_feed_errors_total{op="fail",error_type="gone"}`. Fails given up at a close's bound are reported by the close. |
+| `spate_sqs_feed_retries_total` | counter | `op` (`receive`\|`renew`\|`acknowledge`\|`fail`\|`hand_back`\|`publish`) | Whole calls the feed sent again after a transient failure. The AWS SDK's own attempts inside one call, up to three, are not counted; a publish makes one attempt per call, so its count is every resend. `op="receive"` can exceed `spate_feed_errors_total{op="receive",error_type="retryable"}`, which counts a run of failures once per `receive` call. An extension that fails with more than a renewal period left goes out with the next renewal and is not counted. A hand-back batch carried to the next renewal counts only the retries inside each pass. |
+
+## Related
+
+- [Feeds](../README.mdx) — the other feed backends.
+- [Work feed](../../../02-concepts/09-work-feed.mdx) — the ack rule and
+  redelivery every backend follows.
+- [`feed:` reference](../../../07-reference/configuration.mdx#feed) — the
+  keys every backend shares.
+- [S3 source](../../sources/s3/README.mdx#reading-from-a-feed) — a source that
+  reads units from a feed.

@@ -81,5 +81,5 @@ on each of the six clients.
 ## More information
 
 Landed with the pull request that closes #1763.
-[Kafka feed: Ending a bounded job](../user-guide/04-connectors/feeds/kafka/README.mdx#ending-a-bounded-job)
+[Kafka feed: Ending a bounded job](../user/04-connectors/feeds/kafka/README.mdx#ending-a-bounded-job)
 states the behaviour and its limits.

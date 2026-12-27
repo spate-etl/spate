@@ -53,7 +53,7 @@ One exception: when the code holds a `spate_core::clock::tokio::SharedClock`, a 
 
 Use `spate-test`'s scripted source and capture sink for pipeline behavior.
 A test written against them needs no infrastructure and runs in milliseconds.
-[Testing pipelines](../user-guide/03-guides/testing-pipelines.mdx) walks through the source handle, the sink script, and the committed watermark as the assertion.
+[Testing pipelines](../user/03-guides/testing-pipelines.mdx) walks through the source handle, the sink script, and the committed watermark as the assertion.
 
 The crate also has these helpers:
 
@@ -166,10 +166,10 @@ Write each test to pass under both.
 
 Three kinds of state are process-wide:
 
-- A metric gauge series has one live owner per process ([INV-10](../INVARIANTS.md)).
+- A metric gauge series has one live owner per process ([INV-10](invariants.md)).
   The `render_metrics` helper renders under a recorder local to the calling thread, and the gauge claim still spans the process.
 - A listener's port and a `tracing` subscriber belong to the process.
-  [Testing pipelines](../user-guide/03-guides/testing-pipelines.mdx) says how to take a kernel-chosen port, or no port, and when a subscriber needs a binary of its own.
+  [Testing pipelines](../user/03-guides/testing-pipelines.mdx) says how to take a kernel-chosen port, or no port, and when a subscriber needs a binary of its own.
 - The end-to-end scenarios under `crates/spate/tests` start their servers once per binary and share them across that binary's tests.
   The connector suites start a server inside each test.
 
@@ -328,5 +328,5 @@ A change that fixes the test itself, such as a flaky setup, adds no such line.
 ## Related
 
 - [Tests that do not flake](05-flaky-tests.md) — the rules a test follows to pass on every runner.
-- [Testing pipelines](../user-guide/03-guides/testing-pipelines.mdx) — the `spate-test` doubles from a user's side.
+- [Testing pipelines](../user/03-guides/testing-pipelines.mdx) — the `spate-test` doubles from a user's side.
 - [Commands and CI](03-commands.md) — the test runner, its profiles and the container suites.

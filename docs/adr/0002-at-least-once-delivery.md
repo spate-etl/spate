@@ -70,6 +70,6 @@ them.
 - Landed in `c8973e6`.
 - [ADR-0005](0005-refcounted-per-batch-acknowledgements.md) — the acknowledgment
   design this promise rests on.
-- [Delivery guarantees](../user-guide/02-concepts/02-delivery-guarantees.mdx) —
+- [Delivery guarantees](../user/02-concepts/02-delivery-guarantees.mdx) —
   what the guarantee means when operating a pipeline, including the exact
   boundary of what deduplication covers.

@@ -45,7 +45,7 @@ released its share. A `count` below `partitions` is rejected, because some lanes
 would start with nothing to release.
 
 The
-[datagen source page](https://spate.kainth.dev/docs/user-guide/connectors/sources/datagen#configuration)
+[datagen source page](https://spate.kainth.dev/docs/user/connectors/sources/datagen#configuration)
 has the full key table and the validation rules.
 
 ## The dataset
@@ -95,7 +95,7 @@ runs. A balance check downstream reconciles only the orders that were captured.
 framework partition. The framework spreads the lanes across pipeline threads,
 and a lane is polled only by the thread that owns it, so decode parallelism is
 `min(partitions, pipeline.threads)`. The
-[architecture page](https://spate.kainth.dev/docs/user-guide/concepts/architecture#lane-count-is-read-concurrency-not-decode-parallelism)
+[architecture page](https://spate.kainth.dev/docs/user/concepts/architecture#lane-count-is-read-concurrency-not-decode-parallelism)
 explains why lanes beyond the thread count add no throughput. Changing
 `partitions` reshuffles which lane mints which order.
 
@@ -121,16 +121,16 @@ split one stream between them. Two instances with the same configuration and
   end-to-end delivery assertion.
 
 Opening the source logs a `WARN` saying it keeps no durable progress. The
-[delivery section of the datagen source page](https://spate.kainth.dev/docs/user-guide/connectors/sources/datagen#delivery-semantics)
+[delivery section of the datagen source page](https://spate.kainth.dev/docs/user/connectors/sources/datagen#delivery-semantics)
 and
-[Delivery guarantees](https://spate.kainth.dev/docs/user-guide/concepts/delivery-guarantees)
+[Delivery guarantees](https://spate.kainth.dev/docs/user/concepts/delivery-guarantees)
 cover the framework's side.
 
 ## Metrics
 
 The source's own families, all prefixed `spate_datagen_source_`, are listed
 with their labels in the
-[Metrics section of the datagen source page](https://spate.kainth.dev/docs/user-guide/connectors/sources/datagen#metrics),
+[Metrics section of the datagen source page](https://spate.kainth.dev/docs/user/connectors/sources/datagen#metrics),
 which also says that the source has no consumer-lag family, and what covers the
 bounded case instead.
 
@@ -145,7 +145,7 @@ SplitMix64, so the crate takes no direct dependency on a random-number crate.
 
 - [`spate`](https://crates.io/crates/spate) — the facade an application depends
   on, with the Cargo snippet.
-- [Datagen source page](https://spate.kainth.dev/docs/user-guide/connectors/sources/datagen)
+- [Datagen source page](https://spate.kainth.dev/docs/user/connectors/sources/datagen)
   — every key, the determinism rules and the metric families.
 - [API documentation on docs.rs](https://docs.rs/spate-datagen) — the source,
   its configuration types and the storefront event types.

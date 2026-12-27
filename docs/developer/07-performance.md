@@ -38,7 +38,7 @@ When the count comes from the input, cap the capacity at what the remaining byte
 
 ### Resolve metrics handles at build time
 
-Register every metrics handle when the pipeline is built, as [INV-8](../INVARIANTS.md) requires.
+Register every metrics handle when the pipeline is built, as [INV-8](invariants.md) requires.
 
 ## Choose the benchmark tier
 
@@ -359,4 +359,4 @@ A bench reaches code outside the public API through a seam behind the crate's `t
 
 - [Adding a connector crate](06-connector-crate.md) — the `testing` feature and the bench targets a connector adds.
 - [`bench/README.md`](repo:bench/README.md) — the wall-clock harness in full.
-- [Spate invariants](../INVARIANTS.md) — INV-8 and the other properties the hot path holds to.
+- [Spate invariants](invariants.md) — INV-8 and the other properties the hot path holds to.

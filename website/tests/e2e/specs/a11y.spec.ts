@@ -44,6 +44,20 @@ for (const colorMode of MODES) {
       await expectNoAxeViolations(page, testInfo);
     });
 
+    // Regression for #1660: an active entry in the sidebar once fell under
+    // 4.5:1 on this page in dark mode.
+    test('kafka tuning page has no WCAG violations', async ({page}, testInfo) => {
+      await gotoRoute(page, 'kafkaTuning', colorMode);
+      await expectNoAxeViolations(page, testInfo);
+    });
+
+    for (const route of ['deliveryGuarantees', 'benchmarks', 'blog'] as const) {
+      test(`${route} page has no WCAG violations`, async ({page}, testInfo) => {
+        await gotoRoute(page, route, colorMode);
+        await expectNoAxeViolations(page, testInfo);
+      });
+    }
+
     // The Kafka source page carries the Metrics table #396 is about: at this
     // viewport it overflows its docs column. Anchored here rather than on
     // docs/METRICS.md, whose wider table would let the check pass for the
@@ -70,6 +84,25 @@ for (const colorMode of MODES) {
       });
 
       expect(results.violations, formatViolations(results.violations)).toEqual([]);
+    });
+  });
+}
+
+/** Sweeps a docs page at phone width, where the Menu button and the "On this page" bar appear. */
+for (const colorMode of MODES) {
+  test.describe(`phone, color mode: ${colorMode}`, () => {
+    test.use({colorMode, viewport: VIEWPORTS.phone});
+
+    test('a docs page has no WCAG violations', async ({page}, testInfo) => {
+      await gotoRoute(page, 'deliveryGuarantees', colorMode);
+      await expectNoAxeViolations(page, testInfo);
+    });
+
+    test('a docs page has no WCAG violations with the menu open', async ({page}, testInfo) => {
+      await gotoRoute(page, 'deliveryGuarantees', colorMode);
+      await page.getByRole('button', {name: 'Menu', exact: true}).click();
+      await expect(page.locator('.navbar-sidebar')).toHaveCSS('opacity', '1');
+      await expectNoAxeViolations(page, testInfo);
     });
   });
 }

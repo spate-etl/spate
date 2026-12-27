@@ -41,7 +41,7 @@ const P = SRC + D;
 const W = P + D;
 
 const Y1 = HEAD_BOTTOM + GAP + LINE_BOX + S1 + ARROW / 2;
-const ACKREF = ['one AckRef,', 'cloned into', 'each record'];
+const ACKREF = ['one AckRef', 'cloned per', 'record'];
 const Y2 = Y1 + R_STEP + S1 + ACKREF.length * LINE + GAP + LINE_BOX;
 /** The write loops back to the worker's lifeline one step below where it leaves. */
 const LOOP = 2 * GAP;

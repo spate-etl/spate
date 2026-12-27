@@ -16,7 +16,6 @@ export default function NotFoundContent({className}: Props): React.JSX.Element {
           <ThemedImage sources={{light, dark}} alt="" width={697} height={345} />
         </div>
         <div className="not-found__copy">
-          <p className="not-found__eyebrow">Page not found</p>
           <h1 className="not-found__title">No page at this address.</h1>
           <p className="home-lead">Check the URL, or return to the guide.</p>
           <div className="not-found__actions">

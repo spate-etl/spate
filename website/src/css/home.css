@@ -83,22 +83,23 @@
 }
 
 .home-btn--primary {
-  background: var(--spate-accent);
-  color: var(--spate-accent-ink);
+  background: var(--spate-ink);
+  color: var(--spate-bg);
 }
 
 .home-btn--primary:hover {
-  color: var(--spate-accent-ink);
+  color: var(--spate-bg);
   transform: translateY(-1px);
 }
 
 .home-btn--ghost {
-  border: 1px solid var(--spate-border);
+  background: transparent;
+  border: 1px solid var(--spate-control);
   color: var(--spate-ink);
 }
 
 .home-btn--ghost:hover {
-  border-color: var(--spate-accent);
+  border-color: var(--spate-ink);
   color: var(--spate-ink);
 }
 
@@ -223,7 +224,7 @@
 }
 
 .home-card:hover {
-  border-color: var(--spate-accent);
+  border-color: var(--spate-ink);
   transform: translateY(-2px);
 }
 
@@ -396,7 +397,7 @@
 }
 
 .home-benchmark__compare summary:focus-visible {
-  outline: 2px solid var(--spate-accent);
+  outline: 3px solid var(--spate-ink);
   outline-offset: 3px;
 }
 
@@ -644,8 +645,9 @@
 }
 
 .home-tab--on {
-  border-color: var(--spate-accent);
-  color: var(--spate-accent);
+  border-color: var(--spate-ink);
+  background: var(--spate-ink);
+  color: var(--spate-bg);
 }
 
 /* The incident figure ------------------------------------------------------ */
@@ -669,8 +671,9 @@
 }
 
 .incident__controls [aria-pressed='true'] {
-  border-color: var(--spate-accent);
-  background: var(--spate-accent-soft);
+  border-color: var(--spate-ink);
+  background: var(--spate-ink);
+  color: var(--spate-bg);
 }
 
 .incident__controls :disabled {
@@ -927,13 +930,11 @@
  * clears 4.5:1 on every surface here. */
 :root {
   --bench-bar: var(--spate-accent);
-  --bench-bar-strong: var(--spate-primary-dark);
   --bench-muted: var(--spate-muted);
 }
 
 [data-theme='dark'] {
   --bench-bar: var(--spate-accent);
-  --bench-bar-strong: var(--spate-primary-lightest);
   --bench-muted: var(--spate-muted);
 }
 
@@ -1005,7 +1006,8 @@
 }
 
 .field__name:hover {
-  color: var(--spate-accent);
+  color: var(--spate-ink);
+  text-decoration: underline;
 }
 
 .field__vendor {

@@ -348,7 +348,8 @@ states when a worker ends the job.
   [Startup checks](https://spate.kainth.dev/docs/user-guide/connectors/feeds/kafka#startup-checks).
 - Each partition of the feed's work and retry topics is read by one worker at a
   time, so the larger of the two partition counts bounds how many workers read
-  at once. See
+  at once. If any worker sets a non-empty `client.rack`, the bound is the sum of
+  the two counts. See
   [Topics](https://spate.kainth.dev/docs/user-guide/connectors/feeds/kafka#topics).
 
 ## Metrics

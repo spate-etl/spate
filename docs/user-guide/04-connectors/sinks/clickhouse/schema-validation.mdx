@@ -85,14 +85,18 @@ is in the row types section of the
 | Every insert, server-side | The header's column names and types against the table's. |
 
 The client-side type check is permissive about a column's *meaning* and strict
-about its width and signedness. A `u32` may feed `UInt32`, `DateTime` or
-`IPv4`, because all three are four unsigned bytes; server types the client does
-not know always pass. What it will not do is cross signedness at the same
-width: `DateTime64` and `Time64` are `Int64`-backed and take an `i64`, not a
-`u64`, because they carry instants before 1970 as negative values. Two
-mismatches always fail: `Nullable` on the server versus a non-`Option` field
-(or the reverse), and a wire wrapper whose declared scale disagrees with the
-column's. Both are wire corruption rather than judgment calls.
+about its width and signedness. A `u32` may feed `UInt32`, `DateTime` or `IPv4`,
+because all three are four unsigned bytes. A server type the client does not
+know accepts any field except an `Option`. What the check will not do is cross
+signedness at the same width: `DateTime64` and `Time64` are `Int64`-backed and
+take an `i64`, not a `u64`, because they carry instants before 1970 as negative
+values. Two mismatches always fail: `Nullable` on the server versus a
+non-`Option` field (or the reverse), and a wire wrapper whose declared scale
+disagrees with the column's. Both are wire corruption rather than judgment
+calls.
+
+A newtype struct is checked as the value it holds. `struct Score(Option<u8>)`
+counts as an `Option`, so it fits `Nullable(UInt8)`. `struct Id(u8)` does not.
 
 The two client-side checks are not made redundant by the server's. The header
 carries the *table's* types, so the server never sees the struct's, and a

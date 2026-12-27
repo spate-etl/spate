@@ -169,7 +169,7 @@
 //! | tuples, `[T; N]`, tuple structs | elements back-to-back, no length (`Tuple`, `FixedString(N)` for `[u8; N]`) |
 //! | structs | fields in **declaration order**, no header. A nested struct (`Tuple`) declares its fields with the names and order of the column's elements. A `Tuple` with unnamed elements takes any names |
 //! | maps | LEB128 entry count + alternating key, value (`Map(K, V)`) |
-//! | newtype structs | transparent |
+//! | newtype structs | the encoding of the value inside. A newtype around an `Option<T>` fits a `Nullable(T)` column. The sink checks this crate's own wrappers, such as [`Decimal64`], by the column types they are made for |
 //! | newtype enum variants | 1 discriminant byte (serde `variant_index`) + value (`Variant`) |
 //! | `char`, `()`, unit structs/variants, struct/tuple variants, `Option<Option<T>>` | **unsupported** — a fatal error on the first record, and under `format: rowbinary` a record-level error when only a later record holds one |
 //!

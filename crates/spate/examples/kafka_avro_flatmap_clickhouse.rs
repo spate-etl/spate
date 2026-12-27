@@ -133,7 +133,7 @@ struct OrderLine {
 /// The `flat_map` output = one ClickHouse row. `#[derive(ClickHouseRow)]`
 /// generates the insert column list from its fields.
 /// [`DateTime64Millis`] declares the timestamp's
-/// scale so the first-record check can hold it against the column's declared
+/// scale so the encoder's row check can hold it against the column's declared
 /// precision (it still encodes as the raw `Int64`).
 #[derive(Debug, Serialize, ClickHouseRow)]
 struct OrderLineRow {

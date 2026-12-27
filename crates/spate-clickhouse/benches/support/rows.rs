@@ -19,10 +19,8 @@
 //! against it.
 //!
 //! `sparse` is the fourth. Some of its values are `None` or empty on every row,
-//! so no row shows their inner type. Both of its cases run a checked encoder.
-//! The counted case starts from a new encoder, so it includes the check of the
-//! first record. The allocation and wall-clock cases measure a warm encoder,
-//! which has finished that check.
+//! so no row shows their inner type. Both of its cases run a checked encoder,
+//! which looks for those types on every row, so each case includes that cost.
 //!
 //! Shared verbatim with the encode benches: `encode_gungraun.rs`,
 //! `encode_alloc.rs` and `encode_wall.rs` all pull this module in, so the

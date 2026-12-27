@@ -309,7 +309,8 @@ Columns map by name. `#[derive(ClickHouseRow)]` generates the insert column list
 from the row struct's fields, so the struct and the table can declare them in
 different orders. The header that opens each request body names the columns and
 their types, so the server rejects a body that no longer describes the table.
-The sink also checks the struct against the same schema on the first record.
+The sink also checks the struct against the same schema, starting with the
+first record.
 [Schema validation](./schema-validation.mdx) covers these checks, the order that
 a hand-written column list must follow, and the names that a nested struct must
 have.

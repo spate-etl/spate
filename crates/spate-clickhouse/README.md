@@ -174,8 +174,9 @@ Three checks hold the struct to the table:
   `format: native`, each block carries the same names and types.
 - On the first record each pipeline thread encodes, the encoder compares the
   struct's field names, order and type classes with the fetched schema. The
-  names of a nested struct are compared with its named `Tuple` column. A
-  mismatch is fatal before any batch is sent.
+  names of a nested struct are compared with its named `Tuple` column. What is
+  inside a `None` or an empty array or map is compared on the first record that
+  has a value there. A mismatch is fatal before that row is sent.
 
 [Schema validation](https://spate.kainth.dev/docs/user-guide/connectors/sinks/clickhouse/schema-validation)
 walks through the three checks, and

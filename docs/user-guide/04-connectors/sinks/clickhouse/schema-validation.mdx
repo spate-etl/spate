@@ -32,7 +32,7 @@ The values in a row carry no names, so they must follow the order of the column
 list. A row struct that derives both `Serialize` and `ClickHouseRow` always
 does. A hand-written `ClickHouseRow` or `ClickHouseRowFamily` implementation has
 to list the columns in the order the row's `Serialize` implementation writes
-them. For a row struct with named fields, the first-record check stops the
+them. For a row struct with named fields, the encoder's row check stops the
 pipeline when the two disagree.
 
 Under `format: native` the check skips a row it cannot read field names from,
@@ -46,8 +46,8 @@ A struct that fills a `Tuple` column is also written by position. ClickHouse
 names either all of a `Tuple`'s elements or none of them:
 
 - **Named elements**, such as `Tuple(x UInt32, y UInt32)`. The struct declares
-  the same names in the same order. The first-record check stops the pipeline at
-  the first name that differs. If a field needs another name in Rust, add
+  the same names in the same order. The encoder's row check stops the pipeline
+  at the first name that differs. If a field needs another name in Rust, add
   `#[serde(rename = "...")]`. A Rust tuple or tuple struct has no names, so it
   fills the elements by position.
 - **Unnamed elements**, such as `Tuple(UInt32, UInt32)`. There is no name to
@@ -61,16 +61,13 @@ against a `Nullable` element instead.
 :::danger
 The sink cannot see these mistakes in a nested value:
 
-- Names or types that differ inside an array, a map or a nullable value that is
-  empty on the first record.
-- Names or types that differ after the first element of an array or the first
-  entry of a map. If that first value is null or empty, nothing inside the array
-  or map is compared, even when later values are present.
+- A value that is written with other names or types than the values before it.
+  An enum with `#[serde(untagged)]` can do this.
 - Names that differ in a row that `format: native` cannot read field names from.
 - Names inside a type the client does not know, such as `Variant`.
 - A field that `skip_serializing_if` leaves out of a tuple struct.
 
-The first four can store wrong values with no error. The last sends the row one
+The first three can store wrong values with no error. The last sends the row one
 value short.
 :::
 
@@ -84,7 +81,7 @@ is in the row types section of the
 | When | What |
 |---|---|
 | Building the sink | Every declared column exists and is insertable on **every replica of every shard**, and under `format: native` has a type Native writes; replica drift and missing tables fail with a readable diff. |
-| The first record, per pipeline thread | Struct field names and order, the names of a nested struct against a named `Tuple`, and a class-based type-compatibility check per position. |
+| The first record, per pipeline thread | Struct field names and order, the names of a nested struct against a named `Tuple`, and a class-based type-compatibility check per position. A part the record does not show, such as the elements of an empty array, is checked on the first record that shows it. |
 | Every insert, server-side | The header's column names and types against the table's. |
 
 The client-side type check is permissive about a column's *meaning* and strict
@@ -141,20 +138,26 @@ The server fills it with its type's default value, and the sink logs one
 warning at startup that lists such columns. Each list of table columns in these
 messages names at most 64, then counts the rest.
 
-**The first record** is where the struct is compared against that schema, on
-each pipeline thread. For an ordinary `#[derive(Serialize)]` struct this agrees
-with the derived columns by construction, so in practice it is a safety net: it
-still catches a hand-written `Serialize` impl whose emission order disagrees
-with declaration order, a hand-written `ClickHouseRowFamily` implementation
-(for a borrowed record family) whose declared columns disagree with what it
-actually serializes, and the two cases that need a real value regardless: a
-type-class mismatch, and a nested struct with names that differ from its
-`Tuple`. An array or map that is empty on the first record has no such value, so
-its elements are not checked, on that record or later. The same holds for an
-`Option` that is `None`. Only the first element of an array and the first entry
-of a map are compared. A mismatch is a fatal error that stops the pipeline
-before the batch is sent. Steady-state cost after the first record is one
-predictable branch, with nothing on the per-record hot path.
+**The first record** is where the struct is first compared against that schema,
+on each pipeline thread. For an ordinary `#[derive(Serialize)]` struct this
+agrees with the derived columns by construction, so in practice it is a safety
+net: it still catches a hand-written `Serialize` impl whose emission order
+disagrees with declaration order, a hand-written `ClickHouseRowFamily`
+implementation (for a borrowed record family) whose declared columns disagree
+with what it actually serializes, and the two cases that need a real value
+regardless: a type-class mismatch, and a nested struct with names that differ
+from its `Tuple`.
+
+An empty array, an empty map and a `None` hold no such value. The encoder checks
+what is inside them on the first record that has one, and it checks every
+element of that record. A mismatch is a fatal error that stops the pipeline
+before the mismatched row is sent. Rows encoded before it can already be in the
+table.
+
+Once the encoder has seen every type, the check costs one predictable branch per
+record. Until then it visits the columns that still have a type to show, on
+every record. A column that is always `None` or always empty keeps that cost for
+the life of the pipeline.
 
 **Every insert** is the server's own check, against the header. This is the one
 that survives a table altered while the pipeline is already running: the client
@@ -168,7 +171,7 @@ with every insert so a server or profile default cannot turn that check off.
 `sink.encoder::<F>()` takes its record family independently of
 `connect::<F>()`, so nothing stops naming a different row type at each call
 site; agreement holds only when the same struct names both. Getting this wrong
-is exactly what the first-record check catches.
+is exactly what the row check catches.
 
 ## Related
 

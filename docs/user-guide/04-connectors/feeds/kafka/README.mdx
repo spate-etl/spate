@@ -241,8 +241,18 @@ the feed treats as fatal. A bounded job also fails at its next depth read of a
 deleted work, retry or dead-letter topic (see
 [What a read needs](#what-a-read-needs)).
 
-The work topic's partitions bound how many workers read at once: each partition
-of the work and retry topics is read by one member of the group.
+One worker at a time reads each partition of the work and retry topics, so the
+two partition counts bound how many workers read at once:
+
+- if no worker in the group sets a non-empty `client.rack`, or the two counts
+  are equal, the bound is the larger count;
+- if any worker sets one, in either `rdkafka` map, and the counts differ, the
+  two topics' partitions can go to different workers. The number of workers
+  that read can then reach the sum of the two counts.
+
+Create the retry topic with no more partitions than the work topic. If it has
+more and no worker sets `client.rack`, a group with more workers than the work
+topic has partitions includes workers that read only retries.
 
 The feed reads the codecs the
 [Kafka source](../../sources/kafka/README.mdx#compression-codecs) reads, and a

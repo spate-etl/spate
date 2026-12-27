@@ -22,9 +22,10 @@
 //! # Cases
 //!
 //! `encode_native_events`, `encode_native_metrics`, `encode_native_exotic`,
-//! `encode_rowbinary_events`, `encode_rowbinary_metrics` and
-//! `encode_rowbinary_exotic`. Within this package, `--filter encode_` selects
-//! these six; the counted cases carry the same names without the prefix.
+//! `encode_native_sparse`, `encode_rowbinary_events`,
+//! `encode_rowbinary_metrics`, `encode_rowbinary_exotic` and
+//! `encode_rowbinary_sparse`. Within this package, `--filter encode_` selects
+//! these eight; the counted cases carry the same names without the prefix.
 //!
 //! Run: `cargo xtask bench ab --ref main --package spate-clickhouse --filter encode_`
 
@@ -40,8 +41,8 @@ mod encode_rig;
 mod rows;
 
 use encode_rig::{
-    Rig, encode_chunk, native_events, native_exotic, native_metrics, rowbinary_events,
-    rowbinary_exotic, rowbinary_metrics,
+    Rig, encode_chunk, native_events, native_exotic, native_metrics, native_sparse,
+    rowbinary_events, rowbinary_exotic, rowbinary_metrics, rowbinary_sparse,
 };
 use rows::ROWS;
 
@@ -109,6 +110,13 @@ fn suite() -> Suite {
     );
     let suite = case(
         suite,
+        "encode_native_sparse",
+        rows::sparse_columns,
+        rows::sparse,
+        native_sparse,
+    );
+    let suite = case(
+        suite,
         "encode_rowbinary_events",
         rows::event_columns,
         rows::events,
@@ -121,12 +129,19 @@ fn suite() -> Suite {
         rows::metrics,
         rowbinary_metrics,
     );
-    case(
+    let suite = case(
         suite,
         "encode_rowbinary_exotic",
         rows::exotic_columns,
         rows::exotic,
         rowbinary_exotic,
+    );
+    case(
+        suite,
+        "encode_rowbinary_sparse",
+        rows::sparse_columns,
+        rows::sparse,
+        rowbinary_sparse,
     )
 }
 

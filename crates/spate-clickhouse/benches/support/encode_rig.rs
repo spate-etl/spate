@@ -19,7 +19,7 @@ use spate_core::record::{PartitionId, Record, RecordMeta};
 use spate_core::sink::ChunkEncoder;
 use std::hint::black_box;
 
-use crate::rows::{self, EventRow, ExoticRow, MetricRow, ROWS};
+use crate::rows::{self, EventRow, ExoticRow, MetricRow, ROWS, SparseRow};
 
 /// A record carrying one row. The ack receiver is leaked rather than dropped
 /// so that resolving a batch cannot enqueue on a live channel and make the
@@ -91,8 +91,15 @@ fn native_rig<T: Serialize + Send + 'static>(
 fn rowbinary_rig<T: Serialize + Send + 'static>(
     payloads: Vec<T>,
 ) -> Rig<ClickHouseFormatEncoder<Owned<T>>, T> {
+    rowbinary_rig_over(ClickHouseRowBinaryEncoder::unchecked(), payloads)
+}
+
+fn rowbinary_rig_over<T: Serialize + Send + 'static>(
+    enc: ClickHouseRowBinaryEncoder<Owned<T>>,
+    payloads: Vec<T>,
+) -> Rig<ClickHouseFormatEncoder<Owned<T>>, T> {
     Rig {
-        enc: rowbinary_format_encoder(ClickHouseRowBinaryEncoder::<Owned<T>>::unchecked()),
+        enc: rowbinary_format_encoder(enc),
         records: payloads.into_iter().map(record).collect(),
         buf: BytesMut::with_capacity(1 << 20),
     }
@@ -116,6 +123,18 @@ pub(crate) fn rowbinary_events() -> Rig<ClickHouseFormatEncoder<Owned<EventRow>>
 
 pub(crate) fn rowbinary_metrics() -> Rig<ClickHouseFormatEncoder<Owned<MetricRow>>, MetricRow> {
     rowbinary_rig(rows::metrics(ROWS))
+}
+
+pub(crate) fn native_sparse() -> Rig<ClickHouseFormatEncoder<Owned<SparseRow>>, SparseRow> {
+    native_rig(&rows::sparse_columns(), rows::sparse(ROWS))
+}
+
+/// The one RowBinary rig with a checked encoder.
+pub(crate) fn rowbinary_sparse() -> Rig<ClickHouseFormatEncoder<Owned<SparseRow>>, SparseRow> {
+    rowbinary_rig_over(
+        ClickHouseRowBinaryEncoder::from_columns(&rows::sparse_columns()),
+        rows::sparse(ROWS),
+    )
 }
 
 #[allow(

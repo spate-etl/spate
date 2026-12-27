@@ -32,6 +32,10 @@
 //! not have is a *per-column-type* writer; it is driven by the row struct,
 //! so the exotic corpus adds arms rather than a structure.
 //!
+//! `sparse` is the fourth, in both formats: every row leaves some columns
+//! `None` or empty, so the schema check never sees their inner type. Its
+//! RowBinary case is the one that runs a checked encoder.
+//!
 //! The measured region is a whole chunk, not one row. A ClickHouse insert is a
 //! block: per-row work is only meaningful amortised over one, and the Native
 //! encoder's `finish_chunk`, which reserves once and lays out every column,
@@ -55,10 +59,10 @@ mod encode_rig;
 mod rows;
 
 use encode_rig::{
-    Rig, encode_chunk, native_events, native_exotic, native_metrics, rowbinary_events,
-    rowbinary_metrics,
+    Rig, encode_chunk, native_events, native_exotic, native_metrics, native_sparse,
+    rowbinary_events, rowbinary_metrics, rowbinary_sparse,
 };
-use rows::{EventRow, ExoticRow, MetricRow};
+use rows::{EventRow, ExoticRow, MetricRow, SparseRow};
 
 // Each case returns its rig rather than dropping it: a value moved into the
 // benchmark function is dropped inside the collected region, and freeing a
@@ -110,6 +114,24 @@ fn encode_rowbinary_metrics(
     rig
 }
 
+#[library_benchmark]
+#[bench::native_sparse(native_sparse())]
+fn encode_native_sparse(
+    mut rig: Rig<ClickHouseFormatEncoder<Owned<SparseRow>>, SparseRow>,
+) -> Rig<ClickHouseFormatEncoder<Owned<SparseRow>>, SparseRow> {
+    encode_chunk(&mut rig);
+    rig
+}
+
+#[library_benchmark]
+#[bench::rowbinary_sparse(rowbinary_sparse())]
+fn encode_rowbinary_sparse(
+    mut rig: Rig<ClickHouseFormatEncoder<Owned<SparseRow>>, SparseRow>,
+) -> Rig<ClickHouseFormatEncoder<Owned<SparseRow>>, SparseRow> {
+    encode_chunk(&mut rig);
+    rig
+}
+
 library_benchmark_group!(
     name = encode;
     benchmarks =
@@ -117,7 +139,9 @@ library_benchmark_group!(
         encode_native_metrics,
         encode_native_exotic,
         encode_rowbinary_events,
-        encode_rowbinary_metrics
+        encode_rowbinary_metrics,
+        encode_native_sparse,
+        encode_rowbinary_sparse
 );
 
 // DHAT is scoped as an extra tool rather than a callgrind argument: the

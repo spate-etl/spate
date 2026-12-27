@@ -114,6 +114,20 @@ pub(crate) struct RowSchema {
 }
 
 impl RowSchema {
+    /// A schema of `(name, type)` pairs in row order, for a test or a bench
+    /// with no table.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn from_columns(wire: Wire, table: &str, specs: &[(&str, &str)]) -> RowSchema {
+        RowSchema {
+            wire,
+            table: table.into(),
+            columns: specs
+                .iter()
+                .map(|(n, t)| ((*n).to_string(), typeparse::parse(t), (*t).to_string()))
+                .collect(),
+        }
+    }
+
     /// A schema with no columns, for the bench-only unchecked encoder.
     #[cfg(feature = "testing")]
     pub(crate) fn empty() -> RowSchema {

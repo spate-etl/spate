@@ -17,9 +17,8 @@ fn docs_steps() -> Vec<Step<'static>> {
         Step::new("npm", ["ci"]).dir("website"),
         Step::new("npm", ["run", "typecheck"]).dir("website"),
         Step::new("npm", ["test"]).dir("website"),
-        // The client-redirects plugin only registers under `CI`, so a build
-        // without it skips redirect validation and a broken redirect reaches
-        // the deployed site.
+        // Docusaurus fails on front matter in a partial under `CI`, and only
+        // warns without it.
         Step::new("npm", ["run", "build"])
             .env("CI", "true")
             .dir("website"),

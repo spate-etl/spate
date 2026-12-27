@@ -1,4 +1,4 @@
-import type { Config, PluginConfig } from '@docusaurus/types';
+import type { Config } from '@docusaurus/types';
 import type * as Preset from '@docusaurus/preset-classic';
 // Extensionless on purpose: `moduleResolution: bundler` rejects an explicit
 // `.ts`, and Docusaurus loads this config through jiti, which transpiles
@@ -7,6 +7,7 @@ import transclude from './src/remark/transclude';
 import repoLinks from './src/remark/repoLinks';
 import transcludeDeps from './src/plugins/transcludeDeps';
 import benchData from './src/plugins/benchData';
+import redirects from './src/plugins/redirects';
 import socialProof from './src/plugins/socialProof';
 import {BENCHMARK_REPO, BENCHMARKS_BASE, NAV_ITEMS} from './src/data/nav';
 import {readToolchain} from './src/data/manifest';
@@ -20,80 +21,6 @@ import {
   githubUrl,
   SOURCE_REF,
 } from './src/repoUrl';
-
-// Client-side redirects that keep old published URLs alive. Registered only in
-// CI (see the plugins array): plugin-client-redirects writes `<from>/index.html`
-// AFTER the build, and on a case-INSENSITIVE filesystem (macOS APFS, dev
-// laptops) a stub whose path differs from a real page only in case collapses
-// onto that page and clobbers it. The deploy runs on ubuntu-latest, where the
-// stubs and real pages coexist. Local builds drop the stubs.
-//
-// Entries:
-//   - connectors/* -> connectors/{sources,sinks,formats}/* (connectors were
-//     regrouped by role; every page below moved).
-//   - guides/schema-validation -> connectors/sinks/clickhouse/schema-validation
-//     (the page was entirely ClickHouse-specific, so it moved to the connector
-//     it documents; see "Keep framework pages vendor-neutral" in
-//     docs/developer/09-documentation.md).
-//   - DESIGN -> user-guide/concepts (the design document was dissolved: its
-//     rationale became docs/adr/, its invariants docs/INVARIANTS.md, and its
-//     architecture prose the Concepts section).
-//   - developer/testing -> developer/writing-a-test (the page was rewritten
-//     under a new slug; its flake rules moved to developer/flaky-tests).
-//   - developer/{benchmarks-and-fuzzing,per-record-path} ->
-//     developer/performance, developer/code-style ->
-//     developer/code-and-comments, developer/reading-a-review ->
-//     developer/before-review (the developer guide was rewritten; fuzzing
-//     moved to developer/writing-a-test).
-//   - guides/manual-assembly -> guides/assembling-a-pipeline (the builder is
-//     the only public assembly path; see ADR-0119).
-//   - six unreleased readiness and sink-check records -> the one record that
-//     replaced them before v0.7.0 (ADR-0134).
-//
-// A redirect whose `to` names a page that no longer exists FAILS the build, so
-// deleting a page means deleting any redirect aimed at it. This is only caught
-// with `CI=true` (see where the plugin is registered below).
-const chConnector = '/docs/user-guide/connectors';
-const adr = '/docs/adr';
-const readiness = `${adr}/a-sink-reads-ready-by-shard-and-its-check-fails-the-run-only-on-a-change`;
-
-const clientRedirects: PluginConfig = [
-  '@docusaurus/plugin-client-redirects',
-  {
-    redirects: [
-      { from: `${chConnector}/kafka`, to: `${chConnector}/sources/kafka` },
-      { from: `${chConnector}/kafka-sink`, to: `${chConnector}/sinks/kafka` },
-      { from: `${chConnector}/clickhouse`, to: `${chConnector}/sinks/clickhouse` },
-      { from: `${chConnector}/clickhouse/aggregating-mergetree`, to: `${chConnector}/sinks/clickhouse/aggregating-mergetree` },
-      { from: `${chConnector}/clickhouse/distributed-parity`, to: `${chConnector}/sinks/clickhouse/distributed-parity` },
-      { from: `${chConnector}/clickhouse/multi-table`, to: `${chConnector}/sinks/clickhouse/multi-table` },
-      { from: `${chConnector}/clickhouse/native-format`, to: `${chConnector}/sinks/clickhouse/native-format` },
-      { from: `${chConnector}/clickhouse/performance-tuning`, to: `${chConnector}/sinks/clickhouse/performance-tuning` },
-      { from: `${chConnector}/clickhouse/permissions`, to: `${chConnector}/sinks/clickhouse/permissions` },
-      { from: `${chConnector}/avro`, to: `${chConnector}/formats/avro` },
-      {
-        from: '/docs/user-guide/guides/schema-validation',
-        to: `${chConnector}/sinks/clickhouse/schema-validation`,
-      },
-      { from: '/docs/DESIGN', to: '/docs/user-guide/concepts' },
-      { from: '/docs/developer/testing', to: '/docs/developer/writing-a-test' },
-      { from: '/docs/developer/benchmarks-and-fuzzing', to: '/docs/developer/performance' },
-      { from: '/docs/developer/per-record-path', to: '/docs/developer/performance' },
-      { from: '/docs/developer/code-style', to: '/docs/developer/code-and-comments' },
-      { from: '/docs/developer/reading-a-review', to: '/docs/developer/before-review' },
-      {
-        from: '/docs/user-guide/guides/manual-assembly',
-        to: '/docs/user-guide/guides/assembling-a-pipeline',
-      },
-      { from: `${adr}/a-changed-clickhouse-placement-fails-the-run-through-a-sink-check`, to: readiness },
-      { from: `${adr}/a-clickhouse-cluster-listing-fewer-shards-holds-readiness-for-a-bound`, to: readiness },
-      { from: `${adr}/a-moved-clickhouse-replica-fails-the-run-while-another-fails`, to: readiness },
-      { from: `${adr}/a-clickhouse-re-read-ends-within-the-check-round`, to: readiness },
-      { from: `${adr}/a-clickhouse-sink-asks-its-replicas-up-to-32-at-once`, to: readiness },
-      { from: `${adr}/a-sink-reads-ready-while-every-shard-has-a-replica-that-answers`, to: readiness },
-    ],
-  },
-];
 
 const config: Config = {
   title: 'Spate',
@@ -160,9 +87,7 @@ const config: Config = {
   clientModules: ['./src/analytics/clientModule.ts'],
 
   plugins: [
-    // CI-only, as a standing precaution rather than for any entry currently
-    // in the set (see clientRedirects above).
-    process.env.CI === 'true' ? clientRedirects : false,
+    redirects,
     // Not conditional. It registers which sources a page's fences are rendered
     // from, and a warm-cache local rebuild needs that as much as CI does.
     transcludeDeps,

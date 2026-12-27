@@ -504,8 +504,12 @@ Review holds the absence of `title:`.
 ### Redirect the old URL of a moved page
 
 A URL comes from the page's path, so moving or renaming a page changes it.
-Add a `{ from, to }` entry to the `clientRedirects` plugin in `website/docusaurus.config.ts` for every moved page.
-That plugin only registers under `CI=true`, so test redirects that way.
+Add a `{from, to}` entry for every moved page to `moved` in `website/src/plugins/redirects/redirects.js`.
+For a moved directory, add one entry to `directories`, and list the pages it had.
+
+The build writes those entries to `_redirects`, and the host answers each old address with a 301.
+The build fails when an old address leads to no page, or when a redirect would hide a page.
+`docusaurus serve` ignores the file, and `npx wrangler@4 dev` in `website/` applies it.
 
 ## Build the site before you push
 

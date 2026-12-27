@@ -1,6 +1,7 @@
 /**
  * Routes the end-to-end suite visits. `home`, `quickstart`, `kafkaSource`,
- * `brand` and `privacy` are the accessibility sweep's set; `installation` is a `docs-table.spec.ts`
+ * `kafkaTuning`, `deliveryGuarantees`, `benchmarks`, `blog`, `brand` and
+ * `privacy` are the accessibility sweep's set; `installation` is a `docs-table.spec.ts`
  * fixture for a table that fits its column and carries no axe run of its
  * own; `clickdoomPost` is the one built page carrying an `<hr>`;
  * `architecture` and `multiSink` carry the concept figures, `releasePost03`
@@ -14,8 +15,11 @@ export const ROUTES = {
   home: '/',
   quickstart: '/docs/user-guide/getting-started/quickstart',
   kafkaSource: '/docs/user-guide/connectors/sources/kafka',
+  kafkaTuning: '/docs/user-guide/connectors/sources/kafka/performance-tuning',
+  deliveryGuarantees: '/docs/user-guide/concepts/delivery-guarantees',
   installation: '/docs/user-guide/getting-started/installation',
   clickdoomPost: '/blog/2026/09/12/running-doom-inside-clickhouse',
+  benchmarks: '/benchmarks',
   brand: '/brand',
   privacy: '/privacy',
   architecture: '/docs/user-guide/concepts/architecture',
@@ -32,11 +36,14 @@ export type RouteName = keyof typeof ROUTES;
 export const MISSING_ROUTE = '/no-page-at-this-address';
 
 /**
- * `desktop` is the viewport #396 measured the defect at: a 1505px window over
- * an 823px docs column. `phone` is a 390px window, narrow enough that the brand
+ * `desktop` is the viewport #396 measured the defect at: a 1505px window,
+ * where the docs column is at its full 720px. `phone` is a 390px window, narrow enough that the brand
  * page's widest specimen is capped by its frame.
  */
 export const VIEWPORTS = {
   desktop: {width: 1505, height: 900},
   phone: {width: 390, height: 844},
 } as const;
+
+/** 1280px at 400% zoom, the width WCAG 2.2 SC 1.4.10 asks a page to reflow at. */
+export const REFLOW = {width: 320, height: 800} as const;

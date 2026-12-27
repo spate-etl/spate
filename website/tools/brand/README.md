@@ -31,7 +31,7 @@ The wordmark's viewBox is cropped to its ink, so a CSS height sets the height of
 the ink. Use it at 96 px wide or more, which a 35 px height gives with 2 px to
 spare; below that, use the icon.
 
-The palette is the `TOKENS` and `RAMP` tables in `brandgen.py`, written to
+The palette is the `TOKENS` table in `brandgen.py`, written to
 [`src/css/brand.css`](../../src/css/brand.css) as `--spate-*` custom properties
 and mapped onto Infima by [`src/css/custom.css`](../../src/css/custom.css).
 A change to a colour is measured by hand against its floor, 4.5:1 for text and
@@ -45,10 +45,12 @@ The wordmark is IBM Plex Sans, SemiBold at −0.022 em for `spate` and Regular a
 are Overpass Mono SemiBold at −0.055 em, cut by a channel of two cubics at 0.72
 of their ink height, with no blunting. Glyphs are shaped with HarfBuzz and baked to
 outlines, so no asset carries a font dependency and the repository never
-redistributes font software. The site sets its text in the same family and its
-code in Overpass Mono, served from the `@fontsource/ibm-plex-sans` and
-`@fontsource-variable/overpass-mono` packages (SIL Open Font License 1.1) at
-build time; those files are a dependency, not part of the repository.
+redistributes font software. The site sets its text in Atkinson
+Hyperlegible Next and its code in Atkinson Hyperlegible Mono, served from the
+`@fontsource-variable/atkinson-hyperlegible-next` and
+`@fontsource-variable/atkinson-hyperlegible-mono` packages (SIL Open Font
+License 1.1) at build time; those files are a dependency, not part of the
+repository.
 
 `brandgen.py` fetches both upstream files from `google/fonts` and pins each by
 SHA-256. A digest mismatch stops the run, since the artwork would otherwise be

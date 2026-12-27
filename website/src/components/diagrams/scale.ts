@@ -8,13 +8,13 @@
 // below are those sizes as the monospace face renders them; a change of size or face changes them.
 
 /** Advance of one 12-unit character; box widths derive from it. */
-export const CHAR = 7.4;
-export const TITLE_CHAR = 8;
+export const CHAR = 7.584;
+export const TITLE_CHAR = 8.216;
 /** A 12-unit line's box above and below its baseline. */
-export const ASCENT = 10.31;
-export const DESCENT = 4.3;
-export const TITLE_ASCENT = 11.17;
-export const TITLE_DESCENT = 5.16;
+export const ASCENT = 11.81;
+export const DESCENT = 3.79;
+export const TITLE_ASCENT = 12.79;
+export const TITLE_DESCENT = 4.11;
 /** A 12-unit line box. */
 export const LINE_BOX = ASCENT + DESCENT;
 export const TITLE_BOX = TITLE_ASCENT + TITLE_DESCENT;

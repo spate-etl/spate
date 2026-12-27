@@ -9,13 +9,13 @@ const PAGES: Array<[RouteName, number]> = [
 ];
 
 /**
- * 1280 and 1100 are desktop windows whose docs columns (703 and 568px) must both hold the
- * landscape layouts; 390 is a phone, which takes the portrait ones. 587 and 1083 give a 555px
+ * 1280 and 1100 are desktop windows whose docs columns (682 and 568px) must both hold the
+ * landscape layouts; 390 is a phone, which takes the portrait ones. 598 and 1097 give a 566px
  * column, just under the breakpoint, where a landscape overview would render more than 5% smaller
  * than the sequence drawings.
  */
-const WIDTHS = [1280, 1100, 1083, 587, 390];
-/** The windows whose docs column is wider than 556px, where an overview shows its landscape layout. */
+const WIDTHS = [1280, 1100, 1097, 598, 390];
+/** The windows whose docs column is wider than 567px, where an overview shows its landscape layout. */
 const LANDSCAPE = [1280, 1100];
 
 /** The drawings a figure shows at the current width, not its legend swatches. */

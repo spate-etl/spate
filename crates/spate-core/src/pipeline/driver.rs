@@ -1244,6 +1244,29 @@ mod tests {
         assert_eq!(gated(&held), [PartitionId(2)]);
     }
 
+    /// A lane added under the gate's own epoch or an earlier one keeps the
+    /// partition's issued count. A later epoch starts it again.
+    #[test]
+    fn only_a_later_epoch_replaces_a_gate() {
+        let partition = PartitionId(0);
+        let mut held = Lanes::new();
+        let mut add = |id, epoch| {
+            let gate = PendingGate {
+                epoch,
+                advanced: AdvanceCounter::new(),
+            };
+            held.add(PartitionLane(LaneId(id), partition), Some(gate));
+            let gate = held.gates.get_mut(&partition).unwrap();
+            let before = (gate.epoch, gate.issued);
+            gate.issued = 5;
+            before
+        };
+        assert_eq!(add(0, 2), (2, 0));
+        assert_eq!(add(1, 2), (2, 5));
+        assert_eq!(add(2, 1), (2, 5));
+        assert_eq!(add(3, 3), (3, 0));
+    }
+
     /// A paused thread stays paused while a sink queue is above the low ratio,
     /// with the budget already drained, and resumes once the queue is down to
     /// it.
@@ -1628,6 +1651,20 @@ mod tests {
         with_hold(|hold| {
             hold.send(ThreadControl::FlushNow);
             hold.driving.wait_for_flushes(1);
+        });
+    }
+
+    /// A revocation of lanes the thread does not have flushes nothing.
+    #[test]
+    fn a_revocation_of_no_lane_here_does_not_flush() {
+        with_hold(|hold| {
+            hold.send(ThreadControl::StopLanes {
+                lanes: vec![LaneId(7)],
+                barrier: DrainBarrier::new(1),
+                deadline: hold.driving.clock.now(),
+            });
+            hold.wait_for_a_read();
+            assert_eq!(hold.driving.flush_calls(), 0);
         });
     }
 

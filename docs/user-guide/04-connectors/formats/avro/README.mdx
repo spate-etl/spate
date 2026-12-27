@@ -257,8 +257,16 @@ The thread polls none of its lanes while it holds the batch. The wait does not
 engage backpressure, so it raises no pause at the source.
 `spate_deser_not_ready_replays_total` counts each "not ready" answer.
 
-The replay drops and duplicates no record. A batch still held when a shutdown
-starts to drain is not acknowledged, so it replays after a restart.
+The replay drops and duplicates no record. The thread gives up a held batch
+when a shutdown starts to drain, or when a revocation takes the batch's
+partition. The batch is not acknowledged, so it replays after a restart or on
+the partition's next owner. Records that the thread read from the batch before
+the hold can then reach the sink twice.
+
+If a revocation takes only other partitions of the thread, the thread keeps the
+batch. The revocation then waits for the schema, for up to
+`checkpoint.drain_timeout`, and the source delivers no other event until it
+ends.
 
 These settings and limits shape the edge cases:
 

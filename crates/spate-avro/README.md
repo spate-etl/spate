@@ -107,7 +107,8 @@ payload.
 - A payload whose schema id is not cached reports not ready and requests the
   fetch. The chain holds the batch at that payload, and the pipeline thread
   replays the batch from there until the schema is cached. The held payload is
-  not dropped and does not count as an error.
+  not dropped and does not count as an error. A shutdown, or a revocation of the
+  batch's partition, ends the hold, and the batch is read again later.
 - `prewarm_subjects` fetches the latest schema of each listed subject at
   startup. Payloads that arrive after the fetch finds a schema need no fetch of
   their own.
@@ -234,7 +235,8 @@ on the Avro format page covers each case.
   type. See
   [Schema evolution](https://spate.kainth.dev/docs/user-guide/connectors/formats/avro#schema-evolution).
 - **Registry outages.** While the registry cannot be reached, every batch that
-  carries an uncached schema id stays held, for as long as the outage lasts. See
+  carries an uncached schema id stays held until the outage ends, the pipeline
+  stops, or a revocation takes the batch's partition. See
   [Security](https://spate.kainth.dev/docs/user-guide/connectors/formats/avro#security-tls-and-registry-credentials)
   for which failures are transient.
 - **`AvroValue` stability.** `AvroValue` is `apache-avro`'s `Value` type,

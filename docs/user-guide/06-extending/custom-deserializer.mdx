@@ -117,6 +117,12 @@ replays that copy until you answer something else. It does not pause the
 source while it waits, and it counts each replay on
 `spate_deser_not_ready_replays_total`.
 
+While the chain waits, the pipeline thread holds the payload's batch and polls
+none of its lanes. The thread gives the batch up when the pipeline stops, or
+when a revocation takes the batch's partition, and its records are read again
+later. If a revocation takes only other partitions of the thread, the
+revocation waits for your answer, for up to `checkpoint.drain_timeout`.
+
 The example loads a currency table on a thread of its own. The first call
 that finds the table missing asks for the load, and every call returns
 `NotReady` until the table is there:

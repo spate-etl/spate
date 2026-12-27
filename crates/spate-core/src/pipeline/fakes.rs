@@ -697,12 +697,29 @@ pub(crate) struct ChainShared {
     pub(crate) flushes: AtomicUsize,
 }
 
+/// How a [`ChainMode::NotReady`] hold ends.
+#[derive(Clone, Copy)]
+pub(crate) enum HoldEnd {
+    /// The batch is taken.
+    Take,
+    /// The push fails fatally.
+    Fatal,
+    /// The push panics.
+    Panic,
+}
+
 pub(crate) enum ChainMode {
     Ok,
     BlockOnce(AtomicBool),
     BlockForever,
     /// Block every batch until the flag is set, then take it.
     BlockUntil(Arc<AtomicBool>),
+    /// Answer not ready to every push and count the answers, until `end` is
+    /// set.
+    NotReady {
+        answers: Arc<AtomicUsize>,
+        end: Arc<Mutex<Option<HoldEnd>>>,
+    },
     FatalAtBatch(usize),
     PanicAtBatch(usize),
     /// Fail the ack of the n-th batch (1-based) after consuming it, stalling
@@ -776,6 +793,26 @@ impl RunnableChain for FakeChain {
                     resume_at: from,
                     reason: BlockReason::Capacity,
                 };
+            }
+            ChainMode::NotReady { answers, end } => {
+                let end = *end.lock().unwrap();
+                match end {
+                    None => {
+                        answers.fetch_add(1, Ordering::Relaxed);
+                        return PushOutcome::Blocked {
+                            resume_at: from,
+                            reason: BlockReason::NotReady,
+                        };
+                    }
+                    Some(HoldEnd::Take) => {}
+                    Some(HoldEnd::Fatal) => {
+                        return PushOutcome::Fatal(FatalError {
+                            component: "fake-chain".into(),
+                            reason: "scripted fatal".into(),
+                        });
+                    }
+                    Some(HoldEnd::Panic) => panic!("scripted panic in operator chain"),
+                }
             }
             ChainMode::FatalAtBatch(n) if self.batches_seen == *n => {
                 return PushOutcome::Fatal(FatalError {

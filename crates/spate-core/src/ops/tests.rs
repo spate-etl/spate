@@ -475,7 +475,7 @@ fn decode_rows(frame: &[u8]) -> Vec<Vec<u8>> {
     rows
 }
 
-fn drain_rows(rx: &mut mpsc::Receiver<EncodedChunk>) -> Vec<Vec<u8>> {
+pub(crate) fn drain_rows(rx: &mut mpsc::Receiver<EncodedChunk>) -> Vec<Vec<u8>> {
     let mut rows = Vec::new();
     while let Ok(chunk) = rx.try_recv() {
         rows.extend(decode_rows(&chunk.frame));

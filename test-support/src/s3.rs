@@ -24,6 +24,7 @@ use testcontainers::core::IntoContainerPort;
 use testcontainers::runners::SyncRunner;
 use testcontainers::{Container, ContainerRequest, GenericImage, ImageExt};
 
+use crate::container_exec::run_in;
 use crate::kafka::BROKER_FROM_INSIDE;
 use crate::{container_image, free_ports, http, http_with_headers, selected_lane, started};
 
@@ -48,6 +49,13 @@ const SERVICE: &str = "s3";
 /// Why a Garage store refuses the notification calls: Garage implements no
 /// bucket notification configuration.
 const GARAGE_SENDS_NO_NOTIFICATIONS: &str = "Garage sends no bucket notifications";
+
+/// Why a Garage store refuses the throttling calls: Garage has no request
+/// limit.
+const GARAGE_DOES_NOT_THROTTLE: &str = "Garage has no request limit";
+
+/// The requests a minute a throttling store serves a limited bucket.
+const REQUESTS_A_MINUTE: u32 = 300;
 
 /// A store an S3 lane runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -147,6 +155,8 @@ pub struct S3Store {
     name: Option<String>,
     /// The topic a notifying RGW publishes through, once created.
     topic_arn: Option<String>,
+    /// Whether [`S3Store::start_throttling`] started the store.
+    throttling: bool,
 }
 
 impl fmt::Debug for S3Store {
@@ -157,6 +167,7 @@ impl fmt::Debug for S3Store {
             .field("api", &self.api)
             .field("name", &self.name)
             .field("topic_arn", &self.topic_arn)
+            .field("throttling", &self.throttling)
             .finish()
     }
 }
@@ -180,7 +191,43 @@ impl S3Store {
     /// as [`Store::selected`] does, and as [`container_image`] does.
     pub fn start(network: Option<&str>) -> Result<S3Store, String> {
         let store = Store::selected()?;
-        let request = reachable(store, pinned(store))?;
+        S3Store::launch(store, configured(store, pinned(store)), network)
+    }
+
+    /// Starts the selected store so that [`S3Store::limit_bucket_reads`] can
+    /// limit a bucket.
+    ///
+    /// RustFS takes its limit at start and applies it to every request on
+    /// every bucket. A test's own writes there count toward the 60 requests a
+    /// bucket is served at once.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`S3Store::start`] does, and when the store has no request
+    /// limit.
+    ///
+    /// # Panics
+    ///
+    /// Panics as [`S3Store::start`] does.
+    pub fn start_throttling() -> Result<S3Store, String> {
+        let store = Store::selected()?;
+        let request = match store {
+            Store::Rustfs => rustfs::throttling(pinned(store)),
+            Store::Rgw => rgw::configure(pinned(store)),
+            Store::Garage => return Err(GARAGE_DOES_NOT_THROTTLE.to_owned()),
+        };
+        let mut started = S3Store::launch(store, request, None)?;
+        started.throttling = true;
+        Ok(started)
+    }
+
+    /// Starts `request`, which runs `store`, and waits until it is ready.
+    fn launch(
+        store: Store,
+        request: ContainerRequest<GenericImage>,
+        network: Option<&str>,
+    ) -> Result<S3Store, String> {
+        let request = reachable(store, request)?;
         let name = network.map(|n| format!("{n}-{}", store.lane()));
         let request = match (network, &name) {
             (Some(network), Some(name)) => request.with_network(network).with_container_name(name),
@@ -203,6 +250,7 @@ impl S3Store {
             api,
             name,
             topic_arn: None,
+            throttling: false,
         })
     }
 
@@ -256,6 +304,7 @@ impl S3Store {
             api,
             name: None,
             topic_arn: None,
+            throttling: false,
         };
         match store {
             Store::Rustfs | Store::Garage => {}
@@ -412,6 +461,33 @@ impl S3Store {
         .map(drop)
     }
 
+    /// Limits `bucket` to 300 requests a minute. Ceph RGW counts reads alone
+    /// and answers `503` past the limit. RustFS counts every request and
+    /// answers `429`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the store has no request limit, was not started by
+    /// [`S3Store::start_throttling`], or refuses the limit.
+    pub fn limit_bucket_reads(&self, bucket: &str) -> Result<(), String> {
+        if self.store == Store::Garage {
+            return Err(GARAGE_DOES_NOT_THROTTLE.to_owned());
+        }
+        if !self.throttling {
+            return Err(format!(
+                "{} serves {bucket} without a limit: start it with `start_throttling`",
+                self.store
+            ));
+        }
+        if self.store == Store::Rgw {
+            for command in rgw::limit_reads(bucket) {
+                let what = format!("limit reads of {bucket}");
+                run_in(&self.container, &what, command)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Sends `body` to `path` with `method`, signed with the fixed key pair,
     /// and returns the reply.
     ///
@@ -463,14 +539,21 @@ fn object_store_options(endpoint: &str) -> String {
     )
 }
 
-/// The request running `store` on `image`, with its API port and its readiness
-/// port each mapped to a chosen host port.
-fn reachable(store: Store, image: GenericImage) -> Result<ContainerRequest<GenericImage>, String> {
-    let request = match store {
+/// The request running `store` on `image` with the fixed key pair.
+fn configured(store: Store, image: GenericImage) -> ContainerRequest<GenericImage> {
+    match store {
         Store::Rustfs => rustfs::configure(image),
         Store::Rgw => rgw::configure(image),
         Store::Garage => garage::configure(image),
-    };
+    }
+}
+
+/// `request`, which runs `store`, with the store's API port and its readiness
+/// port each mapped to a chosen host port.
+fn reachable(
+    store: Store,
+    request: ContainerRequest<GenericImage>,
+) -> Result<ContainerRequest<GenericImage>, String> {
     let mut ports = vec![store.container_port()];
     if store.ready_port() != store.container_port() {
         ports.push(store.ready_port());
@@ -540,7 +623,8 @@ mod tests {
                 vec![garage::PORT.tcp(), garage::ADMIN_PORT.tcp()],
             ),
         ] {
-            let request = reachable(store, GenericImage::new("store", "1")).unwrap();
+            let image = GenericImage::new("store", "1");
+            let request = reachable(store, configured(store, image)).unwrap();
             assert_eq!(mapped(&request), ports, "{store}");
         }
     }
@@ -676,6 +760,23 @@ mod tests {
             let err = rgw::topic_arn(refused).unwrap_err();
             assert!(err.contains(refused), "{err}");
         }
+    }
+
+    /// The commands limit reads of the one bucket they name, then turn the
+    /// limit on.
+    #[test]
+    fn the_rgw_limit_is_set_on_the_bucket_then_enabled() {
+        let [set, enable] = rgw::limit_reads("units").map(|command| command.join(" "));
+        assert_eq!(
+            set,
+            "radosgw-admin -n client.rgw.a ratelimit set \
+             --ratelimit-scope=bucket --bucket units --max-read-ops 300"
+        );
+        assert_eq!(
+            enable,
+            "radosgw-admin -n client.rgw.a ratelimit enable \
+             --ratelimit-scope=bucket --bucket units"
+        );
     }
 
     /// The port, readiness path and name RustFS serves and reports under.

@@ -28,7 +28,9 @@ use spate_test_support::{
 /// store that takes its Kafka target through a topic, started without one,
 /// refuses a bucket's notification configuration naming `start_notifying`,
 /// and Garage refuses one, and refuses to start notifying, naming
-/// notifications.
+/// notifications. A store started without throttling refuses to limit a
+/// bucket, naming `start_throttling`, and Garage refuses to limit one or to
+/// start throttling, naming its missing request limit.
 #[test]
 #[ignore = "requires Docker"]
 fn s3_store_round_trips_an_object() {
@@ -74,8 +76,18 @@ fn s3_store_round_trips_an_object() {
             let err = S3Store::start_notifying("no-such-container", 0, "smoke")
                 .expect_err("Garage refuses to start notifying");
             assert!(err.contains("notifications"), "{err}");
+            let err = S3Store::start_throttling().expect_err("Garage refuses to start throttling");
+            assert!(err.contains("request limit"), "{err}");
         }
     }
+    let err = s3_store
+        .limit_bucket_reads(&bucket)
+        .expect_err("a store started without throttling refuses");
+    let reason = match s3_store.store() {
+        Store::Rustfs | Store::Rgw => "start_throttling",
+        Store::Garage => "request limit",
+    };
+    assert!(err.contains(reason), "{err}");
 
     let store = s3_store.client_builder(&bucket).build().unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread()

@@ -1,6 +1,7 @@
 # The `garage` lane: the newest Garage release. The store the
-# spate-object-store container suites and spate-test-support's smoke test boot under
-# `SPATE_S3_LANE=garage` on the `s3-stores` job.
+# spate-object-store container suites, except the throttling suite, and
+# spate-test-support's smoke test boot under `SPATE_S3_LANE=garage` on the
+# `s3-stores` job.
 #
 # Dependabot follows every stable release.
 # ../README.md has the account.

@@ -7,8 +7,8 @@ Each lane is one store at its newest release.
 
 | Lane | Store | Capabilities |
 | --- | --- | --- |
-| `rustfs` | The newest RustFS release. **Primary**: the lane the `containers` job runs, and the default. | `notifications` |
-| `rgw` | The newest Ceph release, running Ceph RGW. | `notifications` |
+| `rustfs` | The newest RustFS release. **Primary**: the lane the `containers` job runs, and the default. | `notifications`, `throttling` |
+| `rgw` | The newest Ceph release, running Ceph RGW. | `notifications`, `throttling` |
 | `garage` | The newest Garage release. | None |
 
 `SPATE_S3_LANE` selects one:
@@ -20,10 +20,10 @@ SPATE_S3_LANE=rustfs cargo xtask integration-test
 `integration-test` leaves out the suites the selected lane's `CAPABILITIES` does
 not declare.
 
-The spate-object-store container suites, spate-kafka's notification suite on a lane
-declaring `notifications`, and spate-test-support's smoke test start the
-selected store through
-`spate_test_support::S3Store`. Every store accepts one fixed access key pair and
+The spate-object-store container suites, with the throttling suite on a lane
+declaring `throttling`, spate-kafka's notification suite on a lane declaring
+`notifications`, and spate-test-support's smoke test start the selected store
+through `spate_test_support::S3Store`. Every store accepts one fixed access key pair and
 region, and refuses unsigned writes, so every client signs. What differs per
 store, such as its credential settings, its S3 port and its readiness check, is
 that store's arm in `spate_test_support::Store`. A lane with no arm there fails
@@ -47,6 +47,10 @@ declares none.
   `S3Store::start_notifying` starts the store inside the broker container's
   network namespace, because the broker advertises `localhost:9093` to other
   containers.
+- `throttling`: the store refuses requests to a bucket past a limit it is given.
+  spate-object-store's `store_throttling` suite runs on the lane.
+  `S3Store::start_throttling` starts the store, and
+  `S3Store::limit_bucket_reads` limits a bucket to 300 requests a minute.
 
 ## RustFS
 
@@ -54,6 +58,11 @@ The image is `rustfs/rustfs`. Its arm sets the key pair through
 `RUSTFS_ACCESS_KEY` and `RUSTFS_SECRET_KEY`, reaches the S3 API on port 9000, and
 waits on `GET /health/ready`. Its notification target comes from the
 `RUSTFS_NOTIFY_*` variables, and a `PUT ?notification` points a bucket at it.
+
+Its request limit comes from the `RUSTFS_API_RATE_LIMIT_*` variables, which it
+reads at start. Each bucket has a limit of its own, which counts every request,
+writes included, and serves 60 at once before the rate applies. A refused
+request is answered `429`.
 
 ## Ceph RGW
 
@@ -75,6 +84,9 @@ persistent topic's queue on its next 30-second scan, so the first notification
 of a topic can take up to 30 seconds to reach the broker. Later ones arrive in
 well under a second.
 
+`S3Store::limit_bucket_reads` runs `radosgw-admin ratelimit` in the container,
+which limits a bucket's reads while RGW runs. A refused read is answered `503`.
+
 The image index carries `linux/amd64` and `linux/arm64`, so the lane runs
 locally on either. CI runs extra lanes on x86_64.
 
@@ -95,9 +107,10 @@ config sets `s3_region` to the suites' region, `replication_factor = 1` and
 changes. The arm reaches the S3 API on port 3900 and waits on `GET /health` on
 the admin API, port 3903, because the S3 API refuses unsigned requests.
 
-Garage implements no bucket notification configuration, so the lane declares no
-capability. `S3Store::start_notifying` and `S3Store::put_bucket_notification`
-refuse a Garage store.
+Garage implements no bucket notification configuration and has no request limit,
+so the lane declares no capability. `S3Store::start_notifying`,
+`S3Store::put_bucket_notification`, `S3Store::start_throttling` and
+`S3Store::limit_bucket_reads` refuse a Garage store.
 
 The image index carries `linux/amd64` and `linux/arm64`, so the lane runs
 locally on either.

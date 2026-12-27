@@ -1507,7 +1507,7 @@ queue's depth, show delivery health without Spate's metrics.
 | AWS S3 | AWS's documentation. CI does not run against AWS. |
 | RustFS | A CI lane runs the Docker-gated suites against the newest release. |
 | Ceph RGW | A CI lane runs the Docker-gated suites against the newest release. A [job location](#bounded-jobs-and-the-job-location) there needs one zone. |
-| Garage | A CI lane runs the Docker-gated suites against the newest release, except the notification suite, since Garage sends no bucket notifications. A [job location](#bounded-jobs-and-the-job-location) there needs `consistency_mode = "consistent"`. |
+| Garage | A CI lane runs the Docker-gated suites against the newest release, except the notification and throttling suites, since Garage sends no bucket notifications and has no request limit. A [job location](#bounded-jobs-and-the-job-location) there needs `consistency_mode = "consistent"`. |
 
 ## Testing
 

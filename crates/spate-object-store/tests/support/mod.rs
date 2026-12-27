@@ -539,14 +539,40 @@ fn notifications_launch(
 /// A notification whose records each create the object of that size under
 /// that key in bucket `b`, with no ETag, so a local file reads unpinned.
 pub(crate) fn notification(objects: &[(&str, u64)]) -> Unit {
-    let records: Vec<serde_json::Value> = objects
-        .iter()
-        .map(|(key, size)| {
+    created(
+        objects
+            .iter()
+            .map(|(key, size)| {
+                serde_json::json!({ "bucket": { "name": "b" }, "object": { "key": key, "size": size } })
+            })
+            .collect(),
+    )
+}
+
+/// A notification that `object` was created in `bucket`, with the ETag the
+/// store reports for it.
+pub(crate) fn notification_of(bucket: &str, object: &object_store::ObjectMeta) -> Unit {
+    let etag = object.e_tag.as_deref().expect("the store reports an ETag");
+    created(vec![serde_json::json!({
+        "bucket": { "name": bucket },
+        "object": {
+            "key": object.location.as_ref(),
+            "size": object.size,
+            "eTag": etag.trim_matches('"'),
+        },
+    })])
+}
+
+/// A notification with an `ObjectCreated:Put` record for each `s3` member.
+fn created(s3: Vec<serde_json::Value>) -> Unit {
+    let records: Vec<serde_json::Value> = s3
+        .into_iter()
+        .map(|s3| {
             serde_json::json!({
                 "eventVersion": "2.1",
                 "eventSource": "aws:s3",
                 "eventName": "ObjectCreated:Put",
-                "s3": { "bucket": { "name": "b" }, "object": { "key": key, "size": size } },
+                "s3": s3,
             })
         })
         .collect();

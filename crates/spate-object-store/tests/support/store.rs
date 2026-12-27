@@ -23,9 +23,20 @@ impl Gateway {
     /// by [`docker_name`]. A write left over from another run's store can
     /// reach this one, which has no bucket of that run's name.
     pub(crate) fn start(name: &str) -> Gateway {
-        let bucket = docker_name(name);
-        let container = S3Store::start(None)
+        let store = S3Store::start(None)
             .expect("start the S3 store (is Docker running? first run pulls the image)");
+        Gateway::over(store, name)
+    }
+
+    /// [`Gateway::start`] with a store that [`Gateway::limit_reads`] can limit.
+    pub(crate) fn start_throttling(name: &str) -> Gateway {
+        let store = S3Store::start_throttling()
+            .expect("start the S3 store (is Docker running? first run pulls the image)");
+        Gateway::over(store, name)
+    }
+
+    fn over(container: S3Store, name: &str) -> Gateway {
+        let bucket = docker_name(name);
         container.create_bucket(&bucket).expect("create the bucket");
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -39,6 +50,25 @@ impl Gateway {
             rt,
             client,
         }
+    }
+
+    /// Limit the bucket's requests, as [`S3Store::limit_bucket_reads`] does.
+    pub(crate) fn limit_reads(&self) {
+        self.container
+            .limit_bucket_reads(&self.bucket)
+            .unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    /// A client that sends each request once and reports the store's answer.
+    pub(crate) fn client_without_retries(&self) -> AmazonS3 {
+        self.container
+            .client_builder(&self.bucket)
+            .with_retry(object_store::RetryConfig {
+                max_retries: 0,
+                ..object_store::RetryConfig::default()
+            })
+            .build()
+            .expect("client builds")
     }
 
     /// The store this gateway runs.

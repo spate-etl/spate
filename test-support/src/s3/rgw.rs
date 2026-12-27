@@ -4,7 +4,7 @@
 
 use testcontainers::{ContainerRequest, GenericImage, ImageExt};
 
-use super::{ACCESS_KEY, BROKER_FROM_INSIDE, SECRET_KEY};
+use super::{ACCESS_KEY, BROKER_FROM_INSIDE, REQUESTS_A_MINUTE, SECRET_KEY};
 
 /// The container port of the S3 API, as the bootstrap's beast frontend sets
 /// it. It is clear of the broker's listeners when RGW joins the broker's
@@ -36,6 +36,25 @@ pub(super) fn configure(image: GenericImage) -> ContainerRequest<GenericImage> {
 /// [`create_topic_body`] once it serves requests.
 pub(super) fn notifying(image: GenericImage) -> ContainerRequest<GenericImage> {
     configure(image)
+}
+
+/// The commands that limit reads of `bucket` to [`REQUESTS_A_MINUTE`]. The
+/// first sets the limit and the second turns it on. RGW applies it while it
+/// runs.
+pub(super) fn limit_reads(bucket: &str) -> [Vec<String>; 2] {
+    let ratelimit = |verb: &str, rest: &[&str]| {
+        ["radosgw-admin", "-n", "client.rgw.a", "ratelimit", verb]
+            .iter()
+            .chain(&["--ratelimit-scope=bucket", "--bucket", bucket])
+            .chain(rest)
+            .map(ToString::to_string)
+            .collect()
+    };
+    let limit = REQUESTS_A_MINUTE.to_string();
+    [
+        ratelimit("set", &["--max-read-ops", &limit]),
+        ratelimit("enable", &[]),
+    ]
 }
 
 /// The form body of the `CreateTopic` call for a persistent topic that

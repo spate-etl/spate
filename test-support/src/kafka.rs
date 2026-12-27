@@ -24,6 +24,7 @@ use testcontainers::core::{CmdWaitFor, ContainerPort, ContainerState, ExecComman
 use testcontainers::runners::SyncRunner;
 use testcontainers::{Container, ContainerRequest, Image, ImageExt, TestcontainersError};
 
+use crate::container_exec::run_in;
 use crate::container_log::{container_output, container_tails, exit_clause};
 use crate::{container_image, free_port, free_ports, selected_lane};
 
@@ -808,13 +809,7 @@ impl KafkaCluster {
     /// Runs `command` on node `node` until it exits, and gives its stdout, or
     /// an error naming `what` with the exit code and both streams.
     fn run(&self, node: i32, what: &str, command: Vec<String>) -> Result<String, String> {
-        let mut exec = self
-            .node(node)
-            .exec(ExecCommand::new(command).with_cmd_ready_condition(CmdWaitFor::exit()))
-            .map_err(|e| format!("{what}: {e}"))?;
-        let stdout = container_output(exec.stdout_to_vec());
-        let stderr = container_output(exec.stderr_to_vec());
-        exec_result(what, exec.exit_code().ok().flatten(), &stdout, &stderr)
+        run_in(self.node(node), what, command)
     }
 
     fn node(&self, node: i32) -> &Container<KafkaBroker> {
@@ -884,24 +879,6 @@ fn report_on_drop(panicking: bool, report: impl FnOnce() -> String) -> Option<St
 /// resolvers answer with a not-found that Redpanda keeps for up to an hour.
 fn no_upstream_dns(host: &mut HostConfig) {
     host.dns = Some(vec![NO_UPSTREAM.to_owned()]);
-}
-
-/// What a command `what` names gives once it ends with `code`: its stdout on
-/// 0, otherwise an error with the code and both streams.
-fn exec_result(
-    what: &str,
-    code: Option<i64>,
-    stdout: &str,
-    stderr: &str,
-) -> Result<String, String> {
-    if code == Some(0) {
-        return Ok(stdout.to_owned());
-    }
-    let heading = code.map_or_else(
-        || format!("{what}: no exit code"),
-        |code| format!("{what}: exit code {code}"),
-    );
-    Err(with_tails(&heading, what, stdout, stderr))
 }
 
 /// One node's part of [`KafkaCluster::report`].
@@ -1355,28 +1332,6 @@ mod tests {
                 dns: Some(vec!["127.0.0.1".to_owned()]),
                 ..HostConfig::default()
             }
-        );
-    }
-
-    /// A command that exits 0 gives its stdout. Any other code, or none, is an
-    /// error naming the command, the code and both streams.
-    #[test]
-    fn a_command_exit_decides_its_result() {
-        assert_eq!(
-            exec_result("move t/0 to Redpanda node 1", Some(0), "out", "err"),
-            Ok("out".to_owned())
-        );
-        let tails = "---- last 200 lines of move t/0 to Redpanda node 1 stdout ----\nout\n\
-                     ---- last 200 lines of move t/0 to Redpanda node 1 stderr ----\nerr";
-        assert_eq!(
-            exec_result("move t/0 to Redpanda node 1", Some(1), "out", "err"),
-            Err(format!("move t/0 to Redpanda node 1: exit code 1\n{tails}"))
-        );
-        assert_eq!(
-            exec_result("move t/0 to Redpanda node 1", None, "out", "err"),
-            Err(format!(
-                "move t/0 to Redpanda node 1: no exit code\n{tails}"
-            ))
         );
     }
 

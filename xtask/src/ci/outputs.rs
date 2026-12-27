@@ -51,6 +51,11 @@ pub(crate) struct Lane {
 /// [`Capability::Notifications`].
 pub(crate) const NOTIFICATION_SUITE: &str = "package(spate-kafka) & binary(feed_notifications)";
 
+/// The nextest filterset of the suite that reads from a store refusing
+/// requests past its limit, which runs only on a store declaring
+/// [`Capability::Throttling`].
+pub(crate) const THROTTLING_SUITE: &str = "package(spate-object-store) & binary(store_throttling)";
+
 /// One `strategy.matrix.include` entry of the S3 store tier: a lane, and the
 /// nextest filterset selecting the store tests its store supports.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -62,9 +67,14 @@ pub(crate) struct StoreLane {
 impl StoreLane {
     /// The entry for `lane`, whose store has `capabilities`.
     pub(crate) fn new(lane: &str, capabilities: &[Capability]) -> StoreLane {
-        let mut filter = String::from(
-            "package(spate-object-store) | (package(spate-test-support) & binary(containers) \
-             & test(=s3_store_round_trips_an_object))",
+        let source = if capabilities.contains(&Capability::Throttling) {
+            "package(spate-object-store)".to_owned()
+        } else {
+            format!("(package(spate-object-store) & !({THROTTLING_SUITE}))")
+        };
+        let mut filter = format!(
+            "{source} | (package(spate-test-support) & binary(containers) \
+             & test(=s3_store_round_trips_an_object))"
         );
         if capabilities.contains(&Capability::Notifications) {
             filter.push_str(&format!(" | ({NOTIFICATION_SUITE})"));
@@ -272,16 +282,30 @@ mod tests {
         );
     }
 
-    /// A store without notifications drops the notification suite from its
-    /// lane, so the lane reports no failure for a store that cannot publish.
+    /// A store drops the notification suite from its lane without
+    /// `notifications` and the throttling suite without `throttling`, so the
+    /// lane reports no failure for what its store cannot do.
     #[test]
-    fn a_store_lane_filter_runs_the_notification_suite_only_with_notifications() {
-        let base = "package(spate-object-store) | (package(spate-test-support) & binary(containers) \
-                    & test(=s3_store_round_trips_an_object))";
-        assert_eq!(StoreLane::new("plain", &[]).filter, base);
+    fn a_store_lane_filter_runs_only_the_suites_its_store_declares() {
+        let smoke = "(package(spate-test-support) & binary(containers) \
+                     & test(=s3_store_round_trips_an_object))";
+        let source = "package(spate-object-store)";
+        let unthrottled = "(package(spate-object-store) \
+                           & !(package(spate-object-store) & binary(store_throttling)))";
+        let notifications = "(package(spate-kafka) & binary(feed_notifications))";
+        let filter = |capabilities: &[Capability]| StoreLane::new("any", capabilities).filter;
+        assert_eq!(filter(&[]), format!("{unthrottled} | {smoke}"));
         assert_eq!(
-            StoreLane::new("notifying", &[Capability::Notifications]).filter,
-            format!("{base} | (package(spate-kafka) & binary(feed_notifications))")
+            filter(&[Capability::Notifications]),
+            format!("{unthrottled} | {smoke} | {notifications}")
+        );
+        assert_eq!(
+            filter(&[Capability::Throttling]),
+            format!("{source} | {smoke}")
+        );
+        assert_eq!(
+            filter(&[Capability::Notifications, Capability::Throttling]),
+            format!("{source} | {smoke} | {notifications}")
         );
     }
 
@@ -327,11 +351,16 @@ mod tests {
     }
 
     /// Each binary and test a store lane's filter names exists in its
-    /// package, so a renamed suite or test cannot leave the lane in silence.
+    /// package, and so does the suite the local command leaves out, so a renamed suite or test cannot leave the lane in silence.
     #[test]
     fn a_store_lane_filter_names_only_suites_and_tests_that_exist() {
         let root = crate::repo_root().unwrap();
-        let filter = StoreLane::new("any", &[Capability::Notifications]).filter;
+        let filter = [
+            StoreLane::new("any", &[]).filter,
+            StoreLane::new("any", &[Capability::Notifications, Capability::Throttling]).filter,
+            THROTTLING_SUITE.to_owned(),
+        ]
+        .join(" | ");
         let inside = |clause: &str, predicate: &str| {
             clause
                 .split_once(predicate)

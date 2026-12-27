@@ -180,20 +180,21 @@ mod tests {
         );
     }
 
-    /// The `rgw` lane declares `notifications`, so its leg runs the
-    /// notification suite. A missing or misspelt `CAPABILITIES` file drops
+    /// The `rgw` lane declares `notifications` and `throttling`, so its leg
+    /// runs both suites. A missing or misspelt word in `CAPABILITIES` drops
     /// that suite from the leg and leaves it green.
     #[test]
-    fn the_rgw_lane_runs_the_notification_suite() {
+    fn the_rgw_lane_runs_the_notification_and_throttling_suites() {
         use super::outputs::StoreLane;
         use crate::checks::container_image::Capability;
 
         let root = crate::repo_root().unwrap();
         let lanes = super::extra_lanes(&root).unwrap();
         assert!(
-            lanes
-                .s3
-                .contains(&StoreLane::new("rgw", &[Capability::Notifications])),
+            lanes.s3.contains(&StoreLane::new(
+                "rgw",
+                &[Capability::Notifications, Capability::Throttling]
+            )),
             "{:?}",
             lanes.s3
         );
@@ -211,7 +212,8 @@ mod tests {
     }
 
     /// The `garage` lane declares no capability, so its leg leaves out the
-    /// notification suite: Garage sends no bucket notifications.
+    /// notification and throttling suites: Garage sends no bucket
+    /// notifications and has no request limit.
     #[test]
     fn the_garage_lane_declares_no_capability() {
         use super::outputs::StoreLane;

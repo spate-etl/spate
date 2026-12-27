@@ -29,7 +29,7 @@ use crate::run::{self, Error, Outcome, Step};
 pub(crate) use lint::TidyCheck;
 
 use crate::ci::Scope;
-use crate::ci::outputs::{NOTIFICATION_SUITE, primary_broker_suites};
+use crate::ci::outputs::{NOTIFICATION_SUITE, THROTTLING_SUITE, primary_broker_suites};
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
@@ -745,6 +745,9 @@ fn integration_test(capabilities: &[Capability], primary_broker: bool) -> Step<'
     if !capabilities.contains(&Capability::Notifications) {
         left_out.push(NOTIFICATION_SUITE.to_owned());
     }
+    if !capabilities.contains(&Capability::Throttling) {
+        left_out.push(THROTTLING_SUITE.to_owned());
+    }
     if !primary_broker {
         left_out.push(primary_broker_suites());
     }
@@ -763,19 +766,30 @@ mod tests {
     use crate::Cli;
     use crate::checks::container_image::Capability;
 
-    /// A selected S3 store without notifications runs every Docker-gated
-    /// suite but the notification suite, and one with them runs all.
+    /// A selected S3 store runs every Docker-gated suite but those needing a
+    /// capability it does not declare, and one with every capability runs all.
     #[test]
     fn integration_test_leaves_out_the_suites_a_lane_does_not_declare() {
         let all = "cargo nextest run --profile docker --workspace --all-features --locked \
                    --run-ignored ignored-only";
         assert_eq!(
-            super::integration_test(&[Capability::Notifications], true).display(),
+            super::integration_test(&[Capability::Notifications, Capability::Throttling], true)
+                .display(),
             all
+        );
+        let notifications = "not (package(spate-kafka) & binary(feed_notifications))";
+        let throttling = "not (package(spate-object-store) & binary(store_throttling))";
+        assert_eq!(
+            super::integration_test(&[Capability::Throttling], true).display(),
+            format!("{all} -E '{notifications}'")
+        );
+        assert_eq!(
+            super::integration_test(&[Capability::Notifications], true).display(),
+            format!("{all} -E '{throttling}'")
         );
         assert_eq!(
             super::integration_test(&[], true).display(),
-            format!("{all} -E 'not (package(spate-kafka) & binary(feed_notifications))'")
+            format!("{all} -E '{notifications} & {throttling}'")
         );
     }
 
@@ -788,13 +802,15 @@ mod tests {
         let broker = "not ((package(spate-kafka) & (binary(feed_leader_move) | binary(feed_notifications) \
                       | binary(tls_system_ca) | binary(tls_root_ca))) | (package(spate) & binary(e2e_leader_move)))";
         assert_eq!(
-            super::integration_test(&[Capability::Notifications], false).display(),
+            super::integration_test(&[Capability::Notifications, Capability::Throttling], false)
+                .display(),
             format!("{all} -E '{broker}'")
         );
         assert_eq!(
             super::integration_test(&[], false).display(),
             format!(
-                "{all} -E 'not (package(spate-kafka) & binary(feed_notifications)) & {broker}'"
+                "{all} -E 'not (package(spate-kafka) & binary(feed_notifications)) \
+                 & not (package(spate-object-store) & binary(store_throttling)) & {broker}'"
             )
         );
     }

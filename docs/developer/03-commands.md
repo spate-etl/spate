@@ -186,6 +186,7 @@ SPATE_CLICKHOUSE_LANE=stable cargo xtask integration-test
 ```
 
 When the selected S3 store declares no notifications, the command leaves out the notification suite.
+When it declares no throttling, the command leaves out the throttling suite.
 When the selected Kafka broker is not the primary one, it leaves out the suites that run only on the primary broker.
 See [`ci/README.md`](repo:ci/README.md) for the services, their lanes and what CI runs of each.
 

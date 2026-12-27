@@ -72,7 +72,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
    wins: to customize the log format or filter, call `spate::telemetry::init`
    yourself *before* building the pipeline (the demos use `Pretty`). A host
    process that installed its own global `tracing` subscriber first keeps it
-   the same way.
+   the same way. In both formats, `telemetry::init` cuts a text value longer
+   than 8,192 characters to its first and last 4,096, with `…` between. This
+   covers the message and the fields of every line, the application's own
+   included. The length of the whole line has no limit. To log longer values,
+   install your own subscriber.
 2. **The metrics exporter** — installed from the config's `metrics` section.
    A host process that installed its own metrics recorder first keeps it. The
    builder logs a warning, Spate's series go to that recorder, and `/metrics`

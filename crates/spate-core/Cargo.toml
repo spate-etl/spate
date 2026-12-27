@@ -37,6 +37,7 @@ rustls-native-certs = { workspace = true, optional = true }
 rustls-pki-types = { workspace = true, optional = true }
 rustls-webpki = { workspace = true, optional = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
 serde_path_to_error = { workspace = true }
 serde_yaml = { workspace = true }
 thiserror = { workspace = true }
@@ -54,7 +55,6 @@ proptest = { workspace = true }
 # Exercises `tls_rejection!` and `tls_reason!`, which expand against the
 # caller's rustls.
 rustls = { workspace = true }
-serde_json = { workspace = true }
 spate-bench = { workspace = true }
 spate-test-support = { workspace = true, features = ["descriptors"] }
 tempfile = { workspace = true }

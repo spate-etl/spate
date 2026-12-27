@@ -68,9 +68,9 @@ impl StoreLane {
     /// The entry for `lane`, whose store has `capabilities`.
     pub(crate) fn new(lane: &str, capabilities: &[Capability]) -> StoreLane {
         let source = if capabilities.contains(&Capability::Throttling) {
-            "package(spate-object-store)"
+            "package(spate-object-store)".to_owned()
         } else {
-            "(package(spate-object-store) & !binary(store_throttling))"
+            format!("(package(spate-object-store) & !({THROTTLING_SUITE}))")
         };
         let mut filter = format!(
             "{source} | (package(spate-test-support) & binary(containers) \
@@ -290,7 +290,8 @@ mod tests {
         let smoke = "(package(spate-test-support) & binary(containers) \
                      & test(=s3_store_round_trips_an_object))";
         let source = "package(spate-object-store)";
-        let unthrottled = "(package(spate-object-store) & !binary(store_throttling))";
+        let unthrottled = "(package(spate-object-store) \
+                           & !(package(spate-object-store) & binary(store_throttling)))";
         let notifications = "(package(spate-kafka) & binary(feed_notifications))";
         let filter = |capabilities: &[Capability]| StoreLane::new("any", capabilities).filter;
         assert_eq!(filter(&[]), format!("{unthrottled} | {smoke}"));

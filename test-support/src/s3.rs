@@ -24,7 +24,8 @@ use testcontainers::core::IntoContainerPort;
 use testcontainers::runners::SyncRunner;
 use testcontainers::{Container, ContainerRequest, GenericImage, ImageExt};
 
-use crate::kafka::{BROKER_FROM_INSIDE, run_in};
+use crate::container_exec::run_in;
+use crate::kafka::BROKER_FROM_INSIDE;
 use crate::{container_image, free_ports, http, http_with_headers, selected_lane, started};
 
 /// The access key id every store accepts.

@@ -20,10 +20,10 @@ SPATE_S3_LANE=rustfs cargo xtask integration-test
 `integration-test` leaves out the suites the selected lane's `CAPABILITIES` does
 not declare.
 
-The spate-object-store container suites, spate-kafka's notification suite on a lane
-declaring `notifications`, and spate-test-support's smoke test start the
-selected store through
-`spate_test_support::S3Store`. Every store accepts one fixed access key pair and
+The spate-object-store container suites, with the throttling suite on a lane
+declaring `throttling`, spate-kafka's notification suite on a lane declaring
+`notifications`, and spate-test-support's smoke test start the selected store
+through `spate_test_support::S3Store`. Every store accepts one fixed access key pair and
 region, and refuses unsigned writes, so every client signs. What differs per
 store, such as its credential settings, its S3 port and its readiness check, is
 that store's arm in `spate_test_support::Store`. A lane with no arm there fails
@@ -60,9 +60,9 @@ waits on `GET /health/ready`. Its notification target comes from the
 `RUSTFS_NOTIFY_*` variables, and a `PUT ?notification` points a bucket at it.
 
 Its request limit comes from the `RUSTFS_API_RATE_LIMIT_*` variables, which it
-reads at start. The limit covers every request to every bucket, writes included,
-and serves 60 at once before the rate applies. A refused request is answered
-`429`.
+reads at start. Each bucket has a limit of its own, which counts every request,
+writes included, and serves 60 at once before the rate applies. A refused
+request is answered `429`.
 
 ## Ceph RGW
 

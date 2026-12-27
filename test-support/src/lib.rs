@@ -15,6 +15,8 @@ mod avro;
 #[cfg(feature = "cargo")]
 mod cargo;
 mod child;
+#[cfg(feature = "kafka")]
+mod container_exec;
 #[cfg(any(feature = "kafka", feature = "container"))]
 mod container_log;
 #[cfg(any(feature = "kafka", feature = "container"))]

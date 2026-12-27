@@ -244,10 +244,11 @@ deleted work, retry or dead-letter topic (see
 One worker at a time reads each partition of the work and retry topics, so the
 two partition counts bound how many workers read at once:
 
-- while no worker in the group sets a non-empty `client.rack`, the bound is the
-  larger of the two counts;
-- once any worker sets one, in either `rdkafka` map, the bound is the sum of the
-  two counts, because the two topics' partitions can go to different workers.
+- if no worker in the group sets a non-empty `client.rack`, or the two counts
+  are equal, the bound is the larger count;
+- if any worker sets one, in either `rdkafka` map, and the counts differ, the
+  two topics' partitions can go to different workers. The number of workers
+  that read can then reach the sum of the two counts.
 
 Create the retry topic with no more partitions than the work topic. If it has
 more and no worker sets `client.rack`, a group with more workers than the work

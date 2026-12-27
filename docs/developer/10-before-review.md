@@ -85,7 +85,34 @@ When a change elsewhere makes a sentence there wrong, correct that sentence and 
 See [`changelog.d/README.md`](repo:changelog.d/README.md) for when a change carries a fragment, and when a `Changelog: none` line instead.
 The review reads the fragment's scope against the diff.
 A breaking change's fragment opens with `**Breaking:**`, and the pull request template's semver box has to match it.
-[Compatibility](../user-guide/07-reference/compatibility.mdx) says which changes are breaking.
+
+### Choose the breaking marker
+
+Mark a change when it breaks something that the last release documented.
+[Compatibility](../user-guide/07-reference/compatibility.mdx) states what a release keeps, and it decides each case.
+
+1. Read what `cargo xtask semver-checks --against-registry` lists for the crates you changed.
+   A break in a public item needs the marker.
+   Do not rely on its exit code: the command exits 0 while any pending fragment has the marker.
+   A changed type alias, such as a boxed closure that takes a new argument, is not in the listing.
+2. Search the last release's docs for each key, value, default, metric and behavior you changed:
+
+   ```sh
+   git grep -n 'pinning' "$(git describe --tags --abbrev=0 --match 'v[0-9]*')" -- docs crates
+   ```
+
+3. If those docs state what your change breaks, open the fragment with the marker.
+   If they do not, leave the marker out, and say in the last paragraph who has to act.
+
+`CHANGELOG.md` marks all four of these changes, because an earlier rule marked more than this one does.
+The table gives the answer under this rule.
+
+| Change | Breaking | Reason |
+| --- | --- | --- |
+| Three engine metrics take new names (#2305) | Yes | `docs/METRICS.md` listed the old names. |
+| `pipeline.pinning` takes `none` in place of `off` (#2385) | Yes | The configuration reference gave `off` as a value and as the default. |
+| A schema registry `url` with a query fails at load (#2713) | No | The docs asked for a base URL, and the client never sent the query. |
+| The Kafka source applies `topic.auto.offset.reset` (#1274) | No | The docs named only `auto.offset.reset`, and the source ignored the prefixed key. |
 
 ## Write the body
 

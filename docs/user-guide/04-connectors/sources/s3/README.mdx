@@ -1169,19 +1169,21 @@ first object and, for a unit of several, how many it holds. A failed run returns
 its error, so a binary that returns it from `main()` exits non-zero, and the
 next run resumes after the checkpoint.
 
-When a listing page or a step at the job location fails for a reason that can
-clear, such as throttling or a lost connection, the lister tries it again, up to
-eight attempts in all. The waits between attempts are the ones an object read
-uses. The first is up to 200 ms and each doubles to at most 5 s, shortened at
-random by up to a fifth. Within each attempt `object_store` makes its own
-retries. Each failed attempt but the last logs a WARN. The eighth failure fails
-the run, and the error names the request and the count. A refusal, such as an
-`AccessDenied`, fails the run at once.
+When a listing page or a step at the job location fails, the lister tries it
+again, up to eight attempts in all. The waits between attempts are the ones an
+object read uses. The first is up to 200 ms and each doubles to at most 5 s,
+shortened at random by up to a fifth. Within each attempt `object_store` makes
+its own retries. Each failed attempt but the last logs a WARN. The eighth
+failure fails the run, and the error names the request and the count.
+
+A `401` or `403`, a listing answered `404`, and a TLS rejection fail the run at
+once. Any other error is retried, including one that cannot clear, such as the
+redirect a bucket in another region answers with.
 
 A page asked for again carries the same continuation token, so the listing goes
 on from where it was. A store that answers every request with a throttling error
 fails the run after about 40 seconds. A store that accepts connections and never
-answers can hold one request for about 28 minutes. A `file://` listing gets one
+answers can hold one request for about 24 minutes. A `file://` listing gets one
 attempt.
 
 The lister adds no timeout of its own. A publish waits as long as its

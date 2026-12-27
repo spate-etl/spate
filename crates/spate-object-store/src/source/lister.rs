@@ -53,8 +53,8 @@ pub(crate) const CHECKPOINT_EVERY: usize = 1000;
 /// retryable before the run fails.
 pub(crate) const LISTER_PUBLISH_ATTEMPTS: u32 = 5;
 
-/// The lister's first wait before it publishes a rejected unit again: the
-/// crate's [`RETRY_BASE`](crate::source::fetch::RETRY_BASE).
+/// The lister's first wait before it publishes a rejected unit again, or
+/// sends a failed store request again: the crate's [`RETRY_BASE`](crate::source::fetch::RETRY_BASE).
 pub(crate) const LISTER_RETRY_BASE: Duration = super::fetch::RETRY_BASE;
 
 /// One lister run over a listing prefix.
@@ -123,9 +123,9 @@ impl Lister {
     /// marker, holding an id fresh to this run, once the feed has confirmed
     /// every unit and the last checkpoint is written. A unit the feed rejects
     /// as retryable is published again in its place, up to
-    /// [`LISTER_PUBLISH_ATTEMPTS`] times. A listing page and a request at the
-    /// location that fail as retryable are sent again, up to [`MAX_ATTEMPTS`]
-    /// times each.
+    /// [`LISTER_PUBLISH_ATTEMPTS`] times. A listing page and a step at the
+    /// location that fail as retryable get up to [`MAX_ATTEMPTS`] attempts
+    /// each.
     ///
     /// # Errors
     ///
@@ -3383,6 +3383,30 @@ mod tests {
             assert_eq!(err.class(), ErrorClass::Fatal, "{err}");
             assert_eq!(heads.queries().len(), 1, "{status}");
         }
+    }
+
+    /// Pins that a page whose decode failed after the connector took a key out
+    /// of it publishes that key once when it is asked for again.
+    #[test]
+    fn a_key_taken_out_of_a_failed_page_is_published_once() {
+        let good = list_page(&[("data/a", 7), ("data/a//b", 7)], None);
+        // `data/a`'s time does not parse, so `object_store` refuses the page
+        // after the connector took `data/a//b` out of it.
+        let bad = good.replacen("<LastModified>", "<LastModified>x", 1);
+        let (url, heads) = spate_test_support::interrupted_listing_server(
+            vec![good],
+            "200 OK",
+            Box::leak(bad.into_boxed_str()),
+        );
+        let (feed, script) = spate_test::scripted_feed();
+        runtime()
+            .block_on(lister_at(&url, Arc::new(feed)).run())
+            .unwrap();
+        assert_eq!(heads.queries().len(), 2);
+        assert_eq!(
+            members(&script.published()),
+            [vec!["data/a//b"], vec!["data/a"]]
+        );
     }
 
     /// Pins that each request the lister sends to its location is sent again

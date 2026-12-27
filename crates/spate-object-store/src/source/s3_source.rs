@@ -21,10 +21,9 @@ use crate::source::metrics::S3SourceMetrics;
 use crate::source::split::Packing;
 use crate::source::unit::Scope;
 use crate::source::unit_reader::{LaneParts, UNITS_HELD, UnitReader};
-use crate::{BuiltStore, StoreSpec, UnaddressableKeys};
+use crate::{BuiltStore, StoreSpec};
 use futures_util::FutureExt as _;
 use object_store::aws::AmazonS3ConfigKey;
-use object_store::list::PaginatedListStore;
 use object_store::{ObjectStore, ObjectStoreScheme};
 use spate_core::clock::tokio::{SharedClock, SystemClock};
 use spate_core::config::{ComponentConfig, ConfigError, FeedSection, SectionPath, redact};
@@ -371,9 +370,9 @@ impl S3Source {
     /// A run that fails writes none, except when the marker's write reached
     /// the store and its reply was lost. A unit the feed rejects as retryable
     /// is published again, up to five attempts, after a wait from 200 ms that
-    /// doubles each attempt. A listing page of an S3 store and a request at the
-    /// job location that fail as retryable get up to eight attempts, on the
-    /// waits of an object read.
+    /// doubles each attempt. A listing page of an S3 store and a step at the job
+    /// location that fail as retryable get up to eight attempts, on the waits
+    /// of an object read.
     ///
     /// Blocks the calling thread on the I/O handle until the run ends, so it
     /// is called from a plain thread outside any Tokio runtime context, such
@@ -491,14 +490,15 @@ impl S3Source {
             ));
         }
         let make_framer = Arc::clone(&self.framer);
-        let DataStore {
+        let BuiltStore {
             store,
             prefix,
             pages,
             unaddressable,
             bucket: _,
-            resume,
+            resumable: resume,
         } = self.data_store()?;
+        let store: Arc<dyn ObjectStore> = Arc::from(store);
         let delimiter = make_framer().resync_delimiter();
         let location = match location {
             Some(location) => Some((self.location_store(&location)?, location)),
@@ -533,7 +533,7 @@ impl S3Source {
 impl S3Source {
     /// The store the source reads: the injected one, or one built from
     /// `config.url`.
-    fn data_store(&mut self) -> Result<DataStore, SourceError> {
+    fn data_store(&mut self) -> Result<BuiltStore, SourceError> {
         let url = parse(&self.config.url)?;
         Ok(match self.store.take() {
             // Injected store: the URL still names the listing prefix, and the
@@ -547,27 +547,17 @@ impl S3Source {
                     .flatten();
                 // A `file://` URL stands for `LocalFileSystem`, whose offset
                 // listing walks unsorted.
-                let resume = url.scheme() != "file";
-                DataStore {
-                    store,
+                let resumable = url.scheme() != "file";
+                BuiltStore {
+                    store: Box::new(store),
                     prefix: path,
                     pages: None,
                     unaddressable: None,
                     bucket,
-                    resume,
+                    resumable,
                 }
             }
-            None => {
-                let built = self.store_named(&url, redact::url(&self.config.url))?;
-                DataStore {
-                    store: Arc::from(built.store),
-                    prefix: built.prefix,
-                    pages: built.pages,
-                    unaddressable: built.unaddressable,
-                    bucket: built.bucket,
-                    resume: built.resumable,
-                }
-            }
+            None => self.store_named(&url, redact::url(&self.config.url))?,
         })
     }
 
@@ -723,14 +713,15 @@ impl Source for S3Source {
                          in one process",
             ));
         };
-        let DataStore {
+        let BuiltStore {
             store,
             prefix,
             pages,
             unaddressable,
             bucket,
-            resume,
+            resumable: resume,
         } = self.data_store()?;
+        let store: Arc<dyn ObjectStore> = Arc::from(store);
         let (units, origin) = units_held(self.units_held, ctx.threads);
         tracing::info!(
             units_held = units.get(),
@@ -1049,26 +1040,10 @@ fn store_named_with(
         .map_err(|e| SourceError::fatal(format!("building the object store for {named}: {e}")))
 }
 
-/// The store the source reads, and what a lister and a notification need to
-/// know about it.
-struct DataStore {
-    store: Arc<dyn ObjectStore>,
-    /// The listing prefix within `store`.
-    prefix: object_store::path::Path,
-    /// `store`'s client, listing one page per call; `None` for a `file://` or
-    /// injected store.
-    pages: Option<Arc<dyn PaginatedListStore>>,
-    /// The keys `store`'s client takes out of listings.
-    unaddressable: Option<UnaddressableKeys>,
-    /// The bucket a notification's objects must be in.
-    bucket: Option<String>,
-    /// Whether a lister can resume over `store`.
-    resume: bool,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::UnaddressableKeys;
     use crate::source::{error, location, test_servers, testutil};
     use crate::testutil::{map, source_naming, unread};
     use spate_core::error::ErrorClass;

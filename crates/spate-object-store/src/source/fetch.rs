@@ -212,8 +212,8 @@ pub(crate) struct FetcherParams {
     pub(crate) origin: Origin,
 }
 
-/// How many attempts one object GET, listing page or lister request at the
-/// job location gets before escalating. Failing fast (a
+/// How many attempts one object GET, listing page or lister step at the job
+/// location gets before escalating. Failing fast (a
 /// poisoned unit) beats a backfill wedged invisibly in an endless retry loop.
 pub(crate) const MAX_ATTEMPTS: u32 = 8;
 /// The first step of the crate's retry schedules.

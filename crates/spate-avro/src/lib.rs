@@ -19,8 +19,9 @@
 //! schema is cached or the fetch fails for good. The thread polls none of
 //! its lanes during this wait. The wait does not engage backpressure, so it
 //! raises no pause at the source. The replay drops and duplicates no record.
-//! A batch still held when a shutdown starts to drain is not acknowledged, so
-//! it replays after a restart.
+//! A batch still held when a shutdown starts to drain, or when a revocation
+//! takes its partition, is not acknowledged. It replays after a restart or on
+//! the partition's next owner.
 //!
 //! Ids the registry cannot serve are negatively cached (with a TTL) and
 //! handled by the deserializer's `ErrorPolicy` like any other poison

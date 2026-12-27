@@ -267,6 +267,9 @@ pub(crate) fn classify_poison(e: &object_store::Error) -> super::lane_ctx::Poiso
 mod tests {
     use super::*;
     use crate::source::{lane_ctx, test_servers};
+    use object_store::client::{
+        HttpClient, HttpConnector, HttpError, HttpRequest, HttpResponse, HttpService,
+    };
 
     /// The text `object_store` writes between the request it sent and the
     /// failure status and response body the store answered.
@@ -345,73 +348,109 @@ mod tests {
         }
     }
 
-    #[test]
-    fn object_level_failures_classify_as_poison_not_pipeline_fatal() {
+    /// Pins what each `object_store` error does to a read: it is retried, it
+    /// poisons its one object, or it fails the pipeline. On a notification
+    /// unit naming no version, a failed precondition alone is an overwrite.
+    ///
+    /// The enum is non-exhaustive, so a variant upstream adds needs a row by
+    /// hand.
+    #[tokio::test]
+    async fn each_store_error_is_retried_poison_or_pipeline_fatal() {
+        use lane_ctx::PoisonKind::{EtagDrift, NotFound};
         use object_store::Error as E;
-        let src = || "boom".into();
-        // (error, non-retryable?, pipeline-fatal?)
-        let table: Vec<(E, bool, bool)> = vec![
-            // One object's fact: deleted after planning / overwritten
-            // under the pin. Poison, never pipeline-fatal.
+        let source = || "boom".into();
+        let path = || "k".to_owned();
+        let task = spate_core::task::spawn("aborted", std::future::pending::<()>());
+        task.abort();
+        let aborted = task.await.unwrap_err();
+        // The class, whether it is pipeline-fatal, and the poison it leaves.
+        let retried = (ErrorClass::Retryable, false, None);
+        let poison = |kind| (ErrorClass::Fatal, false, Some(kind));
+        let pipeline_fatal = (ErrorClass::Fatal, true, None);
+        let rows = [
+            (
+                E::Generic {
+                    store: "S3",
+                    source: source(),
+                },
+                retried,
+            ),
+            (E::JoinError { source: aborted }, retried),
             (
                 E::NotFound {
-                    path: "k".into(),
-                    source: src(),
+                    path: path(),
+                    source: source(),
                 },
-                true,
-                false,
+                poison(NotFound),
+            ),
+            (
+                E::AlreadyExists {
+                    path: path(),
+                    source: source(),
+                },
+                poison(EtagDrift),
             ),
             (
                 E::Precondition {
-                    path: "k".into(),
-                    source: src(),
+                    path: path(),
+                    source: source(),
                 },
-                true,
-                false,
+                poison(EtagDrift),
             ),
-            // Holds for every object on every instance: pipeline-fatal.
+            (
+                E::NotModified {
+                    path: path(),
+                    source: source(),
+                },
+                poison(EtagDrift),
+            ),
+            (
+                E::InvalidPath {
+                    source: object_store::path::Path::parse("a//b").unwrap_err(),
+                },
+                pipeline_fatal,
+            ),
+            (E::NotSupported { source: source() }, pipeline_fatal),
+            (
+                E::NotImplemented {
+                    operation: "get".to_owned(),
+                    implementer: "S3".to_owned(),
+                },
+                pipeline_fatal,
+            ),
             (
                 E::PermissionDenied {
-                    path: "k".into(),
-                    source: src(),
+                    path: path(),
+                    source: source(),
                 },
-                true,
-                true,
+                pipeline_fatal,
             ),
             (
                 E::Unauthenticated {
-                    path: "k".into(),
-                    source: src(),
+                    path: path(),
+                    source: source(),
                 },
-                true,
-                true,
+                pipeline_fatal,
             ),
             (
                 E::UnknownConfigurationKey {
-                    store: "s3",
-                    key: "nope".into(),
+                    store: "S3",
+                    key: "nope".to_owned(),
                 },
-                true,
-                true,
-            ),
-            // Transient transport trouble: retried in place, escalating
-            // to poison only when the budget runs out.
-            (
-                E::Generic {
-                    store: "s3",
-                    source: src(),
-                },
-                false,
-                false,
+                pipeline_fatal,
             ),
         ];
-        for (e, non_retryable, fatal) in &table {
+        for (e, verdict) in rows {
+            let class = classify_store_error(&e);
+            let fatal = is_pipeline_fatal(&e);
+            let poisons = class == ErrorClass::Fatal && !fatal;
+            let kind = poisons.then(|| classify_poison(&e));
+            assert_eq!((class, fatal, kind), verdict, "{e:?}");
             assert_eq!(
-                classify_store_error(e) != super::ErrorClass::Retryable,
-                *non_retryable,
-                "classify_store_error({e})"
+                is_overwrite(&e, &notification(None)),
+                matches!(e, E::Precondition { .. }),
+                "{e:?}"
             );
-            assert_eq!(is_pipeline_fatal(e), *fatal, "is_pipeline_fatal({e})");
         }
     }
 
@@ -537,26 +576,58 @@ mod tests {
         }
     }
 
-    /// The error of a read the store answers with `status`.
-    async fn answered(status: &'static str) -> object_store::Error {
-        let url = test_servers::reply_server(status, test_servers::ACCESS_DENIED);
-        get_error(&test_servers::store_at(&url)).await
+    /// A client that gets this status in answer to every request, in process.
+    #[derive(Clone, Copy, Debug)]
+    struct Answers(u16);
+
+    impl HttpConnector for Answers {
+        fn connect(&self, _: &object_store::ClientOptions) -> object_store::Result<HttpClient> {
+            Ok(HttpClient::new(*self))
+        }
     }
 
-    /// A 401 or 403 under wrapper links is `Fatal` and pipeline-fatal, as a
-    /// read refused mid-stream or an S3 Express session arrives. A wrapped 404
-    /// stays `Retryable`.
-    #[tokio::test]
-    async fn a_refused_status_is_read_from_any_wrapped_request() {
-        for (status, class, fatal) in [
-            ("403 Forbidden", ErrorClass::Fatal, true),
-            ("401 Unauthorized", ErrorClass::Fatal, true),
-            ("404 Not Found", ErrorClass::Retryable, false),
-        ] {
-            let e = wrapped(answered(status).await);
-            assert_eq!(classify_store_error(&e), class, "{e}");
-            assert_eq!(is_pipeline_fatal(&e), fatal, "{e}");
+    #[async_trait::async_trait]
+    impl HttpService for Answers {
+        async fn call(&self, _: HttpRequest) -> Result<HttpResponse, HttpError> {
+            // object_store reports a redirect with no location without its
+            // status.
+            Ok(http::Response::builder()
+                .status(self.0)
+                .header(http::header::LOCATION, UNREACHED)
+                .body(bytes::Bytes::new().into())
+                .unwrap())
         }
+    }
+
+    /// Pins every status that is `Fatal`, pipeline-fatal, or an overwrite on a
+    /// notification unit naming no version. Each is under wrapper links, as a
+    /// read refused mid-stream or an S3 Express session arrives, so the error's
+    /// variant decides nothing.
+    #[tokio::test]
+    async fn exactly_these_statuses_refuse_or_overwrite() {
+        let (mut fatal, mut pipeline_fatal, mut overwrite) = (vec![], vec![], vec![]);
+        for code in 300..=599 {
+            let store = test_servers::stub_store_builder(UNREACHED)
+                .with_access_key_id("AKIDTEST")
+                .with_secret_access_key("secret")
+                .with_http_connector(Answers(code))
+                .build()
+                .unwrap();
+            let e = wrapped(get_error(&store).await);
+            assert_eq!(status(&e), Some(code), "{e}");
+            if classify_store_error(&e) == ErrorClass::Fatal {
+                fatal.push(code);
+            }
+            if is_pipeline_fatal(&e) {
+                pipeline_fatal.push(code);
+            }
+            if is_overwrite(&e, &notification(None)) {
+                overwrite.push(code);
+            }
+        }
+        assert_eq!(fatal, [401, 403]);
+        assert_eq!(pipeline_fatal, [401, 403]);
+        assert_eq!(overwrite, [416]);
     }
 
     /// A session token, access key id or container authorization token no

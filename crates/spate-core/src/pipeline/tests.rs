@@ -10774,14 +10774,28 @@ struct HeldRevocation {
     name: &'static str,
     h: Harness,
     handle: crate::metrics::MetricsHandle,
+    clock: Arc<crate::clock::TestClock>,
     answers: Arc<AtomicUsize>,
     end: Arc<Mutex<Option<HoldEnd>>>,
 }
 
 impl HeldRevocation {
-    /// Assign lane 0 on partition 0, whose batch the thread holds, and
-    /// `others` beside it. Returns once the thread holds the batch.
+    /// Lane 0 on partition 0, whose batch the thread holds.
+    fn held_lane() -> LaneSpec {
+        lane(0, 0, std::slice::from_ref(&(0..10)))
+    }
+
+    /// Assign the held lane and then `others`. Returns once the thread holds
+    /// the batch.
     fn start(name: &'static str, others: Vec<LaneSpec>) -> HeldRevocation {
+        let mut lanes = vec![Self::held_lane()];
+        lanes.extend(others);
+        Self::assign(name, lanes)
+    }
+
+    /// Assign `lanes`, the held lane among them, in that order. Returns once
+    /// the thread holds the batch.
+    fn assign(name: &'static str, lanes: Vec<LaneSpec>) -> HeldRevocation {
         let answers = Arc::new(AtomicUsize::new(0));
         let end = Arc::new(Mutex::new(None));
         let mode = (Arc::clone(&answers), Arc::clone(&end));
@@ -10795,13 +10809,12 @@ impl HeldRevocation {
             },
             batches_seen: 0,
         });
-        let mut lanes = vec![lane(0, 0, std::slice::from_ref(&(0..10)))];
-        lanes.extend(others);
         h.script.lock().unwrap().push_back(Script::Assign(lanes));
         let held = HeldRevocation {
             name,
             h,
             handle,
+            clock,
             answers,
             end,
         };
@@ -10871,6 +10884,50 @@ fn a_revocation_ends_the_hold_of_a_lane_it_takes() {
     assert_eq!(run.timeouts(), Some(0.0));
 }
 
+/// A revocation that takes the held batch's partition ends the hold while the
+/// thread keeps a lane on another partition.
+#[test]
+fn a_revocation_ends_the_hold_when_another_partition_stays() {
+    let run = HeldRevocation::start("revoked-beside-kept", vec![lane(1, 1, &[])]);
+    run.script(Script::Revoke(vec![LaneId(0)]));
+    run.wait_for_the_revocation();
+    assert_eq!(run.committed(), None);
+    assert_eq!(run.abandoned_lines(), 1);
+    assert_eq!(run.timeouts(), Some(0.0));
+}
+
+/// A lane retired during the hold no longer keeps the partition, so a
+/// revocation of the held lane ends the hold.
+#[test]
+fn a_lane_retired_during_a_hold_does_not_keep_it() {
+    let run = HeldRevocation::start("retired-in-hold", vec![lane(1, 0, &[])]);
+    run.script(Script::Retire(vec![LaneId(1)]));
+    run.script(Script::Revoke(vec![LaneId(0)]));
+    run.wait_for_the_revocation();
+    assert_eq!(run.committed(), None);
+    assert_eq!(run.abandoned_lines(), 1);
+    assert_eq!(run.timeouts(), Some(0.0));
+}
+
+/// A lane whose own revocation timed out during the hold no longer keeps the
+/// partition, so a revocation of the held lane ends the hold.
+#[test]
+fn a_lane_revoked_earlier_in_a_hold_does_not_keep_it() {
+    let run = HeldRevocation::start("revoked-in-hold", vec![lane(1, 0, &[])]);
+    run.revoke_through_the_hold(1);
+    run.clock.advance(REVOKE_DRAIN);
+    wait_until(HANG, "the first revocation's timeout", || {
+        revocation_timeouts(&run.handle.render(), run.name) == Some(1.0)
+    });
+    assert_eq!(run.abandoned_lines(), 0);
+    run.script(Script::Revoke(vec![LaneId(0)]));
+    wait_until(HANG, "the held batch to be given up", || {
+        run.abandoned_lines() == 1
+    });
+    assert_eq!(run.committed(), None);
+    assert_eq!(run.timeouts(), Some(1.0));
+}
+
 /// A revocation of another lane leaves a not-ready hold in place, and the
 /// drain ends once the batch is taken.
 #[test]
@@ -10886,16 +10943,23 @@ fn a_revocation_of_another_lane_keeps_the_hold() {
 
 /// A revocation that takes the held lane and leaves another lane on its
 /// partition keeps the hold, because failing the batch would stall a partition
-/// that stays assigned.
+/// that stays assigned. The other lane is polled after the held one, then
+/// before it.
 #[test]
 fn a_revocation_that_leaves_a_lane_on_the_partition_keeps_the_hold() {
-    let run = HeldRevocation::start("kept-partition", vec![lane(1, 0, &[])]);
-    run.revoke_through_the_hold(0);
-    run.end_hold(HoldEnd::Take);
-    run.wait_for_the_revocation();
-    assert_eq!(run.committed(), Some(10));
-    assert_eq!(run.abandoned_lines(), 0);
-    assert_eq!(run.timeouts(), Some(0.0));
+    let held = HeldRevocation::held_lane;
+    for (name, lanes) in [
+        ("kept-lane-after", vec![held(), lane(1, 0, &[])]),
+        ("kept-lane-before", vec![lane(1, 0, &[]), held()]),
+    ] {
+        let run = HeldRevocation::assign(name, lanes);
+        run.revoke_through_the_hold(0);
+        run.end_hold(HoldEnd::Take);
+        run.wait_for_the_revocation();
+        assert_eq!(run.committed(), Some(10), "{name}");
+        assert_eq!(run.abandoned_lines(), 0, "{name}");
+        assert_eq!(run.timeouts(), Some(0.0), "{name}");
+    }
 }
 
 /// Messages that arrive during a not-ready hold are served in the order they

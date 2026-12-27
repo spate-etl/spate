@@ -483,10 +483,10 @@ pub(crate) fn run_driver<L: SourceLane>(ctx: DriverContext<L>) -> DriverExit {
                         &mut || {
                             let seen = parked.len();
                             parked.extend(control.try_iter());
-                            parked.range(seen..).any(|msg| {
-                                matches!(msg, ThreadControl::StopLanes { lanes, .. }
-                                    if rotation.loses_polled_partition(lanes))
-                            })
+                            parked
+                                .range(seen..)
+                                .any(|msg| matches!(msg, ThreadControl::StopLanes { .. }))
+                                && rotation.loses_polled_partition(&parked)
                         },
                     );
                     source_metrics.batch(counting.records, counting.bytes);
@@ -994,20 +994,30 @@ impl<L: SourceLane> Rotation<'_, L> {
             .collect()
     }
 
-    /// Whether stopping `stop` leaves this thread no lane on the polled lane's
-    /// partition.
+    /// Whether `queued` stops the polled lane and takes every other lane this
+    /// thread has on its partition.
     ///
     /// Failing a batch stalls its partition for as long as the partition stays
     /// assigned, so a revocation that leaves a lane on it does not count.
-    fn loses_polled_partition(&self, stop: &[LaneId]) -> bool {
+    fn loses_polled_partition(&self, queued: &VecDeque<ThreadControl<L>>) -> bool {
         let (polled, partition) = self.polled;
-        stop.contains(&polled)
+        let stopped = |id: LaneId| {
+            queued.iter().any(
+                |msg| matches!(msg, ThreadControl::StopLanes { lanes, .. } if lanes.contains(&id)),
+            )
+        };
+        let dropped = |id: LaneId| {
+            queued.iter().any(
+                |msg| matches!(msg, ThreadControl::DropLanes { lanes, .. } if lanes.contains(&id)),
+            )
+        };
+        stopped(polled)
             && self
                 .before
                 .iter()
                 .chain(self.after)
                 .filter(|l| l.partition() == partition)
-                .all(|l| stop.contains(&l.id()))
+                .all(|l| stopped(l.id()) || dropped(l.id()))
     }
 }
 

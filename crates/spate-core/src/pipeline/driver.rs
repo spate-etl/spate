@@ -22,6 +22,7 @@ use crate::record::{PartitionId, RawPayload};
 use crate::sink::ShardQueues;
 use crate::source::{DrainBarrier, LaneId, PayloadBatch, SourceLane};
 use crate::telemetry::RateLimit;
+use std::any::Any;
 use std::collections::VecDeque;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
@@ -880,6 +881,17 @@ fn serve_during_hold<L: SourceLane>(
     lanes.loses_polled_partition(parked)
 }
 
+/// The error a thread stops with when its chain panics.
+fn chain_panicked(thread: usize, panic: &(dyn Any + Send)) -> FatalError {
+    FatalError {
+        component: format!("driver-{thread}"),
+        reason: format!(
+            "operator chain panicked: {}",
+            crate::task::panic_text(panic)
+        ),
+    }
+}
+
 /// Push one batch through the chain, retrying blocked pushes with the
 /// resume cursor until the batch completes or is abandoned for replay.
 ///
@@ -938,22 +950,31 @@ fn drive_batch<L: SourceLane>(
                 // shutdown or a revocation to its deadline.
                 let cause = if shutdown.load(Ordering::Relaxed) {
                     Some("shutdown")
-                } else if reason == BlockReason::NotReady
-                    && serve_during_hold(
-                        control,
-                        parked,
-                        lanes,
-                        chain,
-                        flushed_since_data,
-                        bp,
-                        budget,
-                        events,
-                        health,
-                        params,
-                        stop_clock,
-                    )
-                {
-                    Some("revocation")
+                } else if reason == BlockReason::NotReady {
+                    // Serving a message can flush the chain, and that runs
+                    // the encoder.
+                    let served = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                        serve_during_hold(
+                            control,
+                            parked,
+                            lanes,
+                            chain,
+                            flushed_since_data,
+                            bp,
+                            budget,
+                            events,
+                            health,
+                            params,
+                            stop_clock,
+                        )
+                    }));
+                    match served {
+                        Ok(revoked) => revoked.then_some("revocation"),
+                        Err(panic) => {
+                            ack.fail();
+                            return Err(chain_panicked(params.thread, panic.as_ref()));
+                        }
+                    }
                 } else {
                     None
                 };
@@ -988,13 +1009,7 @@ fn drive_batch<L: SourceLane>(
             }
             Err(panic) => {
                 ack.fail();
-                return Err(FatalError {
-                    component: format!("driver-{}", params.thread),
-                    reason: format!(
-                        "operator chain panicked: {}",
-                        crate::task::panic_text(panic.as_ref())
-                    ),
-                });
+                return Err(chain_panicked(params.thread, panic.as_ref()));
             }
         }
     }

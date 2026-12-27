@@ -13,6 +13,7 @@ use super::*;
 use crate::clock::tokio::{Stopwatch as IoStopwatch, SystemClock as IoSystemClock};
 use crate::clock::{Clock as _, Stopwatch, SystemClock};
 use crate::config::{ConfigError, PipelineConfig, SectionPath};
+use crate::deser::Owned;
 use crate::error::{ErrorClass, SinkError, SourceError};
 use crate::feed::memory::MemoryFeed;
 use crate::framing::FramingContract;
@@ -22,7 +23,7 @@ use crate::ops::{PushOutcome, RunnableChain, sealed::Sealed};
 use crate::pipeline::controller::{wait_barrier, wait_drivers};
 use crate::pipeline::runtime::{PipelineRuntime, default_thread_count, metrics_settings};
 use crate::record::PartitionId;
-use crate::sink::{EncodedChunk, shard_queues};
+use crate::sink::{ChunkEncoder, EncodedChunk, shard_queues};
 use crate::source::{LaneId, Source, SourceCtx, SourceEvent};
 use spate_test::{HANG, LogCapture, MetricSample, capture_logs, wait_until};
 use std::collections::VecDeque;
@@ -11074,23 +11075,35 @@ struct HoldsWait {
 }
 
 impl HoldsWait {
-    /// Start a run of a real chain over this deserializer, with one shard and
-    /// no commit tick, on a frozen stop clock.
-    fn start(&self) -> (Harness, IoReceiver<EncodedChunk>) {
+    /// Start a run of a real chain over this deserializer and `encoder`, with
+    /// one shard and no commit tick, on a frozen stop clock.
+    fn start_encoding<E>(
+        &self,
+        encoder: E,
+        options: RuntimeOptions,
+    ) -> (
+        Harness,
+        IoReceiver<EncodedChunk>,
+        Arc<crate::clock::TestClock>,
+    )
+    where
+        E: ChunkEncoder<Owned<Vec<u8>>> + Clone + Send + 'static,
+    {
         let clock = crate::clock::TestClock::frozen();
         let mut cfg = stop_config(REVOKE_DRAIN);
         cfg.checkpoint.interval = Duration::from_secs(3600);
         let (queues, mut receivers) = shard_queues(1, 64);
         let deser = self.clone();
+        let stop_clock = Arc::clone(&clock);
         let h = start_chains(
             cfg,
-            test_options(),
+            options,
             |_| {},
-            move |runtime, _| runtime.with_stop_clock(clock),
+            move |runtime, _| runtime.with_stop_clock(stop_clock),
             move |_, _, _| {
                 crate::ops::chain_owned(deser.clone(), "test", "main")
                     .sink(
-                        VecEncoder,
+                        encoder.clone(),
                         crate::sink::KeyHashRouter,
                         crate::ops::ChunkConfig::default(),
                         queues.clone(),
@@ -11099,7 +11112,13 @@ impl HoldsWait {
                     .build()
             },
         );
-        (h, receivers.remove(0))
+        (h, receivers.remove(0), clock)
+    }
+
+    /// [`start_encoding`](Self::start_encoding) over [`VecEncoder`].
+    fn start(&self) -> (Harness, IoReceiver<EncodedChunk>) {
+        let (h, chunks, _) = self.start_encoding(VecEncoder, test_options());
+        (h, chunks)
     }
 
     fn wait_for_the_hold(&self) {
@@ -11191,6 +11210,68 @@ fn a_flush_partway_through_a_held_batch_keeps_it_whole() {
     assert_eq!(report.state, ExitState::Completed);
     assert_eq!(rows, batch);
     assert_eq!(report.final_watermarks, [(PartitionId(0), 3)]);
+}
+
+/// Encodes as [`VecEncoder`] does, and panics when it finishes a chunk once
+/// the flag is set.
+#[derive(Clone, Default)]
+struct PanicsOnFinish(Arc<AtomicBool>);
+
+impl ChunkEncoder<Owned<Vec<u8>>> for PanicsOnFinish {
+    fn encode(
+        &mut self,
+        rec: &crate::record::Record<Vec<u8>>,
+        buf: &mut bytes::BytesMut,
+    ) -> Result<(), SinkError> {
+        ChunkEncoder::encode(&mut VecEncoder, rec, buf)
+    }
+
+    fn finish_chunk(&mut self, _: &mut bytes::BytesMut) -> Result<(), SinkError> {
+        assert!(!self.0.load(Ordering::Relaxed), "scripted encoder panic");
+        Ok(())
+    }
+}
+
+/// A panic in a flush that a message asks for during a hold fails the held
+/// batch, whose records were never read. The open chunk holds a record of
+/// another partition alone, so nothing else fails the batch.
+#[test]
+fn a_panic_in_a_flush_during_a_hold_commits_nothing() {
+    for (name, event) in [
+        ("commit", Script::CommitReady(vec![PartitionId(0)])),
+        ("revocation", Script::Revoke(vec![LaneId(0)])),
+    ] {
+        let deser = HoldsWait::default();
+        let encoder = PanicsOnFinish::default();
+        let (h, mut chunks, clock) = deser.start_encoding(encoder.clone(), no_idle_flush());
+        let script = |event| h.script.lock().unwrap().push_back(event);
+        let mut earlier = lane(0, 0, &[]);
+        earlier.batches = vec![vec![(0, b"earlier".to_vec())]];
+        let mut held = lane(1, 1, &[]);
+        held.batches = vec![vec![(0, b"wait".to_vec()), (1, b"two".to_vec())]];
+        script(Script::Assign(vec![earlier]));
+        // The second poll follows the push of the first poll's batch.
+        wait_until(HANG, "the earlier batch is read", || polls_of(&h, 0) >= 2);
+        script(Script::Add(vec![held]));
+        deser.wait_for_the_hold();
+        encoder.0.store(true, Ordering::Relaxed);
+        script(event);
+
+        wait_until(HANG, "the run to fail", || {
+            clock.advance(REVOKE_DRAIN);
+            h.join.is_finished()
+        });
+        let report = h.join.join().unwrap().unwrap();
+        let ExitState::Failed(error) = &report.state else {
+            panic!("{name}: {report:?}");
+        };
+        assert_eq!(
+            error.reason, "operator chain panicked: scripted encoder panic",
+            "{name}"
+        );
+        assert_eq!(drain_rows(&mut chunks), Vec::<Vec<u8>>::new(), "{name}");
+        assert_eq!(report.final_watermarks, [], "{name}");
+    }
 }
 
 // -------------------------------------------------- what a stop leaves --

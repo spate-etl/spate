@@ -90,9 +90,12 @@
 //! has a value there, with the same outcome.
 //!
 //! Under `format: native` that check skips a row it cannot read field names
-//! from, such as a tuple struct or a row holding a sequence of unknown length.
-//! A list in the wrong order then stores values in the wrong columns with no
-//! error. `format: rowbinary` refuses such a row.
+//! from, such as a tuple struct with several fields or a row holding a sequence
+//! of unknown length. A list in the wrong order then stores values in the wrong
+//! columns with no error. `format: rowbinary` refuses such a row.
+//!
+//! A newtype around a row struct, such as `struct Wrapped(OrderRow)`, is
+//! checked as the struct inside it. This is the same under both formats.
 //!
 //! A struct nested inside a row is also written by position. When its `Tuple`
 //! column names its elements, the same check compares those names with the

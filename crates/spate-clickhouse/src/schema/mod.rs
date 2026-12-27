@@ -527,9 +527,10 @@ impl RowCheck {
     /// # Errors
     ///
     /// `Fatal` when the row does not match `schema`. Also `Fatal`, under
-    /// [`Wire::RowBinary`], when the first record is no struct or holds a type
-    /// the format cannot write. The Native encoder takes tuple rows and
-    /// refuses what it cannot write itself, so there the check stops instead.
+    /// [`Wire::RowBinary`], when the first record is no struct or newtype
+    /// around one, or holds a type the format cannot write. The Native encoder
+    /// takes tuple rows and refuses what it cannot write itself, so there the
+    /// check stops instead.
     ///
     /// An error of the row's own `Serialize` is not returned: encoding the
     /// same record meets it again and classes it.
@@ -558,8 +559,13 @@ impl RowCheck {
                 e => self.unreadable(schema, &e),
             };
         }
+        // A newtype around a row is the row, whatever its name.
+        let mut seen = &mut self.row;
+        while let Shape::Newtype(_, inner) = seen {
+            seen = inner;
+        }
         // A later record that failed is still compared for what it added.
-        let fields = match &mut self.row {
+        let fields = match seen {
             Shape::Struct(fields) => fields,
             other => {
                 let e = ProbeError::NotAStruct(probe::kind_name(other));

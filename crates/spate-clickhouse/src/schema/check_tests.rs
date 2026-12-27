@@ -546,6 +546,16 @@ struct Score(Option<u8>);
 #[derive(Clone, Serialize)]
 struct Taken(Option<DateTime64Millis>);
 
+/// The chunk `enc` writes for `row` alone.
+#[track_caller]
+fn written<T: Serialize + Send + 'static>(mut enc: Encoder<T>, row: T) -> BytesMut {
+    let mut buf = BytesMut::new();
+    enc.encode(&record(row), &mut buf)
+        .unwrap_or_else(|e| panic!("{enc:?}: {e}"));
+    enc.finish_chunk(&mut buf).expect("the chunk is whole");
+    buf
+}
+
 /// In both formats, a column of type `ty` takes `wrapped` and writes the bytes
 /// that it writes for `plain`.
 #[track_caller]
@@ -554,13 +564,6 @@ where
     W: Serialize + Send + Clone + 'static,
     P: Serialize + Send + Clone + 'static,
 {
-    fn written<T: Serialize + Send + 'static>(mut enc: Encoder<T>, row: T) -> BytesMut {
-        let mut buf = BytesMut::new();
-        enc.encode(&record(row), &mut buf)
-            .unwrap_or_else(|e| panic!("{enc:?}: {e}"));
-        enc.finish_chunk(&mut buf).expect("the chunk is whole");
-        buf
-    }
     let cols = [("a", ty)];
     for (mine, theirs) in both(&cols).into_iter().zip(both(&cols)) {
         let want = written(theirs, One { a: plain.clone() });
@@ -690,4 +693,78 @@ fn a_settled_field_is_not_visited_again() {
     }
     assert!(!check.done);
     assert_eq!(visits.get(), 2, "each settled field is visited once");
+}
+
+/// A newtype around a whole row.
+#[derive(Clone, Serialize)]
+struct Wrapped<T>(T);
+
+#[test]
+fn a_newtype_around_a_row_is_written_as_the_row() {
+    let cols = [("a", "UInt8"), ("b", "Nullable(UInt8)")];
+    let row = Two {
+        a: 1u8,
+        b: Some(2u8),
+    };
+    let plain = both(&cols).map(|enc| written(enc, row.clone()));
+    let once = both(&cols).map(|enc| written(enc, Wrapped(row.clone())));
+    let twice = both(&cols).map(|enc| written(enc, Wrapped(Wrapped(row.clone()))));
+    assert_eq!(once, plain);
+    assert_eq!(twice, plain);
+}
+
+/// `enc` has one column, `b`, and refuses a wrapped row with the field `a`.
+#[track_caller]
+fn refuses_the_name(mut enc: Encoder<Wrapped<One<u8>>>) {
+    for _ in 0..2 {
+        let err = encode(&mut enc, Wrapped(One { a: 1 })).expect_err("the name is wrong");
+        assert_eq!(err.class(), ErrorClass::Fatal, "{err}");
+        let names = "struct field `a` vs declared column `b`";
+        assert!(err.reason().contains(names), "{err}");
+    }
+}
+
+#[test]
+fn native_compares_the_names_in_a_newtype_around_a_row() {
+    refuses_the_name(native(&[("b", "UInt8")]));
+}
+
+#[test]
+fn rowbinary_compares_the_names_in_a_newtype_around_a_row() {
+    refuses_the_name(row_binary(&[("b", "UInt8")]));
+}
+
+#[test]
+fn a_newtype_around_a_row_is_checked_on_later_records() {
+    refuses_after(
+        &[("a", SCALE_2)],
+        &[Wrapped(One { a: None })],
+        &Wrapped(One { a: Some(scale_4()) }),
+    );
+}
+
+/// The newtype adds no field names to a tuple.
+#[test]
+fn a_newtype_around_a_tuple_row_is_checked_by_neither_format() {
+    let cols = [("a", "UInt8"), ("b", "UInt8")];
+    encode(&mut native(&cols), Wrapped((1u8, 2u8))).unwrap();
+    let err = encode(&mut row_binary(&cols), Wrapped((1u8, 2u8))).unwrap_err();
+    assert_eq!(err.class(), ErrorClass::Fatal, "{err}");
+    assert!(err.reason().contains("got a tuple"), "{err}");
+}
+
+/// The name of a wire wrapper says which columns a field fits. It says nothing
+/// about a row.
+#[test]
+fn a_row_newtype_named_like_a_wire_wrapper_is_looked_through() {
+    #[derive(Clone, Serialize)]
+    struct Int256(One<u8>);
+    let row = Int256(One { a: 1 });
+    for mut enc in both(&[("a", "UInt8")]) {
+        encode(&mut enc, row.clone()).unwrap_or_else(|e| panic!("{enc:?}: {e}"));
+    }
+    for mut enc in both(&[("b", "UInt8")]) {
+        let err = encode(&mut enc, row.clone()).expect_err("the name is wrong");
+        assert_eq!(err.class(), ErrorClass::Fatal, "{enc:?}: {err}");
+    }
 }

@@ -36,9 +36,12 @@ them. For a row struct with named fields, the encoder's row check stops the
 pipeline when the two disagree.
 
 Under `format: native` the check skips a row it cannot read field names from,
-such as a tuple struct or a row holding a sequence of unknown length. A list in
-the wrong order then stores values in the wrong columns with no error.
-`format: rowbinary` refuses such a row.
+such as a tuple struct with several fields or a row holding a sequence of
+unknown length. A list in the wrong order then stores values in the wrong
+columns with no error. `format: rowbinary` refuses such a row.
+
+A newtype around a row struct, such as `struct Wrapped(OrderRow)`, is checked as
+the struct inside it. This is the same under both formats.
 
 ### Nested structs
 

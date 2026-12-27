@@ -1,0 +1,5 @@
+**The ClickHouse sink checks a newtype around a row as the row inside it** (`spate-clickhouse`)
+
+A newtype around a whole row struct, such as `struct Wrapped(OrderRow)`, is now compared with the column list and the table under both formats. In previous versions `format: rowbinary` stopped with a fatal error on the first record, even when the row matched. `format: native` accepted the row without checking it, so a column list in the wrong order stored values in the wrong columns with no error. Only a row with a hand-written `ClickHouseRow` or `ClickHouseRowFamily` implementation is affected, because the derive refuses such a type.
+
+A `format: native` pipeline with such a row now stops with a fatal error when a field's name, position or type does not match its column. This includes a list in the right order that uses other names than the fields. If a pipeline stops for this reason, correct the column list or rename the fields with `#[serde(rename = "...")]`. If the order or a type was wrong, check the rows that earlier versions stored.

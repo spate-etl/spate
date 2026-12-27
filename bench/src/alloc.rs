@@ -30,8 +30,8 @@
 //! line between cores. So the counters are split into [`SHARDS`] padded shards,
 //! a thread adds to its own, and a snapshot sums them all.
 //!
-//! A thread takes the next shard round robin at its first allocation and keeps
-//! it until it exits. Shards are never handed back, so two threads share a line
+//! A thread takes the next shard round robin at its first counted allocation and
+//! keeps it until it exits. Shards are never handed back, so two threads share a line
 //! when more than [`SHARDS`] allocating threads are alive at once, or when a
 //! thread whose turn came after the count wrapped meets an older thread still
 //! alive on the same shard. The totals stay exact either way; only the cost of
@@ -102,7 +102,8 @@ const UNSET: usize = usize::MAX;
 type Slot = Cell<usize>;
 
 thread_local! {
-    /// The shard this thread adds to, or [`UNSET`] before its first allocation.
+    /// The shard this thread adds to, or [`UNSET`] before its first counted
+    /// allocation.
     static SLOT: Slot = const { Cell::new(UNSET) };
 }
 

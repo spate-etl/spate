@@ -1331,6 +1331,60 @@ mod tests {
         .await;
     }
 
+    /// Pins every status that a schema fetch records as a rejection or caches
+    /// as an unusable id, and every status the pre-warm records as a
+    /// rejection. Any other status leaves the id absent, so it is fetched
+    /// again.
+    #[tokio::test]
+    async fn exactly_these_statuses_reject_the_client_or_poison_the_id() {
+        let stub = spate_test_support::RegistryStub::start();
+        let endpoint = endpoint(&stub.endpoint());
+        let http = http_client(None, "http", &test_path()).unwrap();
+        let clock = SyncClock::system();
+        let logs = FetchLogs {
+            unknown_id: RateLimit::hot_path(),
+            fetched: RateLimit::hot_path(),
+        };
+        let (mut fetch_rejected, mut unusable, mut prewarm_rejected) = (vec![], vec![], vec![]);
+        for status in 300..=599 {
+            let id = u32::from(status);
+            let subject = status.to_string();
+            stub.script(&format!("/schemas/ids/{id}"), status, "{}", 0);
+            stub.script(
+                &format!("/subjects/{subject}/versions/latest"),
+                status,
+                "{}",
+                0,
+            );
+            let cache = SchemaCache::new(Duration::from_secs(600), clock.clone());
+
+            let rejection = Rejection::default();
+            let outcome = fetch_one(id, &http, &endpoint, &cache, &rejection, &logs, &clock).await;
+            if rejection.get().is_some() {
+                fetch_rejected.push(status);
+            }
+            let failed = matches!(cache.get(id), Lookup::Failed(_));
+            if failed {
+                unusable.push(status);
+            }
+            assert_eq!(
+                matches!(outcome, FetchOutcome::Resolved),
+                failed,
+                "{status}"
+            );
+
+            let rejection = Rejection::default();
+            prewarm(&http, &endpoint, &[subject], &cache, &rejection).await;
+            if rejection.get().is_some() {
+                prewarm_rejected.push(status);
+            }
+        }
+        assert_eq!(stub.request_calls(), 600);
+        assert_eq!(fetch_rejected, [401, 403]);
+        assert_eq!(unusable, [404]);
+        assert_eq!(prewarm_rejected, [401]);
+    }
+
     /// Replays of one payload queue its id once.
     #[test]
     fn a_repeated_request_queues_the_id_once() {

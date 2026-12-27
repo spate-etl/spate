@@ -393,6 +393,9 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_stub::{in_process, reply};
+    use aws_config::imds;
+    use aws_config::provider_config::ProviderConfig;
     use aws_sdk_sqs::error::ErrorMetadata;
     use spate_core::error::chain;
 
@@ -899,31 +902,63 @@ mod tests {
         }
     }
 
-    /// Pins that a 401 the service answered is Fatal with a code no list
-    /// names and with no code.
+    /// Pins every status that is Fatal under a code no list names, and under
+    /// no code.
     #[test]
-    fn a_401_is_fatal_whatever_its_code() {
-        for meta in [
-            ErrorMetadata::builder().code("SomethingElse").build(),
-            ErrorMetadata::builder().build(),
-        ] {
-            let e = service(ReceiveMessageError::generic(meta), 401);
-            assert_eq!(
-                call_error("ReceiveMessage", e, None).class,
-                ErrorClass::Fatal
-            );
+    fn exactly_these_statuses_are_fatal() {
+        let fatal = |meta: ErrorMetadata| -> Vec<u16> {
+            (300..=599)
+                .filter(|&status| {
+                    let e = service(ReceiveMessageError::generic(meta.clone()), status);
+                    call_error("ReceiveMessage", e, None).class == ErrorClass::Fatal
+                })
+                .collect()
+        };
+        let unlisted = ErrorMetadata::builder().code("InvalidAction").build();
+        assert_eq!(fatal(unlisted), [400, 401, 403]);
+        assert_eq!(fatal(ErrorMetadata::builder().build()), [401, 403]);
+    }
+
+    /// Pins 403 as the one status instance metadata refuses a credentials load
+    /// with, in answer to the session token request and to a read.
+    #[tokio::test]
+    async fn only_a_403_from_instance_metadata_is_a_refusal() {
+        for to_token in [true, false] {
+            let mut refusals = vec![];
+            for status in 300..=599 {
+                let http = in_process(move |request| {
+                    if request.method() == "PUT" && !to_token {
+                        let ttl = [("x-aws-ec2-metadata-token-ttl-seconds", "21600")];
+                        reply(200, &ttl, "TOKEN".to_owned())
+                    } else {
+                        reply(status, &[], String::new())
+                    }
+                });
+                let e = imds::Client::builder()
+                    .configure(&ProviderConfig::without_region().with_http_client(http))
+                    .max_attempts(1)
+                    .build()
+                    .get("/latest/meta-data/")
+                    .await
+                    .unwrap_err();
+                assert_eq!(
+                    matches!(e, ImdsError::FailedToLoadToken(_)),
+                    to_token,
+                    "{status}: {e:?}"
+                );
+                if imds_refused(&e) {
+                    refusals.push(status);
+                }
+            }
+            assert_eq!(refusals, [403], "to the token request: {to_token}");
         }
     }
 
     /// Pins that the sender rule needs a 400 the service answered with a
-    /// code: a codeless 400, another 4xx, a 5xx and a timeout stay Retryable.
+    /// code: a 400 the SDK could not parse, a 500 marked as the service's own
+    /// fault and a timeout stay Retryable.
     #[test]
     fn the_sender_rule_needs_a_400_with_a_code() {
-        let codeless = ReceiveMessageError::generic(ErrorMetadata::builder().build());
-        assert_eq!(
-            call_error("ReceiveMessage", service(codeless, 400), None).class,
-            ErrorClass::Retryable
-        );
         let raw = HttpResponse::new(400.try_into().unwrap(), "".into());
         let unparsed: SdkError<ReceiveMessageError, HttpResponse> =
             SdkError::response_error("unparsed", raw);
@@ -931,15 +966,6 @@ mod tests {
             call_error("ReceiveMessage", unparsed, None).class,
             ErrorClass::Retryable
         );
-        for status in [404, 408, 429] {
-            let meta = ErrorMetadata::builder().code("InvalidAction").build();
-            let e = service(ReceiveMessageError::generic(meta), status);
-            assert_eq!(
-                call_error("ReceiveMessage", e, None).class,
-                ErrorClass::Retryable,
-                "{status}"
-            );
-        }
         let meta = ErrorMetadata::builder()
             .code("InternalError")
             .custom("type", "Receiver")

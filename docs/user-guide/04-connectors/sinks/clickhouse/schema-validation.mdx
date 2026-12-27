@@ -64,9 +64,10 @@ The sink cannot see these mistakes in a nested value:
 - Names or types that differ inside an array, a map or a nullable value that is
   empty on the first record.
 - Names that differ in a row that `format: native` cannot read field names from.
+- Names inside a type the client does not know, such as `Variant`.
 - A field that `skip_serializing_if` leaves out of a tuple struct.
 
-The first two can store wrong values with no error. The third sends the row one
+The first three can store wrong values with no error. The last sends the row one
 value short.
 :::
 

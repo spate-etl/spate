@@ -33,8 +33,8 @@ than a clause.
 Name the numbers this change touches and say how each property still holds.
 Touching one is not a problem. Answer "None." if it touches none.
 
-docs/developer/invariants.md states each invariant in full and is the only place that
-does.
+docs/developer/invariants.md states each invariant in full and is the only
+place that does.
 -->
 
 ## Semver

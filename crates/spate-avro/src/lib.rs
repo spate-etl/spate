@@ -10,20 +10,26 @@
 //!
 //! # Never block the pipeline thread
 //!
-//! Registry schemas are fetched by an asynchronous task on the I/O
-//! runtime and cached per process. A payload whose schema is not cached
-//! yet reports "not ready": the operator chain holds the batch (the
-//! source is paused by backpressure if needed) and replays the payload
-//! once the fetch lands. Records are never dropped or duplicated, and
-//! the pipeline threads never perform I/O. Ids the registry
-//! cannot serve are negatively cached (with a TTL) and handled by the
-//! deserializer's `ErrorPolicy` like any other poison payload. The cache
-//! holds at most 1,024 compiled schemas and an estimated 64 MiB of them, and
-//! an evicted id is fetched again on its next payload. A schema estimated
-//! to hold more than that once compiled is refused and negatively cached. A
-//! registry that rejects the credentials or the TLS handshake, or whose
-//! certificate fails verification, makes the next cache miss stop the
-//! pipeline, whatever the `ErrorPolicy`.
+//! An asynchronous task on the I/O runtime fetches registry schemas, so
+//! the pipeline threads never perform I/O. Each [`AvroFormat`] built has its
+//! own schema cache, and the deserializers it hands out share that cache.
+//!
+//! A payload whose schema is not cached yet reports "not ready". The
+//! pipeline thread then holds the batch and replays the payload until the
+//! schema is cached or the fetch fails for good. The thread polls none of
+//! its lanes during this wait. The wait does not engage backpressure, so it
+//! raises no pause at the source. The replay drops and duplicates no record.
+//! A batch still held when a shutdown starts to drain is not acknowledged, so
+//! it replays after a restart.
+//!
+//! Ids the registry cannot serve are negatively cached (with a TTL) and
+//! handled by the deserializer's `ErrorPolicy` like any other poison
+//! payload. The cache holds at most 1,024 compiled schemas and an estimated
+//! 64 MiB of them, and an evicted id is fetched again on its next payload. A
+//! schema estimated to hold more than that once compiled is refused and
+//! negatively cached. A registry that rejects the credentials or the TLS
+//! handshake, or whose certificate fails verification, makes the next cache
+//! miss stop the pipeline, whatever the `ErrorPolicy`.
 //!
 //! # Schema evolution
 //!

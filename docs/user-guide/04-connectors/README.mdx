@@ -82,7 +82,8 @@ other sources.
   [warning](sinks/clickhouse/README.mdx), the sharpest edge in the framework.
 - **Avro (format)** — schema fetches never block a pipeline thread: a
   cache miss holds the batch and replays it when the schema lands. Records
-  are never dropped or duplicated by the mechanism. Undecodable payloads
+  are never dropped or duplicated by the mechanism. A batch still held when a
+  shutdown starts to drain replays after a restart. Undecodable payloads
   follow the deserializer's Skip/Fail policy like any poison payload.
 - **CSV and TSV (format)** — one payload decodes to one record, or to 0..N
   records under `Document` framing; every derived record shares the payload's

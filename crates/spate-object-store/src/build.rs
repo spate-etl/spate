@@ -1,11 +1,13 @@
 //! Building a store from a URL and its `object_store` options.
 
 use crate::connector::{StoreRoots, UnaddressableKeys};
+use object_store::list::PaginatedListStore;
 use object_store::{ObjectStore, ObjectStoreScheme};
 use spate_core::config::{Secret, redact};
 use spate_core::tls::{CertificateDer, ClientRoots, SystemRoots, client_roots};
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 use url::Url;
 
 /// What a connector builds a store from.
@@ -74,6 +76,9 @@ pub struct BuiltStore {
     /// Whether `object_store` lists after an offset with `start-after`,
     /// which a lister needs to resume from its checkpoint.
     pub resumable: bool,
+    /// The same client as `store`, listing one page per call, so a caller can
+    /// ask for a failed page again; `None` for any other scheme.
+    pub pages: Option<Arc<dyn PaginatedListStore>>,
 }
 
 // The client's own `Debug` prints its options whole, a `proxy_url` password
@@ -86,6 +91,7 @@ impl std::fmt::Debug for BuiltStore {
             .field("unaddressable", &self.unaddressable)
             .field("bucket", &self.bucket)
             .field("resumable", &self.resumable)
+            .field("pages", &self.pages.is_some())
             .finish()
     }
 }
@@ -150,6 +156,7 @@ fn local(spec: &StoreSpec<'_>) -> Result<BuiltStore, String> {
         // `LocalFileSystem` walks a directory unsorted and skips the keys at
         // or before an offset, so a resume there loses keys.
         resumable: false,
+        pages: None,
     })
 }
 

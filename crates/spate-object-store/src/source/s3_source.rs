@@ -21,7 +21,7 @@ use crate::source::metrics::S3SourceMetrics;
 use crate::source::split::Packing;
 use crate::source::unit::Scope;
 use crate::source::unit_reader::{LaneParts, UNITS_HELD, UnitReader};
-use crate::{BuiltStore, StoreSpec, UnaddressableKeys};
+use crate::{BuiltStore, StoreSpec};
 use futures_util::FutureExt as _;
 use object_store::aws::AmazonS3ConfigKey;
 use object_store::{ObjectStore, ObjectStoreScheme};
@@ -370,7 +370,9 @@ impl S3Source {
     /// A run that fails writes none, except when the marker's write reached
     /// the store and its reply was lost. A unit the feed rejects as retryable
     /// is published again, up to five attempts, after a wait from 200 ms that
-    /// doubles each attempt.
+    /// doubles each attempt. A listing page of an S3 store and a step at the job
+    /// location that fail as retryable get up to eight attempts, on the waits
+    /// of an object read.
     ///
     /// Blocks the calling thread on the I/O handle until the run ends, so it
     /// is called from a plain thread outside any Tokio runtime context, such
@@ -392,8 +394,8 @@ impl S3Source {
     /// listing prefix, and a store that cannot create an object
     /// conditionally. A publish the feed refuses, or still rejects as
     /// retryable after the last attempt, keeps the class the feed gave it,
-    /// and a failed listing of the prefix or a failed location read or write
-    /// the class of its store error.
+    /// and a listing of the prefix or a location request that is refused, or
+    /// still fails after its last attempt, the class of its store error.
     ///
     /// # Examples
     ///
@@ -488,7 +490,15 @@ impl S3Source {
             ));
         }
         let make_framer = Arc::clone(&self.framer);
-        let (store, prefix, unaddressable, _, resume) = self.data_store()?;
+        let BuiltStore {
+            store,
+            prefix,
+            pages,
+            unaddressable,
+            bucket: _,
+            resumable: resume,
+        } = self.data_store()?;
+        let store: Arc<dyn ObjectStore> = Arc::from(store);
         let delimiter = make_framer().resync_delimiter();
         let location = match location {
             Some(location) => Some((self.location_store(&location)?, location)),
@@ -496,6 +506,7 @@ impl S3Source {
         };
         let lister = super::lister::Lister {
             store,
+            pages,
             prefix,
             packing: Packing {
                 target_bytes: self.config.split_target_bytes.as_u64(),
@@ -521,10 +532,8 @@ impl S3Source {
 
 impl S3Source {
     /// The store the source reads: the injected one, or one built from
-    /// `config.url`. Returns it with the listing prefix, the unaddressable
-    /// keys its client takes out of listings, the bucket a notification's
-    /// objects must be in, and whether a lister can resume over it.
-    fn data_store(&mut self) -> Result<DataStore, SourceError> {
+    /// `config.url`.
+    fn data_store(&mut self) -> Result<BuiltStore, SourceError> {
         let url = parse(&self.config.url)?;
         Ok(match self.store.take() {
             // Injected store: the URL still names the listing prefix, and the
@@ -539,18 +548,16 @@ impl S3Source {
                 // A `file://` URL stands for `LocalFileSystem`, whose offset
                 // listing walks unsorted.
                 let resumable = url.scheme() != "file";
-                (store, path, None, bucket, resumable)
+                BuiltStore {
+                    store: Box::new(store),
+                    prefix: path,
+                    pages: None,
+                    unaddressable: None,
+                    bucket,
+                    resumable,
+                }
             }
-            None => {
-                let built = self.store_named(&url, redact::url(&self.config.url))?;
-                (
-                    Arc::from(built.store),
-                    built.prefix,
-                    built.unaddressable,
-                    built.bucket,
-                    built.resumable,
-                )
-            }
+            None => self.store_named(&url, redact::url(&self.config.url))?,
         })
     }
 
@@ -706,7 +713,15 @@ impl Source for S3Source {
                          in one process",
             ));
         };
-        let (store, prefix, unaddressable, bucket, resume) = self.data_store()?;
+        let BuiltStore {
+            store,
+            prefix,
+            pages,
+            unaddressable,
+            bucket,
+            resumable: resume,
+        } = self.data_store()?;
+        let store: Arc<dyn ObjectStore> = Arc::from(store);
         let (units, origin) = units_held(self.units_held, ctx.threads);
         tracing::info!(
             units_held = units.get(),
@@ -801,6 +816,7 @@ impl Source for S3Source {
             );
             let lister = super::lister::Lister {
                 store: lister_store,
+                pages,
                 prefix: prefix.clone(),
                 packing: parts.packing,
                 feed: Arc::clone(&feed),
@@ -1024,20 +1040,10 @@ fn store_named_with(
         .map_err(|e| SourceError::fatal(format!("building the object store for {named}: {e}")))
 }
 
-/// The store the source reads, its listing prefix, the unaddressable keys
-/// its client takes out of listings, the bucket a notification's objects
-/// must be in, and whether a lister can resume over the store.
-type DataStore = (
-    Arc<dyn ObjectStore>,
-    object_store::path::Path,
-    Option<UnaddressableKeys>,
-    Option<String>,
-    bool,
-);
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::UnaddressableKeys;
     use crate::source::{error, location, test_servers, testutil};
     use crate::testutil::{map, source_naming, unread};
     use spate_core::error::ErrorClass;

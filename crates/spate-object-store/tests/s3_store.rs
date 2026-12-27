@@ -14,6 +14,7 @@
 
 mod support;
 
+use object_store::list::{PaginatedListOptions, PaginatedListStore as _};
 use spate_core::pipeline::ExitState;
 use support::store::Gateway;
 use support::{
@@ -135,4 +136,42 @@ fn a_record_reports_its_key_as_listed() {
         .map(|row| format!("{bucket}\t{key}\t{row}"))
         .collect();
     assert_eq!(sorted(captured_rows(&l.script)), sorted(expected));
+}
+
+/// Pins the store behavior the lister's retry of a page rests on: a
+/// continuation token sent twice returns the same page both times.
+#[test]
+#[ignore = "requires Docker"]
+fn a_continuation_token_sent_twice_returns_the_same_page() {
+    let gw = Gateway::start("spate-s3-token-twice");
+    gw.seed(
+        ["data/a", "data/b", "data/c"]
+            .map(|key| (key.to_owned(), b"{}\n".to_vec()))
+            .into(),
+    );
+    let client = gw.s3();
+    let page = |token: Option<String>| {
+        let options = PaginatedListOptions {
+            max_keys: Some(1),
+            page_token: token,
+            ..PaginatedListOptions::default()
+        };
+        let page = gw
+            .rt
+            .block_on(client.list_paginated(Some("data/"), options))
+            .expect("the page is listed");
+        let keys: Vec<String> = page
+            .result
+            .objects
+            .iter()
+            .map(|o| o.location.to_string())
+            .collect();
+        (keys, page.page_token)
+    };
+    let (first, token) = page(None);
+    assert_eq!(first, ["data/a"]);
+    let token = token.expect("a second page");
+    for _ in 0..2 {
+        assert_eq!(page(Some(token.clone())).0, ["data/b"]);
+    }
 }

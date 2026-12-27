@@ -427,13 +427,13 @@ most about a minute. A refusal after the handshake, when the alert arrives, is
 not retried. Any other TLS failure, such as a malformed message or an
 `InternalError` alert, is retried like a transport error.
 
-Any other failed listing fails the lister run after `object_store`'s own
-retries. Any other failure to resolve or refresh credentials is retried like a
-transport error. For a read, the unit is then failed back to the feed, which
-dead-letters it at its cap. A `401` or `403` whose body is not valid UTF-8,
-from the store or from a credential service, is retried the same way, because
-the client then reports no status. Non-S3 schemes (`file://`) do not read the
-AWS environment. See
+Any other failed listing is retried as [The lister run](#the-lister-run)
+describes, and fails the run once its attempts are spent. Any other failure to
+resolve or refresh credentials is retried like a transport error. For a read,
+the unit is then failed back to the feed, which dead-letters it at its cap. A
+`401` or `403` whose body is not valid UTF-8, from the store or from a
+credential service, is retried the same way, because the client then reports no
+status. Non-S3 schemes (`file://`) do not read the AWS environment. See
 [Securing connections](../../../03-guides/securing-connections.mdx) for the
 generic model.
 
@@ -657,8 +657,9 @@ stopped run from one whose job ended.
 ### A solo run on the in-process feed
 
 A run whose `feed:` section names `memory` lists its own prefix into the
-in-process feed when it opens, and reads units while the listing runs. A
-listing that fails fails the run, whatever the store error.
+in-process feed when it opens, and reads units while the listing runs. The
+listing retries a failed page as [a lister run](#the-lister-run) does. A listing
+that still fails, or that the store refuses, fails the run.
 
 :::warning A solo run lists from the beginning after a restart
 The in-process feed keeps nothing across a restart, and a solo run keeps no
@@ -1168,8 +1169,24 @@ first object and, for a unit of several, how many it holds. A failed run returns
 its error, so a binary that returns it from `main()` exits non-zero, and the
 next run resumes after the checkpoint.
 
-The lister adds no timeout of its own. Each request to the store is bounded by
-`object_store`'s retries, about three minutes. A publish waits as long as its
+When a listing page or a step at the job location fails, the lister tries it
+again, up to eight attempts in all. The waits between attempts are the ones an
+object read uses. The first is up to 200 ms and each doubles to at most 5 s,
+shortened at random by up to a fifth. Within each attempt `object_store` makes
+its own retries. Each failed attempt but the last logs a WARN. The eighth
+failure fails the run, and the error names the request and the count.
+
+A `401` or `403`, a listing answered `404`, and a TLS rejection fail the run at
+once. Any other error is retried, including one that cannot clear, such as the
+redirect a bucket in another region answers with.
+
+A page asked for again carries the same continuation token, so the listing goes
+on from where it was. A store that answers every request with a throttling error
+fails the run after about 40 seconds. A store that accepts connections and never
+answers can hold one request for about 24 minutes. A `file://` listing gets one
+attempt.
+
+The lister adds no timeout of its own. A publish waits as long as its
 [feed backend](../../feeds/README.mdx) keeps trying it, which has no bound on
 a backend that retries a transient failure until it stops. Bound the run as a
 whole where it is deployed, such as a Kubernetes Job's

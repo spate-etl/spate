@@ -60,6 +60,21 @@ pub fn recording_reply_server(
 pub struct RequestHeads(Arc<Mutex<Vec<Vec<u8>>>>);
 
 impl RequestHeads {
+    /// The query of each request received so far, in order.
+    ///
+    /// # Panics
+    ///
+    /// Panics when a server thread panicked while holding the list.
+    #[must_use]
+    pub fn queries(&self) -> Vec<String> {
+        self.0
+            .lock()
+            .expect("request heads")
+            .iter()
+            .map(|head| target(head).1)
+            .collect()
+    }
+
     /// The values of the `name` header, whatever its case, across every
     /// request received so far, in order.
     ///
@@ -104,32 +119,69 @@ pub fn oversized_failure_server(declared: u64, sent: usize) -> String {
 /// `continuation-token=N` gets `pages[N]`. Any other request is a 404.
 pub fn listing_server(pages: Vec<String>) -> String {
     url(serve_each(move |mut stream| {
+        let _ = read_head(&mut stream)
+            .and_then(|request| respond_page(&mut stream, &target(&request).1, &pages));
+    }))
+}
+
+/// [`listing_server`], except that the first request with each query is
+/// answered `status` with `body`. The head of each request is kept in order.
+///
+/// # Panics
+///
+/// Panics when no local port can be bound.
+pub fn interrupted_listing_server(
+    pages: Vec<String>,
+    status: &'static str,
+    body: &'static str,
+) -> (String, RequestHeads) {
+    let heads = RequestHeads::default();
+    let kept = heads.clone();
+    let url = url(serve_each(move |mut stream| {
         let _ = read_head(&mut stream).and_then(|request| {
             let (_, query) = target(&request);
-            let page = query
-                .split('&')
-                .any(|p| p == "list-type=2")
-                .then(|| {
-                    query
-                        .split('&')
-                        .find_map(|p| p.strip_prefix("continuation-token="))
-                        .map_or(Some(0), |t| t.parse::<usize>().ok())
-                })
-                .flatten()
-                .and_then(|i| pages.get(i));
-            let (status, body) = match page {
-                Some(body) => ("200 OK", body.as_str()),
-                None => ("404 Not Found", NO_SUCH_KEY),
-            };
-            respond(
-                &mut stream,
-                status,
-                XML,
-                "connection: close\r\n",
-                body.as_bytes(),
-            )
+            let first = !kept.queries().contains(&query);
+            kept.0.lock().expect("request heads").push(request);
+            if first {
+                return respond(
+                    &mut stream,
+                    status,
+                    XML,
+                    "connection: close\r\n",
+                    body.as_bytes(),
+                );
+            }
+            respond_page(&mut stream, &query, &pages)
         });
-    }))
+    }));
+    (url, heads)
+}
+
+/// Answer a `ListObjectsV2` request with `query` from `pages`, as
+/// [`listing_server`] documents.
+fn respond_page(stream: &mut TcpStream, query: &str, pages: &[String]) -> io::Result<()> {
+    let page = query
+        .split('&')
+        .any(|p| p == "list-type=2")
+        .then(|| {
+            query
+                .split('&')
+                .find_map(|p| p.strip_prefix("continuation-token="))
+                .map_or(Some(0), |t| t.parse::<usize>().ok())
+        })
+        .flatten()
+        .and_then(|i| pages.get(i));
+    let (status, body) = match page {
+        Some(body) => ("200 OK", body.as_str()),
+        None => ("404 Not Found", NO_SUCH_KEY),
+    };
+    respond(
+        stream,
+        status,
+        XML,
+        "connection: close\r\n",
+        body.as_bytes(),
+    )
 }
 
 /// Serves bucket `b` path-style, keeping each connection open for further
@@ -273,6 +325,32 @@ mod tests {
             assert_eq!(response.status(), "http/1.1 404 not found", "{target}");
             assert_eq!(response.body, NO_SUCH_KEY.as_bytes(), "{target}");
         }
+    }
+
+    #[test]
+    fn interrupted_listing_server_answers_the_first_request_for_each_page_as_told() {
+        let (url, heads) = interrupted_listing_server(
+            vec!["zero".to_owned(), "one".to_owned()],
+            "429 Too Many Requests",
+            "<Error/>",
+        );
+        for (query, body) in [
+            ("list-type=2", b"zero".as_slice()),
+            ("list-type=2&continuation-token=1", b"one"),
+        ] {
+            let refused = get(&url, &format!("/b?{query}"));
+            assert_eq!(refused.status(), "http/1.1 429 too many requests");
+            assert_eq!(get(&url, &format!("/b?{query}")).body, body);
+        }
+        assert_eq!(
+            heads.queries(),
+            [
+                "list-type=2",
+                "list-type=2",
+                "list-type=2&continuation-token=1",
+                "list-type=2&continuation-token=1"
+            ]
+        );
     }
 
     #[test]

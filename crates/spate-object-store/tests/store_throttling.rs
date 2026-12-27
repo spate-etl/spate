@@ -1,6 +1,7 @@
-//! Reads from a store that throttles a bucket: the store `SPATE_S3_LANE`
+//! Reads and listings of a bucket its store throttles: the store `SPATE_S3_LANE`
 //! selects, in a container, with its own request limit on. Its own test
-//! binary because it installs the process-wide metrics recorder.
+//! binary because it installs the process-wide metrics recorder and log
+//! subscriber.
 //!
 //! Ignored by default; run with Docker available:
 //!
@@ -16,15 +17,17 @@ use object_store::path::Path as StorePath;
 use spate_core::feed::{Receipt, Unit};
 use spate_core::hash::FastSet;
 use spate_core::metrics::{Exporter, MetricsSettings, install};
+use spate_core::pipeline::ExitState;
 use spate_core::task::{TaskHandle, spawn_on};
-use spate_test::{FeedScript, metric_value, scripted_feed, wait_until};
+use spate_test::{FeedScript, LogCapture, metric_value, scripted_feed, wait_until};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Duration;
 use support::store::Gateway;
 use support::{
-    HANG, Launched, PipelineYaml, captured_rows, launch_customized, lines_bytes, notification_of,
-    recs, sorted, stop, test_options,
+    HANG, Launched, PipelineYaml, captured_rows, launch, launch_customized, lines_bytes,
+    notification_of, recs, sorted, stop, test_options,
 };
 
 const OBJECTS: usize = 12;
@@ -168,4 +171,48 @@ fn throttled_reads_are_retried_until_every_row_is_written() {
     stop(&l);
     let rows: Vec<String> = units.into_values().flatten().collect();
     assert_eq!(sorted(captured_rows(&l.script)), sorted(rows));
+}
+
+/// Pins that a solo run goes on when the store throttles its listing past the
+/// client's own retries: the lister logs the failed request and asks for the
+/// page again. Regression for #2986.
+#[test]
+#[ignore = "requires Docker"]
+fn a_throttled_listing_does_not_end_the_run() {
+    let logs = LogCapture::install_global(tracing::Level::WARN);
+    let repeated = || {
+        logs.lines()
+            .iter()
+            .any(|l| l.contains("sending it again") && l.contains("listing data"))
+    };
+    let gw = Gateway::start_throttling("spate-s3-throttled-listing");
+    // Outside the prefix the run lists, so a run whose listing is served ends
+    // with no object read to be throttled.
+    let key = "other/obj.ndjson";
+    gw.seed(vec![(key.to_owned(), lines_bytes(&recs("o", 20)))]);
+    gw.limit_reads();
+    let yaml = PipelineYaml::bucket("s3-throttled-listing-test", &gw)
+        .section("feed:\n  memory: {}\n")
+        .build();
+    let rival = Rival::start(&gw, key);
+    wait_until(HANG, "the store refuses the second client", || {
+        rival.refused.load(Ordering::SeqCst) > 0
+    });
+    loop {
+        let l = launch(&yaml, test_options());
+        let mut ended = None;
+        wait_until(HANG, "the lister repeats a page, or the run ends", || {
+            ended = l.run.wait_exit(Duration::ZERO);
+            ended.is_some() || repeated()
+        });
+        let Some(report) = ended else {
+            stop(&l);
+            break;
+        };
+        // The store served one of the client's own attempts, so this run
+        // never needed the lister's.
+        let report = report.expect("the run starts");
+        assert_eq!(report.state, ExitState::Completed);
+    }
+    rival.stop(&gw);
 }

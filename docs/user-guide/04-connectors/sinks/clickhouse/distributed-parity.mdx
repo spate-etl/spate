@@ -410,7 +410,8 @@ its `FixedString(N)` column logs no warning, because the encoder reports it.
 
 A row serialized as a tuple, a tuple struct or a sequence is read by position
 as well. The Native encoder writes such a row. The RowBinary encoder refuses
-it at the first record.
+it at the first record. A newtype around a row struct is read as that struct,
+and both encoders write it.
 
 ## Cluster macros
 

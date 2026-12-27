@@ -797,7 +797,8 @@ mod tests {
     }
 
     /// The warning for a failed load is cut to the bound a client's error
-    /// text is cut to, however long the provider's error.
+    /// text is cut to, however long the provider's error, and keeps the end of
+    /// it: a `credential_process` can print its error last.
     #[test]
     fn a_failed_load_warning_is_cut_to_the_reply_bound() {
         let lines = spate_test::capture_logs(tracing::Level::WARN, || {
@@ -809,9 +810,10 @@ mod tests {
                 .block_on(async {
                     let inner = ScriptedCredentials::new(|_| {
                         Box::pin(async {
-                            Err(CredentialsError::provider_error(
-                                "x".repeat(4 * REPLY_TEXT_MAX_CHARS),
-                            ))
+                            Err(CredentialsError::provider_error(format!(
+                                "{} session expired",
+                                "x".repeat(4 * REPLY_TEXT_MAX_CHARS)
+                            )))
                         })
                     });
                     SharedLoad::new(inner.provider())
@@ -821,11 +823,17 @@ mod tests {
                 });
         });
         let head = "an error occurred while loading credentials: ";
-        let kept = "x".repeat(REPLY_TEXT_MAX_CHARS - head.chars().count());
+        let end = " session expired";
+        let half = REPLY_TEXT_MAX_CHARS / 2;
+        let (before, after) = (
+            "x".repeat(half - head.chars().count()),
+            "x".repeat(half - end.chars().count()),
+        );
         assert_eq!(
             lines,
             [format!(
-                " WARN spate_sqs::credentials: loading AWS credentials failed error={head}{kept}…"
+                " WARN spate_sqs::credentials: loading AWS credentials failed \
+                 error={head}{before}…{after}{end}"
             )]
         );
     }

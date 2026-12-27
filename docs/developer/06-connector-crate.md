@@ -223,7 +223,10 @@ Attach no error whose text or `Debug` quotes a config value or a credential; kee
 A deserializer attaches no error whose text can quote the payload.
 When a client's text has no bound, such as a server's reply body, attach the client's error in a `spate_core::error::ClientError`.
 The holder prints the error's chain cut to 512 characters, the same in `Display` and `Debug`.
+The cut keeps the start and the end of the chain, because a chain ends with its deepest cause.
 When part of the text has to stay whole, such as the request and status the S3 source prints ahead of a reply, the crate keeps its own type and cuts the rest with `cut_text` to `REPLY_TEXT_MAX_CHARS`.
+When that type holds an error that does not end with the server's reply, and the client writes the cause at the end, cut the text with `cut_middle`, which keeps both ends.
+`cut_text` and `cut_to` keep the start.
 When a message quotes one value the server reports, such as a setting or a type, cut it with `cut_to` to a bound the crate chooses.
 When one message or log line lists items and a server's reply or the partition assignment decides how many, list them with `capped_list`, up to a cap the crate chooses, and cut each item that has no bound with `cut_to`.
 `capped_list` ends the list with a count of the items it left out.
@@ -242,7 +245,7 @@ When a role error holds the client's error in a `ClientError`, the text is alrea
 [Compatibility](../user-guide/07-reference/compatibility.mdx) says a release keeps the kinds and classes, and can change the text.
 The source is for logging, and its type can change when Spate updates a client crate.
 
-**Follow:** `chain`, `tls_hint!`, `ClientError`, `cut_to`, `capped_list` and `cut_chain` in [`crates/spate-core/src/error.rs`](repo:crates/spate-core/src/error.rs).
+**Follow:** `chain`, `tls_hint!`, `ClientError`, `cut_text`, `cut_to`, `cut_middle`, `capped_list` and `cut_chain` in [`crates/spate-core/src/error.rs`](repo:crates/spate-core/src/error.rs).
 
 **Checked by:** review.
 

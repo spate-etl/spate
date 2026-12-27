@@ -435,7 +435,7 @@ mod tests {
     }
 
     /// A server message of any length reaches the chain and `Debug` cut to
-    /// the bound, with `…`.
+    /// the bound, with `…` for its middle.
     #[test]
     fn a_long_server_message_is_cut() {
         let meta = ErrorMetadata::builder()
@@ -453,7 +453,8 @@ mod tests {
             shown.starts_with("service error: unhandled error (AccessDenied)"),
             "{shown}"
         );
-        assert!(shown.ends_with("mm…"), "{shown}");
+        assert!(shown.contains("m…m"), "{shown}");
+        assert!(shown.ends_with("m\" }"), "{shown}");
         assert_eq!(
             shown.chars().count(),
             spate_core::error::REPLY_TEXT_MAX_CHARS + 1
@@ -461,6 +462,39 @@ mod tests {
         assert_eq!(chain(&e), format!("SQS ReceiveMessage: {shown}"));
         let debug = format!("{e:?}");
         assert!(debug.len() < 4096, "Debug is {} bytes", debug.len());
+    }
+
+    /// A call whose credentials load failed names what ended the load, after
+    /// the load's error is cut once for the load and once for the call.
+    #[tokio::test]
+    async fn a_call_error_keeps_the_end_of_a_failed_load() {
+        use aws_credential_types::provider::error::CredentialsError;
+        let provider = crate::test_stub::ScriptedCredentials::new(|_| {
+            Box::pin(async {
+                Err(CredentialsError::provider_error(format!(
+                    "{} session expired",
+                    "x".repeat(4096)
+                )))
+            })
+        });
+        let (http, _) = crate::test_stub::sqs_stub();
+        let visibility = std::time::Duration::from_secs(30);
+        let (queue, config) =
+            crate::test_stub::queue_with(http, visibility, provider.provider()).await;
+        let e = queue
+            .client
+            .receive_message()
+            .queue_url(config.queue_url)
+            .send()
+            .await
+            .unwrap_err();
+        let shown = chain(&call_error("ReceiveMessage", e, None));
+        assert!(
+            shown.starts_with("SQS ReceiveMessage: dispatch failure: "),
+            "{shown}"
+        );
+        assert!(shown.ends_with("x session expired"), "{shown}");
+        assert_eq!(shown.matches('…').count(), 1, "{shown}");
     }
 
     /// Pins that neither the chain nor `Debug` of a call error shows the raw

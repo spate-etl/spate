@@ -630,14 +630,17 @@ mod tests {
     }
 
     /// A replica's error reply of any size reaches a probe's error cut to the
-    /// shared bound. A probe is a query, so the reply is read whole before
-    /// the cut.
+    /// shared bound, and keeps the error's name, which ClickHouse writes at the
+    /// end. A probe is a query, so the reply is read whole before the cut.
     #[tokio::test]
     async fn a_large_error_reply_is_cut_in_a_probe_error() {
         use spate_core::error::{REPLY_TEXT_MAX_CHARS, chain, find_source};
 
-        let url =
-            spate_test_support::reply_server("500 Internal Server Error", "x".repeat(1 << 20));
+        let end = ". (UNKNOWN_IDENTIFIER) (version 26.8.70.13 (official build))";
+        let url = spate_test_support::reply_server(
+            "500 Internal Server Error",
+            format!("{}{end}", "x".repeat(1 << 20)),
+        );
         let client =
             crate::http::client(&crate::http::client_config(rustls::RootCertStore::empty()))
                 .with_url(&url);
@@ -656,7 +659,8 @@ mod tests {
             .expect("the client's error is held")
             .to_string();
         assert_eq!(held.chars().count(), REPLY_TEXT_MAX_CHARS + 1, "{held}");
-        assert!(held.ends_with("x…"), "{held}");
+        assert!(held.contains("x…x"), "{held}");
+        assert!(held.ends_with(end), "{held}");
         let uncut = "x".repeat(REPLY_TEXT_MAX_CHARS);
         for text in [chain(&err), format!("{err:?}")] {
             assert!(!text.contains(&uncut), "{} bytes", text.len());

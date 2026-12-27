@@ -645,6 +645,29 @@ pub fn cut_to(text: &str, max_chars: usize) -> String {
     cut
 }
 
+/// A copy of `text` cut to `max_chars` characters, half from its start and
+/// half from its end with `…` between, or whole when it holds no more than
+/// that. An odd bound keeps one character more at the start. It is for an
+/// error's [`chain`], or a client's error known to end with its cause. It does
+/// not panic.
+#[doc(hidden)]
+#[must_use]
+pub fn cut_middle(text: &str, max_chars: usize) -> String {
+    if text.char_indices().nth(max_chars).is_none() {
+        return text.to_owned();
+    }
+    let kept_end = max_chars / 2;
+    let kept_start = max_chars - kept_end;
+    let start: String = text.chars().take(kept_start).collect();
+    let end = text
+        .char_indices()
+        .rev()
+        .take(kept_end)
+        .last()
+        .map_or(text.len(), |(at, _)| at);
+    format!("{start}…{}", &text[end..])
+}
+
 /// `items` joined with `, ` as a message lists them: at most `max`, then
 /// ` and N more` for the rest. A `max` of 0 lists none and prints `N more`.
 /// It is for a list whose length a server's reply decides, or one that grows
@@ -672,19 +695,19 @@ where
     text
 }
 
-/// `err`'s [`chain`] cut to [`REPLY_TEXT_MAX_CHARS`] characters and `…`: the
-/// text [`ClientError`] prints. It is for a log line that renders a client's
-/// error itself, with no role error that holds it in a [`ClientError`].
+/// `err`'s [`chain`] cut to [`REPLY_TEXT_MAX_CHARS`] characters by
+/// [`cut_middle`], since a chain ends with its deepest source: the text
+/// [`ClientError`] prints. It is for a log line that renders a client's error
+/// itself, with no role error that holds it in a [`ClientError`].
 #[doc(hidden)]
 #[must_use]
 pub fn cut_chain(err: &(dyn std::error::Error + 'static)) -> String {
-    let mut text = chain(err);
-    cut_text(&mut text, 0, REPLY_TEXT_MAX_CHARS);
-    text
+    cut_middle(&chain(err), REPLY_TEXT_MAX_CHARS)
 }
 
 /// A client's error, for a role error's source, that prints the error's
-/// [`chain`] cut to [`REPLY_TEXT_MAX_CHARS`] characters.
+/// [`chain`] cut to [`REPLY_TEXT_MAX_CHARS`] characters, from its start and
+/// its end.
 ///
 /// `Display` and `Debug` print the same text, so neither shows more of a
 /// server's reply, or a client's own `Debug`, which can hold the raw
@@ -1129,12 +1152,7 @@ mod tests {
     #[test]
     fn a_client_error_cuts_its_whole_chain() {
         let long = Wrapper(std::io::Error::other("x".repeat(1 << 20)));
-        let want: String = chain(&long)
-            .chars()
-            .take(REPLY_TEXT_MAX_CHARS)
-            .collect::<String>()
-            + "…";
-        assert!(want.starts_with("wrapper: x"), "{want}");
+        let want = format!("wrapper: {}…{}", "x".repeat(247), "x".repeat(256));
         let client = ClientError::new(long);
         assert_eq!(client.to_string(), want);
         assert_eq!(format!("{client:?}"), format!("ClientError({want:?})"));
@@ -1142,17 +1160,53 @@ mod tests {
     }
 
     /// Pins the bound's edge: text of exactly the bound is kept whole, and
-    /// one character more is cut to the bound and `…`, on ASCII and
+    /// one character more loses its middle character to `…`, on ASCII and
     /// multibyte text alike.
     #[test]
     fn a_client_error_keeps_the_bound_whole_and_cuts_one_more() {
-        for unit in ["x", "é"] {
-            let exact = unit.repeat(REPLY_TEXT_MAX_CHARS);
+        for (start, end) in [("a", "b"), ("é", "数")] {
+            let (start, end) = (start.repeat(256), end.repeat(256));
+            let exact = format!("{start}{end}");
             let kept = ClientError::new(std::io::Error::other(exact.clone()));
             assert_eq!(kept.to_string(), exact);
-            let over = ClientError::new(std::io::Error::other(format!("{exact}{unit}")));
-            assert_eq!(over.to_string(), format!("{exact}…"));
+            let over = ClientError::new(std::io::Error::other(format!("{start}|{end}")));
+            assert_eq!(over.to_string(), format!("{start}…{end}"));
         }
+    }
+
+    /// A chain's deepest source, which its text ends with, outlasts the cut.
+    #[test]
+    fn a_cut_chain_keeps_its_deepest_source() {
+        let err = links(&["outer", String::leak("x".repeat(2048)), "the cause"]);
+        assert_eq!(
+            cut_chain(&err),
+            format!("outer: {}…{}: the cause", "x".repeat(249), "x".repeat(245))
+        );
+    }
+
+    /// A chain that holds an already cut chain keeps the cause through the
+    /// second cut and shows one `…`.
+    #[test]
+    fn a_chain_cut_twice_keeps_its_deepest_source() {
+        let long = links(&[String::leak("x".repeat(2048)), "the cause"]);
+        let outer = Wrapper(std::io::Error::other(ClientError::new(long)));
+        assert_eq!(
+            ClientError::new(outer).to_string(),
+            format!(
+                "wrapper: {}…{}: the cause",
+                "x".repeat(247),
+                "x".repeat(245)
+            )
+        );
+    }
+
+    /// An odd bound keeps one character more at the start than at the end.
+    #[test]
+    fn cut_middle_gives_the_start_an_odd_character() {
+        assert_eq!(cut_middle("abcdefgh", 8), "abcdefgh");
+        assert_eq!(cut_middle("abcdefgh", 7), "abcd…fgh");
+        assert_eq!(cut_middle("abcdefgh", 1), "a…");
+        assert_eq!(cut_middle("", 7), "");
     }
 
     /// The first `from` bytes are kept whole, however many characters they

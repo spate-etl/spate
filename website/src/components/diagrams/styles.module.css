@@ -23,14 +23,14 @@
   font-variant-ligatures: none;
 }
 
-/* No landscape viewBox is wider than 586 units and the smallest text is 12. From a 557px column up
+/* No landscape viewBox is wider than 598 units and the smallest text is 12. From a 568px column up
    a landscape drawing renders within 5% of the sequence drawings' one pixel per unit, and every
    label at 11px or more. Below that the portrait layout takes over. */
 .figure svg.narrow {
   display: none;
 }
 
-@container (max-width: 556px) {
+@container (max-width: 567px) {
   .figure svg.wide {
     display: none;
   }
@@ -327,7 +327,7 @@
   color: var(--spate-muted);
 }
 
-@container (max-width: 556px) {
+@container (max-width: 567px) {
   .figure .key {
     display: block;
   }

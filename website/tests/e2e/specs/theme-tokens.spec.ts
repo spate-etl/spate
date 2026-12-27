@@ -28,12 +28,12 @@ const BRAND_DARK = {
  * from Infima's, which its dark value does not.
  */
 const BRAND_LIGHT = {
-  '--ifm-background-color': '#fbfaf8',
+  '--ifm-background-color': '#fff',
   '--ifm-background-surface-color': '#fff',
-  '--ifm-code-background': '#f3f1ed',
+  '--ifm-code-background': '#f1f1ef',
   '--ifm-color-content-secondary': '#5f646c',
-  '--ifm-table-stripe-background': '#f3f1ed',
-  '--ifm-toc-border-color': '#e2ded7',
+  '--ifm-table-stripe-background': '#f1f1ef',
+  '--ifm-toc-border-color': '#d9d9d6',
 };
 
 /**
@@ -129,7 +129,7 @@ test.describe('light mode emphasis scale', () => {
 
 /** The `<hr>` as Infima paints it, from `--ifm-hr-background-color` over `border: 0`. */
 const RULE_COLOUR: Record<ColorMode, string> = {
-  light: 'rgb(226, 222, 215)',
+  light: 'rgb(217, 217, 214)',
   dark: 'rgb(43, 48, 58)',
 };
 
@@ -147,6 +147,31 @@ for (const colorMode of Object.keys(RULE_COLOUR) as ColorMode[]) {
     test('paints the brand border', async ({page}) => {
       await gotoRoute(page, 'clickdoomPost', colorMode);
       await expect(page.locator('.markdown hr').first()).toHaveCSS('background-color', RULE_COLOUR[colorMode]);
+    });
+  });
+}
+
+/** The text ink of each mode, which links and focus rings share. */
+const INK: Record<ColorMode, string> = {
+  light: 'rgb(23, 24, 28)',
+  dark: 'rgb(244, 245, 246)',
+};
+
+/** Pins links and focus rings to the text ink, so the accent marks data alone. */
+for (const colorMode of Object.keys(INK) as ColorMode[]) {
+  test.describe(`links and focus: ${colorMode}`, () => {
+    test.use({colorMode});
+
+    test('a link and its focus ring take the ink', async ({page}) => {
+      await gotoRoute(page, 'deliveryGuarantees', colorMode);
+      const link = page.locator('.theme-doc-markdown p a').first();
+      await expect(link).toHaveCSS('color', INK[colorMode]);
+      await expect(link).toHaveCSS('text-decoration-line', 'underline');
+      // A key press first, so the browser treats the focus as the keyboard's.
+      await page.keyboard.press('Tab');
+      await link.focus();
+      await expect(link).toHaveCSS('outline-style', 'solid');
+      await expect(link).toHaveCSS('outline-color', INK[colorMode]);
     });
   });
 }

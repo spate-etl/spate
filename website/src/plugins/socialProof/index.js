@@ -1,9 +1,8 @@
-// Publishes the social-proof figures as global data.
+// Publishes the newest crates.io version as global data.
 //
-// A build fetches them live and falls back to the committed
+// A build fetches it live and falls back to the committed
 // src/data/social-proof.json when crates.io or the network is unavailable,
-// so an offline build still succeeds and the page always carries the date the
-// figures are from. `SPATE_SITE_OFFLINE=1` skips the fetch outright;
+// so an offline build still succeeds. `SPATE_SITE_OFFLINE=1` skips the fetch outright;
 // `npm run refresh-proof` rewrites the committed file.
 
 const fs = require('node:fs');
@@ -24,7 +23,7 @@ module.exports = function socialProof(context, options = {}) {
       try {
         return {...(await fetchProof(options)), source: 'live'};
       } catch (e) {
-        console.warn(`[${PLUGIN}] using the committed figures: ${e.message}`);
+        console.warn(`[${PLUGIN}] using the committed version: ${e.message}`);
         return readFallback();
       }
     },

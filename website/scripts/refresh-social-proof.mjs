@@ -1,6 +1,6 @@
 // Rewrites src/data/social-proof.json from crates.io. Run it when the
-// committed figures are stale; a build that can reach the network fetches
-// live figures itself.
+// committed version is stale; a build that can reach the network fetches
+// the live one itself.
 import {writeFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import {dirname, join} from 'node:path';

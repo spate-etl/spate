@@ -51,9 +51,8 @@ export const QUEUE_GAP = QUEUE_W + 2 * S2;
 export const STACK = 2 * S1;
 
 /**
- * Sets a text line to `width`, the width the layout gave it. Some renderers round glyph advances:
- * Linux Chromium sets this face at 7.04 units per 12-unit character against `CHAR`'s 7.4, which
- * would move every edge sized to text. Spacing absorbs the difference; glyphs keep their shape.
+ * Sets a text line to `width`, the width the layout gave it. Some renderers round glyph advances,
+ * which would move every edge sized to text. Spacing absorbs the difference; glyphs keep their shape.
  */
 function pinnedWidth(width: number): {textLength: number; lengthAdjust: 'spacing'} {
   return {textLength: width, lengthAdjust: 'spacing'};

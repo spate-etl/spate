@@ -5,16 +5,19 @@ const TOKENS: Array<{name: string; role: string}> = [
   {name: 'bg', role: 'Page ground'},
   {name: 'surface', role: 'Cards and code'},
   {name: 'surface-2', role: 'Raised surface'},
-  {name: 'ink', role: 'Text, and the mark above the water'},
+  {name: 'ink', role: 'Text, links, controls, and the mark above the water'},
   {name: 'muted', role: 'Secondary text'},
-  {name: 'border', role: 'Rules and borders'},
+  {name: 'border', role: 'Rules'},
+  {name: 'control', role: 'Borders of controls'},
   {name: 'dim', role: 'Graphic fill'},
   {name: 'grid', role: 'Background texture'},
-  {name: 'accent', role: 'Links, controls, and the mark below the water'},
+  {name: 'accent', role: 'Data, and the mark below the water'},
   {name: 'diagram-node', role: 'Diagram: nodes'},
   {name: 'diagram-core', role: 'Diagram: core'},
   {name: 'danger', role: 'Loses data'},
   {name: 'warning', role: 'Costs time'},
+  {name: 'danger-soft', role: 'Danger callout'},
+  {name: 'warning-soft', role: 'Warning callout'},
 ];
 
 function Ground({ground}: {ground: 'light' | 'dark'}) {

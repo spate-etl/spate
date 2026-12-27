@@ -1,5 +1,4 @@
-// Fetches the figures the site shows as social proof: the crates.io download
-// count and the newest published version.
+// Fetches the newest version published on crates.io.
 
 /** One JSON request with a deadline. Rejects on any non-2xx status. */
 async function getJson(url, headers, timeoutMs, fetchImpl) {
@@ -15,7 +14,7 @@ async function getJson(url, headers, timeoutMs, fetchImpl) {
 }
 
 /**
- * The live figures, or a rejection when the source fails or times out.
+ * The live version, or a rejection when the source fails or times out.
  *
  * crates.io asks callers to identify themselves, which the user agent does.
  */
@@ -28,9 +27,7 @@ async function fetchProof({crate = 'spate', timeoutMs = 5000, fetchImpl = global
     fetchImpl,
   );
   return {
-    downloads: crateJson.crate.downloads,
     version: crateJson.crate.max_stable_version ?? crateJson.crate.max_version,
-    asOf: new Date().toISOString().slice(0, 10),
   };
 }
 

@@ -9,7 +9,6 @@ import transcludeDeps from './src/plugins/transcludeDeps';
 import benchData from './src/plugins/benchData';
 import socialProof from './src/plugins/socialProof';
 import {BENCHMARK_REPO, BENCHMARKS_BASE, NAV_ITEMS} from './src/data/nav';
-import {countInvariants} from './src/data/invariants';
 import {readToolchain} from './src/data/manifest';
 import prismTheme from './src/prismTheme';
 // The site is deployed as a Cloudflare Worker at https://spate.kainth.dev/.
@@ -112,7 +111,7 @@ const config: Config = {
   url: 'https://spate.kainth.dev',
   baseUrl: '/',
   // Facts a page states that the repository, not the page, owns.
-  customFields: {invariants: countInvariants(), ...readToolchain()},
+  customFields: readToolchain(),
   organizationName,
   projectName,
   trailingSlash: false,
@@ -168,7 +167,7 @@ const config: Config = {
     // from, and a warm-cache local rebuild needs that as much as CI does.
     transcludeDeps,
     [benchData, {routeBasePath: BENCHMARKS_BASE, repoUrl: BENCHMARK_REPO}],
-    // Downloads and the newest version, fetched at build time with a committed
+    // The newest published version, fetched at build time with a committed
     // fallback (src/data/social-proof.json).
     socialProof,
     [
@@ -222,6 +221,11 @@ const config: Config = {
           path: '../docs',
           routeBasePath: 'docs',
           sidebarPath: './sidebars.ts',
+          // `sidebars.ts` lists the user guide's landing page itself, first and under its own label.
+          sidebarItemsGenerator: async ({defaultSidebarItemsGenerator, ...args}) =>
+            (await defaultSidebarItemsGenerator(args)).filter(
+              (item) => !(item.type === 'doc' && item.id === 'user-guide/README'),
+            ),
           editUrl: `${githubUrl}/edit/${SOURCE_REF}/docs/`,
           showLastUpdateTime: true,
           // Keep the Docusaurus defaults (they exclude `_*` MDX partials such as

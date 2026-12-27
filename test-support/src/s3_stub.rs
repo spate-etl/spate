@@ -160,28 +160,28 @@ pub fn interrupted_listing_server(
 /// Answer a `ListObjectsV2` request with `query` from `pages`, as
 /// [`listing_server`] documents.
 fn respond_page(stream: &mut TcpStream, query: &str, pages: &[String]) -> io::Result<()> {
-            let page = query
+    let page = query
+        .split('&')
+        .any(|p| p == "list-type=2")
+        .then(|| {
+            query
                 .split('&')
-                .any(|p| p == "list-type=2")
-                .then(|| {
-                    query
-                        .split('&')
-                        .find_map(|p| p.strip_prefix("continuation-token="))
-                        .map_or(Some(0), |t| t.parse::<usize>().ok())
-                })
-                .flatten()
-                .and_then(|i| pages.get(i));
-            let (status, body) = match page {
-                Some(body) => ("200 OK", body.as_str()),
-                None => ("404 Not Found", NO_SUCH_KEY),
-            };
-            respond(
-                stream,
-                status,
-                XML,
-                "connection: close\r\n",
-                body.as_bytes(),
-            )
+                .find_map(|p| p.strip_prefix("continuation-token="))
+                .map_or(Some(0), |t| t.parse::<usize>().ok())
+        })
+        .flatten()
+        .and_then(|i| pages.get(i));
+    let (status, body) = match page {
+        Some(body) => ("200 OK", body.as_str()),
+        None => ("404 Not Found", NO_SUCH_KEY),
+    };
+    respond(
+        stream,
+        status,
+        XML,
+        "connection: close\r\n",
+        body.as_bytes(),
+    )
 }
 
 /// Serves bucket `b` path-style, keeping each connection open for further

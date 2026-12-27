@@ -93,8 +93,8 @@ pub use returns::{assert_returns, returns_within};
 #[cfg(feature = "s3")]
 pub use s3::{ACCESS_KEY, REGION, RGW_OPAQUE_DATA, S3Store, SECRET_KEY, Store, stub_store_builder};
 pub use s3_stub::{
-    ACCESS_DENIED, RequestHeads, bucket_server, listing_server, oversized_failure_server,
-    interrupted_listing_server, recording_reply_server, reply_server,
+    ACCESS_DENIED, RequestHeads, bucket_server, interrupted_listing_server, listing_server,
+    oversized_failure_server, recording_reply_server, reply_server,
 };
 pub use serve::{serve_each, serve_each_on, silent_server};
 #[cfg(feature = "container")]

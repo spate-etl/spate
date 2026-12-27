@@ -79,10 +79,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 /// One placed order, already collapsed to a per-SKU quantity. `Serialize`
-/// writes it as RowBinary into the Null landing table, where field order is
-/// the wire contract (RowBinary carries no names);
-/// `#[derive(ClickHouseRow)]` generates the insert column list from that
-/// same order.
+/// writes it as RowBinary into the Null landing table, and
+/// `#[derive(ClickHouseRow)]` generates the insert column list from its
+/// fields.
 #[derive(Clone, Debug, Serialize, ClickHouseRow)]
 struct OrderRollup {
     region: String,

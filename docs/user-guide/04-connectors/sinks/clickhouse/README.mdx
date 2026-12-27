@@ -305,19 +305,18 @@ type, so owned rows are wrapped as `Owned<Row>` (e.g.
 `Row: serde::Serialize`. Sink workers on the I/O runtime only merge frames, seal
 batches, and drive inserts; they never touch a record.
 
-:::warning
-The rows themselves carry no column names; position is everything. The row
-struct's **field declaration order** is the insert column order
-(`#[derive(ClickHouseRow)]` generates it), so reordering the struct's fields
-is a breaking change to the pipeline. The header that opens each request body
-names the columns and their types, so the server rejects a body that no longer
-describes the table, and the struct is checked against the same schema on the
-first record; see [Schema validation](./schema-validation.mdx). Which column
-types each format writes is in
-[ClickHouse column types](./column-types.mdx), and the Rust field each one
-takes is in the row types section of the
+Columns map by name. `#[derive(ClickHouseRow)]` generates the insert column list
+from the row struct's fields, so the struct and the table can declare them in
+different orders. The header that opens each request body names the columns and
+their types, so the server rejects a body that no longer describes the table.
+The sink also checks the struct against the same schema on the first record.
+[Schema validation](./schema-validation.mdx) covers these checks and the two
+cases where order matters: a hand-written column list and a nested struct.
+
+Which column types each format writes is in
+[ClickHouse column types](./column-types.mdx). The Rust field each one takes is
+in the row types section of the
 [`spate-clickhouse` reference](https://docs.rs/spate-clickhouse).
-:::
 
 ## Deduplication tokens and the window warning
 

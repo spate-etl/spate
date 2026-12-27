@@ -86,8 +86,8 @@ sink:
   clickhouse:
     table: ${CLICKHOUSE_TABLE:-order_lines}
     # Columnar Native blocks: offloads parse CPU to the client and shrinks the
-    # wire on LowCardinality columns. Column order is positional, generated
-    # from the OrderLineRow struct's field order via #[derive(ClickHouseRow)].
+    # wire on LowCardinality columns. #[derive(ClickHouseRow)] generates the
+    # insert column list from the OrderLineRow struct's fields.
     format: native
     # The first record is checked against the live table, including the
     # OrderLineRow struct's DateTime64Millis wrapper against the column's

@@ -59,7 +59,7 @@ is in the row types section of the
 | `IPv6` | yes | yes | `Ipv6Addr`'s own impl is correct |
 | `Nullable(T)` | yes | yes | Native accepts any inner it accepts on its own |
 | `Array(T)` | yes | yes | Native accepts any inner it accepts on its own |
-| `Tuple(…)` | yes | yes | Native accepts any element it accepts on its own |
+| `Tuple(…)` | yes | yes | Native accepts any element it accepts on its own. A struct that fills the column declares its fields in the order of the elements; see [How columns map](./schema-validation.mdx#how-columns-map) |
 | `Map(K, V)` | yes | yes | Native accepts any key and value it accepts on its own |
 | `LowCardinality(String)` | yes | yes | |
 | `LowCardinality(Nullable(String))` | yes | yes | |

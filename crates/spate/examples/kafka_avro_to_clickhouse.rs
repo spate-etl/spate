@@ -58,10 +58,9 @@ use std::path::Path;
 
 /// The two ends of the pipeline. `Deserialize` reads [`OrderPlaced`] from
 /// Avro, so its fields match the writer schema, including the nested `lines`
-/// array. `Serialize` writes [`OrderRow`] as RowBinary, where field order is
-/// the wire contract (RowBinary carries no names); `#[derive(ClickHouseRow)]`
-/// generates the insert column list from that same order. The chain's
-/// `try_map` turns one into the other.
+/// array. `Serialize` writes [`OrderRow`] as RowBinary, and
+/// `#[derive(ClickHouseRow)]` generates the insert column list from its
+/// fields. The chain's `try_map` turns one into the other.
 // ANCHOR: record
 #[derive(Debug, Deserialize)]
 struct OrderPlaced {

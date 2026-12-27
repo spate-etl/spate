@@ -10,14 +10,17 @@ and the live table's schema. Building the sink fetches the table's columns and
 holds one against the other, and the insert's wire format carries them so the
 server holds them again on every batch.
 
-## The wire contract
+## How columns map
 
 The sink sends `INSERT INTO t (col1, col2, ...) FORMAT
-RowBinaryWithNamesAndTypes` with each row serialized field by field, in
-declaration order. The body opens with a header naming every column and its
-type; the rows that follow are positional, so the row struct's field order is
-the wire contract. `OrderRow` below is the row; the two types above it are what
-the chain decodes and totals into it. All three come from
+RowBinaryWithNamesAndTypes`, and the body opens with a header naming every
+column and its type. The derive generates that column list from the row struct's
+fields, so the server matches columns by name. The table can declare them in
+another order, and reordering the struct's fields is safe. The same holds under
+`format: native`.
+
+`OrderRow` below is the row; the two types above it are what the chain decodes
+and totals into it. All three come from
 [`kafka_avro_to_clickhouse.rs`](repo:crates/spate/examples/kafka_avro_to_clickhouse.rs),
 a complete program that builds under the `kafka`, `clickhouse` and `avro`
 features, as does the wiring further down:
@@ -25,8 +28,20 @@ features, as does the wiring further down:
 ```rust file=crates/spate/examples/kafka_avro_to_clickhouse.rs region=record
 ```
 
-Reordering the struct's fields is a breaking change to the pipeline. Which
-column types each format writes is in
+The values in a row carry no names, so they must follow the order of the column
+list. A row struct that derives both `Serialize` and `ClickHouseRow` always
+does. A hand-written `ClickHouseRow` or `ClickHouseRowFamily` implementation has
+to list the columns in the order the row's `Serialize` implementation writes
+them. The first-record check stops the pipeline when the two disagree.
+
+:::danger
+A struct nested inside the row, such as one that fills a `Tuple` column, is
+written by position. Declare its fields in the order of the `Tuple`'s elements.
+The sink does not compare their names, so two fields of the same type in the
+wrong order store each other's values with no error.
+:::
+
+Which column types each format writes is in
 [ClickHouse column types](./column-types.mdx); the Rust field each one takes
 is in the row types section of the
 [`spate-clickhouse` reference](https://docs.rs/spate-clickhouse).

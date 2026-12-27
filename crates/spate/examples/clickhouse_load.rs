@@ -101,8 +101,7 @@ struct OrderLine {
     unit_cents: u32,
 }
 
-/// One ClickHouse row per order line. Native maps columns by field
-/// declaration order.
+/// One ClickHouse row per order line. Each field's name is its column name.
 #[derive(Debug, Serialize, ClickHouseRow)]
 struct OrderLineRow {
     order_id: u64,

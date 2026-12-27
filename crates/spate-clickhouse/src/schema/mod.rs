@@ -497,8 +497,7 @@ pub(crate) fn check_first_record(
     let mut findings = Vec::new();
     if fields.len() != schema.columns.len() {
         findings.push(format!(
-            "row struct serialized {} field(s) but {} column(s) are declared \
-             (a #[serde(skip)] attribute shortens rows silently)",
+            "row struct serialized {} field(s) but {} column(s) are declared",
             fields.len(),
             schema.columns.len()
         ));
@@ -915,12 +914,17 @@ mod tests {
         );
     }
 
+    /// The count finding gives both counts and guesses at no cause: a skipped
+    /// field, a hand-written list and a different row type all raise it.
     #[test]
-    fn field_count_mismatch_names_the_skip_footgun() {
+    fn field_count_mismatch_gives_both_counts() {
         let s = schema(&[("id", "UInt64")]);
         let err = mismatch(&s);
-        assert!(err.contains("serialized 3 field(s) but 1 column(s)"));
-        assert!(err.contains("#[serde(skip)]"));
+        assert!(
+            err.lines()
+                .any(|l| l == "  - row struct serialized 3 field(s) but 1 column(s) are declared"),
+            "{err}"
+        );
     }
 
     #[test]

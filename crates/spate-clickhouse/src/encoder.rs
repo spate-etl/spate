@@ -23,7 +23,8 @@ use std::sync::Arc;
 /// zero-copy pipelines. Any family whose records implement `Serialize` at
 /// every lifetime encodes.
 ///
-/// The row struct's **field declaration order is the wire contract** (see the
+/// The encoder pairs a row's fields with the insert columns in order, and
+/// `#[derive(ClickHouseRow)]` generates a column list that matches (see the
 /// crate docs). On each pipeline thread's first record the encoder checks the
 /// struct's field names, order and type classes against the live table, and a
 /// mismatch is an [`ErrorClass::Fatal`](spate_core::error::ErrorClass::Fatal)
@@ -122,10 +123,10 @@ where
 /// Encodes a record family's `Serialize` rows into RowBinary, one row per
 /// record, appended in place.
 ///
-/// The row struct's **field declaration order is the wire contract**: it is
-/// the insert column list `#[derive(ClickHouseRow)]` generates (see the
-/// crate docs). The encoder checks that contract against the live table's
-/// schema on each pipeline thread's first record.
+/// A row carries no column names, so its fields must follow the order of the
+/// insert column list. `#[derive(ClickHouseRow)]` generates a list that does
+/// (see the crate docs). On each pipeline thread's first record the encoder
+/// checks the row's fields against that list and the live table's types.
 #[derive(Debug)]
 pub struct ClickHouseRowBinaryEncoder<F> {
     expected: Arc<RowSchema>,
@@ -333,6 +334,40 @@ mod tests {
             .encode(&short, &mut BytesMut::new())
             .unwrap_err();
         assert_eq!(err.class(), ErrorClass::Fatal, "{err}");
+    }
+
+    /// The derive and serde agree on a skipped field: it is in neither the
+    /// column list nor the row, wherever the struct declares it.
+    #[test]
+    fn a_skipped_field_is_in_neither_the_columns_nor_the_row() {
+        #[derive(Serialize, crate::ClickHouseRow)]
+        struct Skips {
+            id: u8,
+            #[serde(skip)]
+            cached: u8,
+            name: String,
+            #[serde(skip_serializing)]
+            audit: u8,
+            qty: u8,
+        }
+        let row = Skips {
+            id: 1,
+            cached: 97,
+            name: "x".into(),
+            audit: 98,
+            qty: 2,
+        };
+        assert_eq!((row.cached, row.audit), (97, 98));
+
+        let types = ["UInt8", "String", "UInt8"];
+        let columns = <Skips as crate::ClickHouseRow>::COLUMNS;
+        assert_eq!(columns, ["id", "name", "qty"]);
+        let columns: Vec<_> = columns.iter().copied().zip(types).collect();
+        let mut buf = BytesMut::new();
+        ClickHouseRowBinaryEncoder::<Owned<Skips>>::new(schema(&columns))
+            .encode(&record(row), &mut buf)
+            .unwrap();
+        assert_eq!(buf.as_ref(), &[1, 1, b'x', 2]);
     }
 
     /// A clone of the bench encoder stays unchecked.

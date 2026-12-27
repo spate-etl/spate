@@ -104,6 +104,9 @@ Mark a change when it breaks something that the last release documented.
 3. If those docs state what your change breaks, open the fragment with the marker.
    If they do not, leave the marker out, and say in the last paragraph who has to act.
 
+`CHANGELOG.md` marks all four of these changes, because an earlier rule marked more than this one does.
+The table gives the answer under this rule.
+
 | Change | Breaking | Reason |
 | --- | --- | --- |
 | Three engine metrics take new names (#2305) | Yes | `docs/METRICS.md` listed the old names. |

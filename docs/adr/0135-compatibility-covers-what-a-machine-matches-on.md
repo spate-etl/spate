@@ -78,7 +78,7 @@ so, because a second marker could be overused in the same way.
 ### Consequences
 
 - Good, because rewording a message is an ordinary changelog entry.
-- Good, because a contributor and a reviewer read one page to choose the marker.
+- Good, because one page states the rule that contributors and reviewers apply.
 - Bad, because some failures appear only in the log
   ([#2873](https://github.com/spate-etl/spate/issues/2873)). One is a failed
   flush of stored commits, during a revocation or when a signal stops the run.

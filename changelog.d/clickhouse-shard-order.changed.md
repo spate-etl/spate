@@ -4,7 +4,4 @@ With a `distributed` block, `ClickHouseSinkBuilder::connect` asks each replica o
 
 ClickHouse marks a cluster entry as the server's own only when the entry's host resolves to an address on that server, its port is the server's TCP port, and it has no `default_database`. A replica whose entry fails any of these cannot tell which shard it is. In a cluster with any `default_database` entry, a replica can miss its own entry, so a replica there that names another shard leaves its shard unconfirmed. For a shard that no replica confirms, the sink still compares hostnames and logs the warning, which quotes at most four shard numbers. A replica whose server lists the cluster differently from the `distributed.endpoint` server logs a warning of its own.
 
-To migrate:
-
-- Grant `SELECT ON system.clusters` on every replica of the store, as well as on the `distributed.endpoint` server. Without the grant, `connect` fails with an error of kind `Refused` that names it.
-- List the store's `shards` in the cluster's `remote_servers` order.
+If the store lists its `shards` in another order, list them in the cluster's `remote_servers` order.

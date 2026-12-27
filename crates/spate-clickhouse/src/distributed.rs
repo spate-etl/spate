@@ -1717,7 +1717,7 @@ mod tests {
         );
     }
 
-    /// The keys are what ClickHouse 26.3, 26.8 and 26.11 print under each
+    /// The keys are what ClickHouse 26.3, 26.8, 26.11 and 26.12 print under each
     /// `show_create_query_identifier_quoting_style`.
     #[test]
     fn a_quoted_sharding_column_is_one_argument() {

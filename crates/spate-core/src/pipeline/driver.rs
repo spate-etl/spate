@@ -837,9 +837,10 @@ fn park_until_shutdown<L: SourceLane>(
 /// Returns whether a revocation takes the batch's partition, which ends the
 /// hold.
 ///
-/// A message that needs the polled lane, or the chain itself, stays in
-/// `parked` for the top of the loop. So does every message behind it, because
-/// messages are served in the order they were sent.
+/// A message that names the polled lane stays in `parked` for the top of the
+/// loop, and so does a shutdown, which drops the chain. Every message behind
+/// one of them stays too, because messages are served in the order they were
+/// sent.
 #[expect(
     clippy::too_many_arguments,
     reason = "free function over disjoint driver-state borrows"

@@ -994,30 +994,37 @@ impl<L: SourceLane> Rotation<'_, L> {
             .collect()
     }
 
-    /// Whether `queued` stops the polled lane and takes every other lane this
-    /// thread has on its partition.
+    /// Whether a stop in `queued` leaves this thread no lane on the polled
+    /// lane's partition, once the messages before it are served.
     ///
     /// Failing a batch stalls its partition for as long as the partition stays
     /// assigned, so a revocation that leaves a lane on it does not count.
     fn loses_polled_partition(&self, queued: &VecDeque<ThreadControl<L>>) -> bool {
         let (polled, partition) = self.polled;
-        let stopped = |id: LaneId| {
-            queued.iter().any(
-                |msg| matches!(msg, ThreadControl::StopLanes { lanes, .. } if lanes.contains(&id)),
-            )
-        };
-        let dropped = |id: LaneId| {
-            queued.iter().any(
-                |msg| matches!(msg, ThreadControl::DropLanes { lanes, .. } if lanes.contains(&id)),
-            )
-        };
-        stopped(polled)
-            && self
-                .before
-                .iter()
-                .chain(self.after)
-                .filter(|l| l.partition() == partition)
-                .all(|l| stopped(l.id()) || dropped(l.id()))
+        let mut left: Vec<LaneId> = self
+            .before
+            .iter()
+            .chain(self.after)
+            .filter(|l| l.partition() == partition)
+            .map(SourceLane::id)
+            .chain(std::iter::once(polled))
+            .collect();
+        for msg in queued {
+            match msg {
+                ThreadControl::AddLane { lane, .. } if lane.partition() == partition => {
+                    left.push(lane.id());
+                }
+                ThreadControl::DropLanes { lanes } => left.retain(|id| !lanes.contains(id)),
+                ThreadControl::StopLanes { lanes, .. } => {
+                    left.retain(|id| !lanes.contains(id));
+                    if left.is_empty() {
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
     }
 }
 
@@ -1826,6 +1833,66 @@ mod tests {
                 rotation.ids(),
                 vec![LaneId(0), LaneId(1), LaneId(2)],
                 "split at {idx}"
+            );
+        }
+    }
+
+    /// Queued messages lose the polled partition when a stop among them leaves
+    /// the thread no lane on it. Lane 0 on partition 0 is polled.
+    #[test]
+    fn queued_messages_are_replayed_in_order_to_find_a_lost_partition() {
+        let add = |id, partition| ThreadControl::AddLane {
+            lane: PartitionLane(LaneId(id), PartitionId(partition)),
+            gate: None,
+        };
+        let stop = |ids: &[u32]| ThreadControl::StopLanes {
+            lanes: ids.iter().map(|&id| LaneId(id)).collect(),
+            barrier: DrainBarrier::new(1),
+            deadline: TestClock::frozen().now(),
+        };
+        let retire = |id| ThreadControl::DropLanes {
+            lanes: vec![LaneId(id)],
+        };
+        let cases = [
+            ("a stop of the polled lane", vec![stop(&[0])], true),
+            ("a stop of another partition", vec![stop(&[9])], false),
+            (
+                "a lane added before the stop",
+                vec![add(1, 0), stop(&[0])],
+                false,
+            ),
+            (
+                "a lane added on another partition",
+                vec![add(1, 1), stop(&[0])],
+                true,
+            ),
+            (
+                "an added lane stopped too",
+                vec![add(1, 0), stop(&[0]), stop(&[1])],
+                true,
+            ),
+            (
+                "an added lane retired",
+                vec![add(1, 0), retire(1), stop(&[0])],
+                true,
+            ),
+            (
+                "the partition assigned again after the stop",
+                vec![stop(&[0]), add(1, 0)],
+                true,
+            ),
+            ("no stop", vec![add(1, 0), ThreadControl::FlushNow], false),
+        ];
+        for (name, queued, lost) in cases {
+            let mut held = [
+                PartitionLane(LaneId(0), PartitionId(0)),
+                PartitionLane(LaneId(9), PartitionId(9)),
+            ];
+            let (_, rotation) = split_for_poll(&mut held, 0);
+            assert_eq!(
+                rotation.loses_polled_partition(&VecDeque::from(queued)),
+                lost,
+                "{name}"
             );
         }
     }

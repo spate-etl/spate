@@ -98,12 +98,10 @@ the lines on the way:
 ```rust file=crates/spate/examples/kafka_avro_to_clickhouse.rs region=record
 ```
 
-:::warning
-The rows carry no column names, so **`OrderRow`'s field declaration order is
-the insert column order**. Order is the wire contract. Building the sink
-checks the derived columns against the live table, so a mismatch surfaces at
-startup instead of at 3 a.m.
-:::
+`#[derive(ClickHouseRow)]` generates the insert column list from `OrderRow`'s
+fields. Each field's name is its column name, and the table can declare its
+columns in another order. Building the sink checks the list against the live
+table, so a column the table lacks fails at startup.
 
 ## 3. The YAML
 

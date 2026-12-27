@@ -40,9 +40,10 @@ pub enum RowBinaryError {
     /// A `Serialize` impl declared one struct field count to
     /// `serialize_struct` but serialized a different number of fields.
     /// RowBinary is positional, so a variable-width row misaligns every
-    /// following column. (Note: `#[serde(skip)]`/`#[serde(skip_serializing_if)]`
-    /// evade this check, since serde reports the post-skip count, which is
-    /// why those attributes are documented as unsupported.)
+    /// following column. `#[serde(skip)]` and `#[serde(skip_serializing_if)]`
+    /// never raise this error, because serde declares the count that is left
+    /// after the skip. The encoder's first-record check compares that count
+    /// with the column list.
     #[error(
         "struct declared {expected} field(s) but serialized {got}: RowBinary rows are positional and must be fixed-width"
     )]
@@ -760,9 +761,9 @@ mod tests {
 
     #[test]
     fn skip_serializing_if_yields_a_short_row_the_serializer_cannot_detect() {
-        // Documents the known limitation behind the "skip attributes are
-        // unsupported" docs: serde reports the *post-skip* field count to
-        // serialize_struct, so a skipped column looks self-consistent here.
+        // serde declares the field count that is left after the skip, so the
+        // short row looks complete to serialize_struct. The derive refuses the
+        // attribute for this reason.
         #[derive(Serialize)]
         struct Row {
             id: u8,
@@ -779,8 +780,8 @@ mod tests {
             }),
             [1, 0, 9, 2, b'a', b'b']
         );
-        // score absent -> only 2 fields emitted (no error), which would
-        // misalign against a 3-column table. Hence: never use skip on rows.
+        // score absent -> only 2 fields and no error, which misaligns the row
+        // against a 3-column table.
         assert_eq!(
             enc(&Row {
                 id: 1,

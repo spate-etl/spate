@@ -72,14 +72,28 @@
 //! `connect` read fails the run.
 //! [`ClickHouseDistributedRouter`] states the algorithm.
 //!
-//! # Column order is the wire contract
+//! # Columns map by name
 //!
-//! The rows carry no column names: the row struct's **field declaration
-//! order** is the insert column order, and reordering it is a breaking
-//! change to the pipeline. `#[derive(ClickHouseRow)]` generates the column
-//! list from that order, honoring `#[serde(rename = "...")]` for a name no
-//! Rust identifier can spell (a flattened `Nested` table's dotted
-//! `outer.inner`). [Row types](#row-types) has the full type mapping.
+//! `#[derive(ClickHouseRow)]` generates the insert column list from the row
+//! struct's fields, and every `INSERT` names those columns. The struct and the
+//! table can therefore declare them in different orders, and reordering the
+//! fields of a derived row struct is safe. `#[serde(rename = "...")]` names a
+//! column no Rust identifier can spell, such as a flattened `Nested` table's
+//! dotted `outer.inner`.
+//!
+//! The values in a row carry no names, so they must follow the order of the
+//! column list. A hand-written [`trait@ClickHouseRow`] or
+//! [`ClickHouseRowFamily`] lists the columns in the order the row's
+//! `Serialize` impl writes them. A row struct that disagrees with its list
+//! stops the pipeline with a fatal error on the first record.
+//!
+//! Under `format: native` that check skips a row it cannot read field names
+//! from, such as a tuple struct or a row holding a sequence of unknown length.
+//! A list in the wrong order then stores values in the wrong columns with no
+//! error. `format: rowbinary` refuses such a row.
+//!
+//! A struct nested inside a row is also written by position, and nothing
+//! checks its field names. [Row types](#row-types) has the full type mapping.
 //!
 //! Each request body opens with a header naming those columns and the types
 //! `system.columns` reported for them, so the server checks the description
@@ -150,11 +164,11 @@
 //! | `Option<T>` (T not itself `Option`) | 1 prefix byte: `1` = NULL, `0` = value follows (`Nullable(T)`) |
 //! | `Vec<T>` / slices (seq) | LEB128 element count + elements (`Array(T)`) |
 //! | tuples, `[T; N]`, tuple structs | elements back-to-back, no length (`Tuple`, `FixedString(N)` for `[u8; N]`) |
-//! | structs | fields in **declaration order**, no header |
+//! | structs | fields in **declaration order**, no header. A nested struct (`Tuple`) must declare its fields in the order of the column's elements, because their names are not compared |
 //! | maps | LEB128 entry count + alternating key, value (`Map(K, V)`) |
 //! | newtype structs | transparent |
 //! | newtype enum variants | 1 discriminant byte (serde `variant_index`) + value (`Variant`) |
-//! | `char`, `()`, unit structs/variants, struct/tuple variants, `Option<Option<T>>` | **unsupported** — record-level error |
+//! | `char`, `()`, unit structs/variants, struct/tuple variants, `Option<Option<T>>` | **unsupported** — a fatal error on the first record, and under `format: rowbinary` a record-level error when only a later record holds one |
 //!
 //! ## Column-type coverage beyond the primitives
 //!
@@ -184,27 +198,38 @@
 //! column is four bytes wide and takes `Decimal32<2>`, where `Decimal64<2>`
 //! writes eight and shifts every following column.
 //!
-//! ## Unsupported serde attributes (they misalign columns)
+//! ## Serde attributes that change the fields
 //!
-//! Because rows are positional and fixed-width, several serde attributes
-//! that make a struct emit a variable or unexpected number of fields are
-//! **not supported** on row types:
+//! The derive reads the `serde` attributes on the row struct and on its own
+//! fields. It does not see the attributes inside a nested struct, and it does
+//! not check a row whose column list is written by hand.
 //!
-//! - **`#[serde(skip)]` / `#[serde(skip_serializing_if = ...)]`** — a skipped
-//!   field emits *fewer* columns for some rows, shifting every following
-//!   byte into the wrong column. This serializer **cannot reliably detect
-//!   it**: serde reports the already-reduced field count to
-//!   `serialize_struct`, so a short row looks self-consistent. Never put a
-//!   skip attribute on a row struct; model absent values as `Option<T>`
-//!   (`Nullable`) instead. (A `Serialize` impl that *lies* about its field
-//!   count, declaring N but writing a different number, fails as a
-//!   record-level error.)
-//! - **`#[serde(flatten)]`** — serde lowers a flattened struct to a
-//!   length-less map, which fails as a record-level error.
-//!   Inline the fields into the row struct in column order instead.
+//! - **`#[serde(skip)]` and `#[serde(skip_serializing)]`** — the derive leaves
+//!   the field out of the column list, and serde leaves it out of the row. A
+//!   hand-written list that still names the field is a fatal error on the
+//!   first record. Leave neither attribute on a nested struct's field when the
+//!   `Tuple` has that element. The first record is a fatal error if it holds a
+//!   value of the struct. If its `Vec` or map is empty there, the check passes,
+//!   and under `format: rowbinary` later rows can be stored with wrong values
+//!   and no error.
+//! - **`#[serde(skip_serializing_if = "...")]`** — the derive refuses it. A
+//!   skipped value leaves that one row short, so later values line up with the
+//!   wrong column. A hand-written list or a nested struct lets the attribute
+//!   through, and the check on the first record then misses it unless the value
+//!   is skipped there. Use an `Option<T>` field against a `Nullable` column
+//!   instead.
+//! - **`#[serde(flatten)]`** — the derive refuses it. On a row with a
+//!   hand-written list it is a fatal error on the first record. Write the
+//!   fields into the row struct instead.
 //! - **internally/adjacently-tagged enums (`#[serde(tag = ...)]`)** — emit
 //!   the tag as a phantom string column. Map enums to an explicit integer or
 //!   `String` column, or use a newtype-variant `Variant` (below).
+//!
+//! A row's hand-written `Serialize` impl must write one field per listed
+//! column. Any other number is a fatal error on the first record. It must also
+//! write as many fields as it declares to serde. Under `format: rowbinary` a
+//! difference between those two is a record-level error, and
+//! `format: native` does not check it.
 //!
 //! ## `Variant` discriminant ordering
 //!

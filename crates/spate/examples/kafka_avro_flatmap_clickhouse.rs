@@ -35,9 +35,9 @@
 //!    from the `system.columns` the sink fetched; the chain clones one per
 //!    shard.
 //! 5. `.flat_map` fans out the line array; `.filter` drops a line ordering no
-//!    units. Native column mapping is **positional**, off `OrderLineRow`'s
-//!    field declaration order via `#[derive(ClickHouseRow)]`, with a
-//!    first-record field-name check off the hot path.
+//!    units. `#[derive(ClickHouseRow)]` generates the insert column list from
+//!    `OrderLineRow`'s fields, and the encoder checks the row against the
+//!    table on the first record, off the hot path.
 //! 6. `sink.router::<Owned<OrderLineRow>>()` — a record-aware
 //!    [`ClickHouseDistributedRouter`](spate::clickhouse::ClickHouseDistributedRouter)
 //!    for the `Distributed` table the YAML's `distributed:` block names.
@@ -55,8 +55,8 @@
 //! target table, and a `Distributed` table over it. `placed_at` is epoch milliseconds and lands in a real
 //! `DateTime64(3)` column: the row declares that scale with the
 //! [`DateTime64Millis`] wrapper, which encodes as the raw little-endian
-//! `Int64` (exactly the epoch-millis wire value, zero cost), and the column
-//! name matches the struct field so the positional check passes.
+//! `Int64` (exactly the epoch-millis wire value, zero cost). The column takes
+//! the struct field's name.
 //!
 //! Caveat: the Native leaf writer does not rescale to the column's declared
 //! precision. Pointed at a `DateTime64(6)` column, these milli-scaled values
@@ -131,8 +131,8 @@ struct OrderLine {
 }
 
 /// The `flat_map` output = one ClickHouse row. `#[derive(ClickHouseRow)]`
-/// generates the insert column list from field declaration order, which
-/// Native maps positionally. [`DateTime64Millis`] declares the timestamp's
+/// generates the insert column list from its fields.
+/// [`DateTime64Millis`] declares the timestamp's
 /// scale so the first-record check can hold it against the column's declared
 /// precision (it still encodes as the raw `Int64`).
 #[derive(Debug, Serialize, ClickHouseRow)]

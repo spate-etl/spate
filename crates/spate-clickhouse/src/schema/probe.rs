@@ -720,9 +720,10 @@ mod tests {
     }
 
     #[test]
-    fn skip_attributes_shorten_the_probed_row() {
-        // The rowbinary serializer cannot detect #[serde(skip)]; the probe
-        // sees the reduced field list, so the count check catches it.
+    fn a_field_skipped_by_value_shortens_the_probed_row() {
+        // The rowbinary serializer cannot detect a field that
+        // skip_serializing_if left out. The probe sees the reduced field list,
+        // so the count check catches it on the first record.
         #[derive(Serialize)]
         struct Row {
             id: u8,

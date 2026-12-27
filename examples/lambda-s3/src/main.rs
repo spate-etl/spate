@@ -30,7 +30,7 @@ struct PageView {
     at_ms: i64,
 }
 
-/// One ClickHouse row. Native maps columns by field declaration order.
+/// One ClickHouse row. Each field's name is its column name.
 #[derive(Debug, Serialize, ClickHouseRow)]
 struct PageViewRow {
     user_id: u64,

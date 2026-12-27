@@ -93,9 +93,8 @@ enum StorefrontEvent {
 }
 
 /// The payments table's row, and the decoded shape of the event that fills
-/// it. One type serves both, because the event is the row here. Field
-/// declaration order is the insert column order (`#[derive(ClickHouseRow)]`);
-/// Native maps positionally.
+/// it. One type serves both, because the event is the row here.
+/// `#[derive(ClickHouseRow)]` generates the insert column list from its fields.
 #[derive(Debug, Deserialize, Serialize, ClickHouseRow)]
 struct PaymentRow {
     order_id: u64,

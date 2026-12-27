@@ -112,32 +112,48 @@ async fn schema_validation_first_record_scenarios() {
         id: u64,
         amount: Option<f64>,
     }
-    let sink = sink_with::<Owned<Reordered>>(&srv.url, "orders", &credentials("default"), "").await;
-    let mut encoder = sink.encoder::<Owned<Reordered>>();
-    let batch = encode_batch(
-        &mut encoder,
-        vec![Reordered {
-            name: "alice".into(),
-            id: 42,
-            amount: Some(1.5),
-        }],
-        "reorder-1",
-    )
-    .expect("first record passes");
-    sink.writer
-        .write_batch(&sink.endpoints[0][0], &batch)
-        .await
-        .expect("write");
-    let (id, name, amount): (u64, String, Option<f64>) = srv
-        .admin
-        .query("SELECT id, name, amount FROM orders WHERE id = 42")
-        .fetch_one()
-        .await
-        .expect("read back");
-    assert_eq!((id, name.as_str(), amount), (42, "alice", Some(1.5)));
+    for (format, row_id) in [("rowbinary", 42), ("native", 43)] {
+        let sink = sink_with::<Owned<Reordered>>(
+            &srv.url,
+            "orders",
+            &credentials("default"),
+            &format!("format: {format}"),
+        )
+        .await;
+        let mut encoder = sink.encoder::<Owned<Reordered>>();
+        // Finishes the chunk, which seals the Native block and adds nothing
+        // to RowBinary.
+        let batch = encode_native_batch(
+            &mut encoder,
+            vec![Reordered {
+                name: "alice".into(),
+                id: row_id,
+                amount: Some(1.5),
+            }],
+            &format!("reorder-{format}"),
+        )
+        .expect("first record passes");
+        sink.writer
+            .write_batch(&sink.endpoints[0][0], &batch)
+            .await
+            .expect("write");
+        let (id, name, amount): (u64, String, Option<f64>) = srv
+            .admin
+            .query("SELECT id, name, amount FROM orders WHERE id = ?")
+            .bind(row_id)
+            .fetch_one()
+            .await
+            .expect("read back");
+        assert_eq!(
+            (id, name.as_str(), amount),
+            (row_id, "alice", Some(1.5)),
+            "{format}"
+        );
+    }
 
-    // The same struct against declared order [id, name, amount]: the
-    // positional wire contract breaks, and the first record says so.
+    // The same struct through a sink built with the column list [id, name,
+    // amount]: the fields no longer follow the list, and the first record
+    // says so.
     let sink = sink_with::<Owned<Order>>(&srv.url, "orders", &credentials("default"), "").await;
     let mut encoder = sink.encoder::<Owned<Reordered>>();
     let err = encode_batch(

@@ -914,6 +914,7 @@ mod tests {
 
         let uuid = Shape::Tuple(vec![Shape::U64, Shape::U64]);
         assert!(ok(&uuid, "UUID"));
+        assert!(!ok(&uuid, "String"));
         assert!(!ok(&bytes16, "UUID"), "UUID is two u64 halves, not bytes");
     }
 

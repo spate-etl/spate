@@ -210,7 +210,7 @@ fn parse_tuple_element(e: &str) -> TupleElement {
             let name = &e[..i];
             TupleElement {
                 name: Some(unquote(name, '`').unwrap_or_else(|| name.to_string())),
-                ty: parse(&e[i + 1..]),
+                ty: parse(&e[i..]),
             }
         }
         None => TupleElement {
@@ -330,12 +330,13 @@ mod tests {
     }
 
     /// Pins `split_top_level` on its edges: one part with no comma is kept,
-    /// empty input has no parts, and an unclosed parenthesis or quote is
-    /// refused.
+    /// empty input has no parts, a backslash outside quotes escapes nothing,
+    /// and an unclosed parenthesis or quote is refused.
     #[test]
     fn split_top_level_keeps_a_lone_part_and_refuses_unbalanced_input() {
         assert_eq!(split_top_level("UInt8"), Some(vec!["UInt8"]));
         assert_eq!(split_top_level(""), Some(vec![]));
+        assert_eq!(split_top_level(r"a\,b"), Some(vec![r"a\", "b"]));
         assert_eq!(split_top_level("Array(UInt8"), None);
         assert_eq!(split_top_level("'a, b"), None);
     }

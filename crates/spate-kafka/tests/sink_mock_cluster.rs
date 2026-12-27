@@ -2,9 +2,8 @@
 //! (no Docker).
 //!
 //! Coverage: the produce path round-trips keys/headers/payloads/tombstones;
-//! a full pipeline acks (commits) only after delivery reports confirm;
-//! shutdown with in-flight data exits cleanly within its deadline and
-//! never commits past what was delivered; a downed broker maps to a
+//! a full pipeline commits no record without a delivery report, or with one
+//! that refuses it, including through a stop; a downed broker maps to a
 //! retryable batch error; readiness probes fail fast on unknown topics;
 //! and enabled statistics populate the fixed `spate_kafka_sink_*` families.
 //!
@@ -20,7 +19,7 @@ use spate_core::metrics::MetricRole;
 use support::Raw as _;
 use support::meter::runtime_meter;
 
-use rdkafka::types::RDKafkaRespErr;
+use rdkafka::types::{RDKafkaApiKey, RDKafkaRespErr};
 use spate_core::clock::SystemClock;
 use spate_core::clock::tokio::{
     Clock as IoClock, SharedClock as IoSharedClock, Sleep, SystemClock as IoSystemClock,
@@ -152,9 +151,9 @@ async fn write_batch_round_trips_keys_headers_payloads() {
     );
 }
 
-/// One pipeline config per spawn, with a distinct pipeline name and
-/// `sink_keys` beside `kafka:`.
-fn pipeline_config(sink_keys: &str) -> String {
+/// One pipeline config per spawn, with a distinct pipeline name, `sink_keys`
+/// beside `kafka:` and a stop that has `drain_timeout` to run in.
+fn pipeline_config(sink_keys: &str, drain_timeout: &str) -> String {
     let name = unique_name("kafka-sink-test");
     format!(
         r#"
@@ -163,16 +162,18 @@ admin: {{ listen: none }}
 metrics: {{ exporter: none }}
 source: {{ scripted: {{}} }}
 sink: {{ {sink_keys}kafka: {{}} }}
+checkpoint: {{ interval: 100ms, drain_timeout: {drain_timeout} }}
 "#
     )
 }
 
-/// Spawn a memory→kafka pipeline over `sink`, with `sink_keys` beside
-/// `kafka:`; returns the source handle, the shutdown trigger, and the
-/// bounded-join handle.
+/// Spawn a scripted→kafka pipeline over `sink`, with `sink_keys` beside
+/// `kafka:` and `drain_timeout` for its stop; returns the source handle, the
+/// shutdown trigger, and the bounded-join handle.
 fn spawn_pipeline(
     sink: KafkaSink,
     sink_keys: &str,
+    drain_timeout: &str,
 ) -> (
     spate_test::SourceScript,
     spate_core::pipeline::ShutdownHandle,
@@ -181,7 +182,7 @@ fn spawn_pipeline(
     let (source, handle) = scripted_source();
     let encoder = sink.encoder(BytesPassthrough);
     let pipeline = Pipeline::from_config(
-        PipelineConfig::from_str(&pipeline_config(sink_keys)).expect("config"),
+        PipelineConfig::from_str(&pipeline_config(sink_keys, drain_timeout)).expect("config"),
     )
     .expect("builder");
     let runtime = passthrough_runtime(pipeline, source, sink, encoder, RuntimeOptions::default());
@@ -190,15 +191,15 @@ fn spawn_pipeline(
     (handle, shutdown, run)
 }
 
-/// The at-least-once core: the source watermark advances only after every
-/// delivery report of the covering batch confirmed.
+/// Every record the watermark covers is on the topic, in the order pushed,
+/// and a stop with nothing in flight exits cleanly.
 #[test]
-fn pipeline_commits_only_after_delivery_reports() {
+fn committed_records_are_on_the_topic_in_order() {
     let cluster = MockKafka::new();
     cluster.create_topic(TOPIC, 1, 1).expect("create topic");
     let brokers = cluster.bootstrap_servers();
-    // Short linger so steady-state batches seal quickly.
-    let (handle, shutdown, run) = spawn_pipeline(sink(&brokers, ""), "batch: { linger: 100ms }, ");
+    let (handle, shutdown, run) =
+        spawn_pipeline(sink(&brokers, ""), "batch: { linger: 100ms }, ", "25s");
 
     let p = PartitionId(0);
     handle.assign_lanes(&[(LaneId(0), p)]);
@@ -206,7 +207,7 @@ fn pipeline_commits_only_after_delivery_reports() {
     for payload in [&b"alpha"[..], b"beta", b"gamma"] {
         last = handle.push(p, Some(b"key"), payload);
     }
-    handle.wait_committed(Duration::from_secs(20), p, last + 1);
+    handle.wait_committed(HANG, p, last + 1);
 
     shutdown.trigger();
     let report = run
@@ -223,53 +224,94 @@ fn pipeline_commits_only_after_delivery_reports() {
             Some(b"alpha".to_vec()),
             Some(b"beta".to_vec()),
             Some(b"gamma".to_vec())
-        ],
-        "every committed record is durably on the topic, in order"
+        ]
     );
 }
 
-/// Shutdown with data still in flight: the pipeline must exit cleanly
-/// within its deadline (no producer-teardown hang), and the watermark must
-/// never run past what was delivered, the at-least-once boundary the drain
-/// machinery guarantees (undelivered records replay after a restart; they
-/// are never silently committed).
+/// The watermark stays below a record with no delivery report (INV-1): while
+/// the write waits for the report, after the wait times out and the batch is
+/// written again, and through a stop that abandons the batch. The record
+/// commits once the broker is back and confirms it.
 #[test]
-fn shutdown_with_inflight_data_commits_only_delivered() {
+fn a_record_with_no_delivery_report_is_not_committed() {
     let cluster = MockKafka::new();
     cluster.create_topic(TOPIC, 1, 1).expect("create topic");
-    let brokers = cluster.bootstrap_servers();
-    // Linger far beyond the test: any durable write after the trigger can
-    // only come from the drain's force-seal.
-    let (handle, shutdown, run) = spawn_pipeline(sink(&brokers, ""), "batch: { linger: 60s }, ");
-
+    let io = tokio::runtime::Runtime::new().expect("runtime");
+    let clock = io.block_on(async { IoTestClock::frozen() });
+    let wait_window = Duration::from_secs(300) + DELIVERY_GRACE;
+    let sink = sink_on(
+        &cluster.bootstrap_servers(),
+        "delivery_timeout: 300s\n",
+        Arc::clone(&clock) as _,
+    );
+    // The broker is down at the stop, so the stop always uses all of its
+    // drain time.
+    let (handle, shutdown, run) = spawn_pipeline(sink, "batch: { linger: 10ms }, ", "1s");
     let p = PartitionId(0);
     handle.assign_lanes(&[(LaneId(0), p)]);
-    for payload in [&b"one"[..], b"two", b"three", b"four", b"five"] {
-        handle.push(p, None, payload);
-    }
+    let assert_waits_uncommitted = |confirmed: i64, attempt: &str| {
+        let deadline = clock.now() + wait_window;
+        wait_until(HANG, "the report wait, or a commit", || {
+            clock.has_slept_until(deadline) || handle.last_committed(p) > Some(confirmed)
+        });
+        assert_eq!(handle.last_committed(p), Some(confirmed), "{attempt}");
+    };
+
+    let confirmed = handle.push(p, None, b"confirmed") + 1;
+    handle.wait_committed(HANG, p, confirmed);
+
+    cluster.broker_down(1).expect("broker down");
+    // Each write's deadline differs from the one before it.
+    clock.advance(Duration::from_secs(1));
+    let held = handle.push(p, None, b"held") + 1;
+    assert_waits_uncommitted(confirmed, "first attempt");
+    clock.advance(wait_window);
+    assert_waits_uncommitted(confirmed, "second attempt");
+    cluster.broker_up(1).expect("broker up");
+    handle.wait_committed(HANG, p, held);
+
+    cluster.broker_down(1).expect("broker down");
+    clock.advance(Duration::from_secs(1));
+    handle.push(p, None, b"abandoned");
+    assert_waits_uncommitted(held, "before the stop");
     shutdown.trigger();
     let report = run
         .wait_exit(HANG)
-        .expect(
-            "pipeline exits within the drain deadline — a hang here is \
-                 the producer-teardown footgun",
-        )
+        .expect("the stop ends with a message still in the producer")
         .expect("run");
-    assert_eq!(report.exit_code(), 0, "clean drain: {report:?}");
+    assert_eq!(handle.last_committed(p), Some(held), "{report:?}");
+    assert_eq!(report.unacknowledged_batches, Some(1), "{report:?}");
+    assert_eq!(report.exit_code(), 0, "{report:?}");
+}
 
-    // Committed ⊆ delivered: everything the watermark covers must be on
-    // the topic (consume as many as were committed; ordering is the push
-    // order within the single partition).
-    let committed = handle.last_committed(p).unwrap_or(0);
-    let expected: &[&[u8]] = &[b"one", b"two", b"three", b"four", b"five"];
-    let consumed = consume_all(&brokers, usize::try_from(committed).expect("count"));
-    for (i, message) in consumed.iter().enumerate() {
-        assert_eq!(
-            message.payload.as_deref(),
-            Some(expected[i]),
-            "committed offset {i} must be backed by its message"
-        );
-    }
+/// A record the broker refuses in its delivery report is not committed
+/// (INV-1).
+#[test]
+fn a_record_the_broker_refuses_is_not_committed() {
+    let cluster = MockKafka::new();
+    cluster.create_topic(TOPIC, 1, 1).expect("create topic");
+    cluster.track_requests();
+    cluster.request_errors(
+        RDKafkaApiKey::Produce,
+        &[RDKafkaRespErr::RD_KAFKA_RESP_ERR_TOPIC_AUTHORIZATION_FAILED],
+    );
+    let (handle, shutdown, run) = spawn_pipeline(
+        sink(&cluster.bootstrap_servers(), ""),
+        "batch: { linger: 10ms }, ",
+        "25s",
+    );
+
+    let p = PartitionId(0);
+    handle.assign_lanes(&[(LaneId(0), p)]);
+    handle.push(p, None, b"refused");
+    wait_until(HANG, "a Produce request", || {
+        cluster.received(RDKafkaApiKey::Produce) > 0
+    });
+
+    shutdown.trigger();
+    let report = run.wait_exit(HANG).expect("the run exits").expect("run");
+    assert_eq!(handle.last_committed(p), None, "{report:?}");
+    assert_eq!(report.unacknowledged_batches, Some(1), "{report:?}");
 }
 
 /// A write to a missing topic fails. With `topic.metadata.propagation.max.ms`

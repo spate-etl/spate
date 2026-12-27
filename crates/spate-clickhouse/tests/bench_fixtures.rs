@@ -64,6 +64,7 @@ fn the_native_schemas_match_their_row_structs() {
     let metrics =
         NativeSchema::from_columns(&rows::metric_columns()).expect("metric schema builds");
     let exotic = NativeSchema::from_columns(&rows::exotic_columns()).expect("exotic schema builds");
+    let sparse = NativeSchema::from_columns(&rows::sparse_columns()).expect("sparse schema builds");
 
     assert!(
         drive(
@@ -81,6 +82,12 @@ fn the_native_schemas_match_their_row_structs() {
         drive(
             ClickHouseNativeEncoder::<Owned<_>>::new(exotic),
             rows::exotic(rows::ROWS)
+        ) > 0
+    );
+    assert!(
+        drive(
+            ClickHouseNativeEncoder::<Owned<_>>::new(sparse),
+            rows::sparse(rows::ROWS)
         ) > 0
     );
 }
@@ -105,6 +112,27 @@ fn rowbinary_encodes_every_schema() {
             rows::exotic(rows::ROWS)
         ) > 0
     );
+    assert!(
+        drive(
+            ClickHouseRowBinaryEncoder::<Owned<_>>::from_columns(&rows::sparse_columns()),
+            rows::sparse(rows::ROWS)
+        ) > 0
+    );
+}
+
+/// `rowbinary_sparse` measures a checked encoder, and an unchecked one writes
+/// the same bytes for a row that matches.
+#[test]
+fn a_rowbinary_encoder_over_columns_checks_its_row() {
+    #[derive(serde::Serialize)]
+    struct Row {
+        id: u64,
+    }
+    let mut enc = ClickHouseRowBinaryEncoder::<Owned<Row>>::from_columns(&[("id", "String")]);
+    let err = enc
+        .encode(&record(Row { id: 1 }), &mut BytesMut::new())
+        .expect_err("a u64 does not fit a String column");
+    assert!(err.reason().contains("is not compatible with"), "{err}");
 }
 
 /// The encoded sizes and bytes, pinned.
@@ -123,6 +151,7 @@ fn the_corpora_are_pinned_across_revisions() {
     let metrics =
         NativeSchema::from_columns(&rows::metric_columns()).expect("metric schema builds");
     let exotic = NativeSchema::from_columns(&rows::exotic_columns()).expect("exotic schema builds");
+    let sparse = NativeSchema::from_columns(&rows::sparse_columns()).expect("sparse schema builds");
 
     assert_eq!(
         pin(&encoded(
@@ -171,6 +200,22 @@ fn the_corpora_are_pinned_across_revisions() {
         )),
         (170_463, 0x2a87_b850_18c1_31ea),
         "rowbinary/exotic"
+    );
+    assert_eq!(
+        pin(&encoded(
+            ClickHouseNativeEncoder::<Owned<_>>::new(sparse),
+            rows::sparse(rows::ROWS)
+        )),
+        (365_061, 0x74f7_72f8_a5af_1edb),
+        "native/sparse"
+    );
+    assert_eq!(
+        pin(&encoded(
+            ClickHouseRowBinaryEncoder::<Owned<_>>::from_columns(&rows::sparse_columns()),
+            rows::sparse(rows::ROWS)
+        )),
+        (309_890, 0x3a08_9638_dfe2_f3d9),
+        "rowbinary/sparse"
     );
 }
 

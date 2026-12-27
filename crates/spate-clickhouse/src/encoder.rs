@@ -150,6 +150,19 @@ impl<F> ClickHouseRowBinaryEncoder<F> {
         }
     }
 
+    /// An encoder that checks its row against `(name, type)` pairs in row
+    /// order, for a bench or a test with no table.
+    #[cfg(feature = "testing")]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn from_columns(specs: &[(&str, &str)]) -> Self {
+        Self::new(Arc::new(RowSchema::from_columns(
+            schema::Wire::RowBinary,
+            "<static schema>",
+            specs,
+        )))
+    }
+
     /// An encoder that skips the first-record check, for the encode
     /// benchmarks, whose subject is the steady-state row loop.
     #[cfg(feature = "testing")]
@@ -205,7 +218,6 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::schema::typeparse;
     use serde::Serialize;
     use spate_core::deser::Owned;
     use spate_core::error::ErrorClass;
@@ -213,14 +225,11 @@ mod tests {
 
     /// A schema as `ClickHouseSinkBuilder::connect` would fetch it from a live table.
     fn schema(cols: &[(&str, &str)]) -> Arc<RowSchema> {
-        Arc::new(RowSchema {
-            wire: crate::schema::Wire::RowBinary,
-            table: "`orders`".into(),
-            columns: cols
-                .iter()
-                .map(|(n, t)| ((*n).to_string(), typeparse::parse(t), (*t).to_string()))
-                .collect(),
-        })
+        Arc::new(RowSchema::from_columns(
+            crate::schema::Wire::RowBinary,
+            "`orders`",
+            cols,
+        ))
     }
 
     fn id_name() -> Arc<RowSchema> {

@@ -28,8 +28,6 @@ pub(crate) mod leaf;
 mod lowcard;
 
 use crate::schema::typeparse::ChType;
-#[cfg(any(test, feature = "testing"))]
-use crate::schema::typeparse::parse;
 use crate::schema::{RowSchema, probe};
 use bytes::BytesMut;
 use column::ColumnWriter;
@@ -192,14 +190,11 @@ impl NativeSchema {
     /// encoder cannot write, including one it cannot parse.
     #[cfg(any(test, feature = "testing"))]
     pub fn from_columns(specs: &[(&str, &str)]) -> Result<Arc<NativeSchema>, NativeError> {
-        Self::from_expected(RowSchema {
-            wire: crate::schema::Wire::Native,
-            table: "<static schema>".into(),
-            columns: specs
-                .iter()
-                .map(|(n, t)| ((*n).to_string(), parse(t), (*t).to_string()))
-                .collect(),
-        })
+        Self::from_expected(RowSchema::from_columns(
+            crate::schema::Wire::Native,
+            "<static schema>",
+            specs,
+        ))
     }
 
     fn columns(&self) -> &[(String, ChType, String)] {

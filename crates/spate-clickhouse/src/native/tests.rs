@@ -4,7 +4,6 @@
 //! server round-trip (`tests/container.rs`) is the ground-truth oracle.
 
 use super::{ClickHouseNativeEncoder, NativeSchema};
-use crate::schema::typeparse;
 use serde::Serialize;
 use spate_core::deser::Owned;
 use std::sync::Arc;
@@ -592,14 +591,7 @@ mod first_record_check {
 
     /// A schema as `connect` builds it from a live table.
     fn full_schema(cols: &[(&str, &str)]) -> Arc<NativeSchema> {
-        let expected = RowSchema {
-            wire: crate::schema::Wire::Native,
-            table: "`t`".into(),
-            columns: cols
-                .iter()
-                .map(|(n, t)| ((*n).to_string(), typeparse::parse(t), (*t).to_string()))
-                .collect(),
-        };
+        let expected = RowSchema::from_columns(crate::schema::Wire::Native, "`t`", cols);
         NativeSchema::from_row_schema(&expected).expect("schema builds")
     }
 

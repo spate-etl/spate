@@ -1,4 +1,4 @@
-//! Row fixtures for the encoder bench: three schemas chosen because they
+//! Row fixtures for the encoder bench: four schemas chosen because they
 //! exercise different halves of the encoder.
 //!
 //! `events` is the wide, string-heavy shape: LowCardinality dictionaries,
@@ -17,6 +17,12 @@
 //! rather than more columns on `events` because the encoded size of `events`
 //! is pinned: growing it would silently re-baseline every count ever recorded
 //! against it.
+//!
+//! `sparse` is the fourth. Some of its values are `None` or empty on every row,
+//! so no row shows their inner type. Both of its cases run a checked encoder.
+//! The counted case starts from a new encoder, so it includes the check of the
+//! first record. The allocation and wall-clock cases measure a warm encoder,
+//! which has finished that check.
 //!
 //! Shared verbatim with the encode benches: `encode_gungraun.rs`,
 //! `encode_alloc.rs` and `encode_wall.rs` all pull this module in, so the
@@ -134,6 +140,30 @@ pub(crate) struct ExoticRow {
     pub(crate) span: (String, u32),
 }
 
+/// Items per [`SparseRow`].
+const ITEMS: usize = 10;
+
+/// `note` and `labels` hold nothing on any row, and neither does `discount`
+/// in any item.
+#[derive(Clone, Serialize)]
+pub(crate) struct SparseRow {
+    pub(crate) id: u64,
+    pub(crate) name: String,
+    pub(crate) note: Option<String>,
+    pub(crate) labels: Vec<String>,
+    pub(crate) items: Vec<Item>,
+}
+
+/// One element of [`SparseRow::items`], a `Tuple` on the table's side.
+#[derive(Clone, Serialize)]
+pub(crate) struct Item {
+    pub(crate) sku: u64,
+    pub(crate) name: String,
+    pub(crate) quantity: u32,
+    pub(crate) price: f64,
+    pub(crate) discount: Option<u32>,
+}
+
 pub(crate) fn event_columns() -> Vec<(&'static str, &'static str)> {
     vec![
         ("event_id", "UInt64"),
@@ -198,6 +228,20 @@ pub(crate) fn exotic_columns() -> Vec<(&'static str, &'static str)> {
         ("tier", "LowCardinality(Nullable(String))"),
         ("attrs", "Map(String, UInt64)"),
         ("span", "Tuple(String, UInt32)"),
+    ]
+}
+
+pub(crate) fn sparse_columns() -> Vec<(&'static str, &'static str)> {
+    vec![
+        ("id", "UInt64"),
+        ("name", "String"),
+        ("note", "Nullable(String)"),
+        ("labels", "Array(String)"),
+        (
+            "items",
+            "Array(Tuple(sku UInt64, name String, quantity UInt32, price Float64, \
+             discount Nullable(UInt32)))",
+        ),
     ]
 }
 
@@ -286,6 +330,26 @@ pub(crate) fn exotic(n: usize) -> Vec<ExoticRow> {
                 ]),
                 span: (format!("stage-{}", i % 16), (i as u32 * 31) % 5_000),
             }
+        })
+        .collect()
+}
+
+pub(crate) fn sparse(n: usize) -> Vec<SparseRow> {
+    (0..n)
+        .map(|i| SparseRow {
+            id: i as u64,
+            name: format!("order-{i}"),
+            note: None,
+            labels: Vec::new(),
+            items: (0..ITEMS)
+                .map(|k| Item {
+                    sku: ((i * ITEMS + k) as u64) % 10_007,
+                    name: format!("item-{}", (i + k) % 100),
+                    quantity: (k as u32) + 1,
+                    price: ((i + k) as f64) * 0.25,
+                    discount: None,
+                })
+                .collect(),
         })
         .collect()
 }

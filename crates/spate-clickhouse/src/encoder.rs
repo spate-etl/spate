@@ -457,7 +457,7 @@ mod tests {
         ]
     }
 
-    #[derive(Clone, Copy, Serialize, PartialEq, Eq, Hash)]
+    #[derive(Clone, Copy, Serialize, PartialEq, Eq, PartialOrd, Ord)]
     struct Swapped {
         y: u32,
         x: u32,
@@ -520,11 +520,11 @@ mod tests {
         ));
         swapped(first_record(
             &format!("Map(String, {XY})"),
-            std::collections::HashMap::from([(String::new(), SWAPPED)]),
+            std::collections::BTreeMap::from([(String::new(), SWAPPED)]),
         ));
         swapped(first_record(
             &format!("Map({XY}, String)"),
-            std::collections::HashMap::from([(SWAPPED, String::new())]),
+            std::collections::BTreeMap::from([(SWAPPED, String::new())]),
         ));
     }
 

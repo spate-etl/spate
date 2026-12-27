@@ -264,9 +264,9 @@ the partition's next owner. Records that the thread read from the batch before
 the hold can then reach the sink twice.
 
 If a revocation takes only other partitions of the thread, the thread keeps the
-batch. The revocation then waits for the schema, for up to
-`checkpoint.drain_timeout`, and the source delivers no other event until it
-ends.
+batch and the revocation does not wait for the schema. Records
+from the thread's earlier batches still reach the sink and commit during the
+hold.
 
 These settings and limits shape the edge cases:
 

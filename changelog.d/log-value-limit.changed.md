@@ -1,0 +1,3 @@
+**Spate's logger cuts a very long text value** (`spate-core`)
+
+The logger that `telemetry::init` installs now cuts a text value longer than 8,192 characters to its first and last 4,096, with `…` between. This covers the message, the fields and the span fields of every line in both formats, whether Spate, a dependency or your application logs it. In previous versions a value had no limit. An AWS `credential_process` that failed after writing 28 KB to stderr made log lines of 60 KB, and Docker and containerd split a line at 16 KiB, which breaks a JSON line. The length of the whole line still has no limit. An application that needs longer values can install its own `tracing` subscriber before it builds the pipeline.

@@ -53,11 +53,20 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use tracing_subscriber::field::RecordFields;
-use tracing_subscriber::fmt::SubscriberBuilder;
-use tracing_subscriber::fmt::format::{DefaultFields, FormatFields, Writer};
+use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
+use serde::ser::{Serialize, Serializer};
+use serde_json::Value;
+use tracing::field::{Field, Visit};
+use tracing::{Event, Subscriber};
+use tracing_subscriber::field::{RecordFields, VisitOutput};
+use tracing_subscriber::fmt::format::{
+    DefaultVisitor, Format, FormatEvent, FormatFields, Json, JsonFields, Writer,
+};
+use tracing_subscriber::fmt::{FmtContext, SubscriberBuilder};
+use tracing_subscriber::registry::LookupSpan;
 
 use crate::clock::{Clock, SystemClock, deadline_after};
+use crate::error::{chain, cut_middle};
 
 #[doc(hidden)]
 pub mod cpu;
@@ -91,24 +100,123 @@ pub enum LogFormat {
     Pretty,
 }
 
+/// The most characters of one text value a log line shows. Docker and
+/// containerd split a line at 16 KiB, which breaks a JSON line, and this
+/// leaves room for one event value of ASCII text and the fields beside it. A
+/// JSON line holds the current span's fields twice, so one long span value can
+/// pass it.
+const VALUE_MAX_CHARS: usize = 8192;
+
 /// Initialize the global `tracing` subscriber.
 ///
 /// The filter comes from `RUST_LOG` when set, else `default_filter`
 /// (e.g. `"info,spate_core=debug"`). Idempotent: returns `true` if this call
 /// installed the subscriber, `false` if one (ours or foreign) was already
 /// installed. Never panics, so libraries and tests can call it freely.
+///
+/// A text value longer than 8,192 characters is cut to its first and last
+/// 4,096, with `…` between. This covers the message, the fields and the span
+/// fields of every event, whether Spate, a dependency or the application logs
+/// it. The length of the whole line has no limit. For longer values, install
+/// your own subscriber first.
 pub fn init(format: LogFormat, default_filter: &str) -> bool {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(default_filter));
     match format {
-        LogFormat::Json => tracing_subscriber::fmt()
-            .json()
-            .flatten_event(true)
-            .with_target(true)
-            .with_env_filter(filter)
-            .try_init()
-            .is_ok(),
+        LogFormat::Json => json().with_env_filter(filter).try_init().is_ok(),
         LogFormat::Pretty => pretty().with_env_filter(filter).try_init().is_ok(),
+    }
+}
+
+/// The subscriber behind [`LogFormat::Json`], writing to stdout.
+fn json() -> SubscriberBuilder<JsonFields, CutJson<Format<Json>>> {
+    tracing_subscriber::fmt()
+        .json()
+        .flatten_event(true)
+        .with_target(true)
+        .map_event_format(CutJson)
+}
+
+/// A JSON event format with each string value in the line cut to
+/// [`VALUE_MAX_CHARS`].
+struct CutJson<F>(F);
+
+impl<S, N, F> FormatEvent<S, N> for CutJson<F>
+where
+    S: Subscriber + for<'a> LookupSpan<'a>,
+    N: for<'a> FormatFields<'a> + 'static,
+    F: FormatEvent<S, N>,
+{
+    fn format_event(
+        &self,
+        ctx: &FmtContext<'_, S, N>,
+        mut writer: Writer<'_>,
+        event: &Event<'_>,
+    ) -> fmt::Result {
+        let mut line = String::new();
+        self.0.format_event(ctx, Writer::new(&mut line), event)?;
+        // A value is never longer than its line.
+        if line.len() > VALUE_MAX_CHARS
+            && let Some(cut) = cut_json_line(&line)
+        {
+            line = cut;
+        }
+        writer.write_str(&line)
+    }
+}
+
+/// `line` with each string value cut, or `None` when it is not a JSON object.
+fn cut_json_line(line: &str) -> Option<String> {
+    let mut entries: Entries = serde_json::from_str(line).ok()?;
+    for (_, value) in &mut entries.0 {
+        cut_strings(value);
+    }
+    let mut cut = serde_json::to_string(&entries).ok()?;
+    cut.push('\n');
+    Some(cut)
+}
+
+fn cut_strings(value: &mut Value) {
+    match value {
+        Value::String(text) => *text = cut_middle(text, VALUE_MAX_CHARS),
+        Value::Array(items) => items.iter_mut().for_each(cut_strings),
+        Value::Object(fields) => fields.values_mut().for_each(cut_strings),
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
+}
+
+/// A log line's top-level entries in their order, with any repeated key. A
+/// span inside the line is a [`serde_json::Map`], which sorts its keys and
+/// keeps the last of each.
+struct Entries(Vec<(String, Value)>);
+
+impl Serialize for Entries {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_map(self.0.iter().map(|(key, value)| (key, value)))
+    }
+}
+
+impl<'de> Deserialize<'de> for Entries {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct EntriesVisitor;
+
+        impl<'de> Visitor<'de> for EntriesVisitor {
+            type Value = Entries;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a JSON object")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Entries, A::Error> {
+                let mut entries = Vec::new();
+                while let Some(entry) = map.next_entry()? {
+                    entries.push(entry);
+                }
+                Ok(Entries(entries))
+            }
+        }
+
+        deserializer.deserialize_map(EntriesVisitor)
     }
 }
 
@@ -116,21 +224,63 @@ pub fn init(format: LogFormat, default_filter: &str) -> bool {
 fn pretty() -> SubscriberBuilder<OneLineFields> {
     tracing_subscriber::fmt()
         .with_target(true)
-        .fmt_fields(OneLineFields::default())
+        .fmt_fields(OneLineFields)
 }
 
-/// [`DefaultFields`] with every control character and line separator written
-/// as an escape, so a field's text cannot start a log line of its own or move
-/// a terminal's cursor to fake one. `DefaultFields` leaves these raw in a named
-/// field.
-#[derive(Default)]
-struct OneLineFields(DefaultFields);
+/// The library's default fields with each value cut to [`VALUE_MAX_CHARS`],
+/// and with every control character and line separator written as an escape,
+/// so a field's text cannot start a log line of its own or move a terminal's
+/// cursor to fake one. [`DefaultVisitor`] leaves these raw in a named field.
+struct OneLineFields;
 
 impl<'writer> FormatFields<'writer> for OneLineFields {
     fn format_fields<R: RecordFields>(&self, writer: Writer<'writer>, fields: R) -> fmt::Result {
         let mut escaping = EscapeControl(writer);
-        self.0.format_fields(Writer::new(&mut escaping), fields)
+        let mut visitor = DefaultVisitor::new(Writer::new(&mut escaping), true);
+        fields.record(&mut CutFields(&mut visitor));
+        visitor.finish()
     }
+}
+
+/// Hands each value to the visitor it holds, cut to [`VALUE_MAX_CHARS`].
+struct CutFields<'a>(&'a mut dyn Visit);
+
+impl Visit for CutFields<'_> {
+    fn record_str(&mut self, field: &Field, value: &str) {
+        self.0
+            .record_str(field, &cut_middle(value, VALUE_MAX_CHARS));
+    }
+
+    fn record_error(&mut self, field: &Field, value: &(dyn std::error::Error + 'static)) {
+        // The visitor prints the error and each source after it.
+        let printed: Result<usize, fmt::Error> = std::iter::successors(Some(value), |e| e.source())
+            .map(|e| Ok(formatted(format_args!("{e}"))?.chars().count()))
+            .sum();
+        if printed.is_ok_and(|chars| chars > VALUE_MAX_CHARS) {
+            let text = cut_middle(&chain(value), VALUE_MAX_CHARS);
+            self.0.record_debug(field, &format_args!("{text}"));
+        } else {
+            self.0.record_error(field, value);
+        }
+    }
+
+    fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
+        match formatted(format_args!("{value:?}")) {
+            Ok(text) => {
+                let text = cut_middle(&text, VALUE_MAX_CHARS);
+                self.0.record_debug(field, &format_args!("{text}"));
+            }
+            Err(_) => self.0.record_debug(field, value),
+        }
+    }
+}
+
+/// The text of `value`, or the error its `Display` or `Debug` returned, where
+/// `format!` would panic.
+fn formatted(value: fmt::Arguments<'_>) -> Result<String, fmt::Error> {
+    let mut text = String::new();
+    fmt::write(&mut text, value)?;
+    Ok(text)
 }
 
 struct EscapeControl<'writer>(Writer<'writer>);
@@ -328,15 +478,18 @@ mod tests {
     use super::*;
     use crate::clock::SystemClock;
 
+    /// The lines `f` writes through `builder`.
+    macro_rules! lines {
+        ($builder:expr, $f:expr) => {{
+            let capture = spate_test::LogCapture::new();
+            let subscriber = $builder.with_writer(capture.clone()).finish();
+            tracing::subscriber::with_default(subscriber, $f);
+            capture.lines()
+        }};
+    }
+
     fn pretty_lines(f: impl FnOnce()) -> Vec<String> {
-        let capture = spate_test::LogCapture::new();
-        let subscriber = pretty()
-            .with_writer(capture.clone())
-            .with_ansi(false)
-            .without_time()
-            .finish();
-        tracing::subscriber::with_default(subscriber, f);
-        capture.lines()
+        lines!(pretty().with_ansi(false).without_time(), f)
     }
 
     /// Pins that a line feed or carriage return in an event's message, its
@@ -368,6 +521,206 @@ mod tests {
         assert!(
             lines[0].contains(r"a\u{1b}[1Eb\u{b}c\u{85}d\u{2028}e\tf"),
             "{lines:#?}"
+        );
+    }
+
+    /// The text the cut leaves of `start`, a filler past the limit and `end`.
+    fn long(start: char, end: char) -> (String, String) {
+        let half = VALUE_MAX_CHARS / 2;
+        let [first, last] = [start, end].map(|c| String::from(c).repeat(half));
+        (format!("{first}-{last}"), format!("{first}…{last}"))
+    }
+
+    #[derive(Debug, thiserror::Error)]
+    #[error("{text}")]
+    struct Linked {
+        text: String,
+        source: Option<Box<Linked>>,
+    }
+
+    fn linked(texts: &[&str]) -> Linked {
+        let (text, rest) = texts.split_first().unwrap();
+        Linked {
+            text: (*text).to_owned(),
+            source: (!rest.is_empty()).then(|| Box::new(linked(rest))),
+        }
+    }
+
+    fn json_lines(f: impl FnOnce()) -> Vec<String> {
+        lines!(json().map_event_format(|e| CutJson(e.0.without_time())), f)
+    }
+
+    /// The lines of the library's own format, which `json` wraps.
+    fn uncut_json_lines(f: impl FnOnce()) -> Vec<String> {
+        lines!(json().map_event_format(|e| e.0.without_time()), f)
+    }
+
+    /// Pins that a JSON line cuts the message, each kind of text field, a
+    /// span's field and an error's source.
+    #[test]
+    fn json_cuts_every_text_value() {
+        let (whole, cut) = long('a', 'b');
+        let error = linked(&["short", &whole]);
+        let lines = json_lines(|| {
+            let span = tracing::info_span!(
+                "work",
+                unit = %whole,
+                error = &error as &(dyn std::error::Error + 'static)
+            );
+            let _in_span = span.enter();
+            tracing::info!(display = %whole, text = whole.as_str(), "{whole}");
+        });
+        assert_eq!(lines.len(), 1);
+        let line: Value = serde_json::from_str(&lines[0]).unwrap();
+        for at in [
+            "/message",
+            "/display",
+            "/text",
+            "/span/unit",
+            "/spans/0/unit",
+            "/span/error.sources/0",
+        ] {
+            let value = line.pointer(at).and_then(Value::as_str);
+            assert!(
+                value == Some(cut.as_str()),
+                "{at}: {:?}",
+                value.map(str::len)
+            );
+        }
+    }
+
+    /// Pins the limit in both formats: 8,192 characters are whole and one
+    /// more is cut, whatever their size in bytes.
+    #[test]
+    fn the_limit_counts_characters() {
+        for c in ['a', 'é'] {
+            let at_limit = String::from(c).repeat(VALUE_MAX_CHARS);
+            let over = format!("{at_limit}{c}");
+            let half = String::from(c).repeat(VALUE_MAX_CHARS / 2);
+            let log = || {
+                tracing::info!(value = %at_limit, "whole");
+                tracing::info!(value = %over, "cut");
+            };
+            for lines in [json_lines(log), pretty_lines(log)] {
+                assert!(lines[0].contains(&at_limit), "{c}");
+                assert!(lines[1].contains(&format!("{half}…{half}")), "{c}");
+                assert!(!lines[1].contains(&format!("{half}{c}")), "{c}");
+            }
+        }
+    }
+
+    /// Pins that cutting a JSON line keeps its other top-level entries: their
+    /// order, a repeated key, a number, a boolean and the one line feed.
+    #[test]
+    fn a_cut_json_line_keeps_its_other_entries() {
+        let (whole, cut) = long('a', 'b');
+        let log = || tracing::info!(zone = 7, level = "mine", held = true, value = %whole, "msg");
+        let lines = json_lines(|| {
+            log();
+            log();
+        });
+        let want = format!(
+            "{{\"level\":\"INFO\",\"message\":\"msg\",\"zone\":7,\"level\":\"mine\",\"held\":true,\
+             \"value\":\"{cut}\",\"target\":\"spate_core::telemetry::tests\"}}"
+        );
+        assert!(
+            lines == [want.as_str(), &want],
+            "{}",
+            lines.join("\n").replace(&cut, "CUT")
+        );
+    }
+
+    /// Pins that a line at the limit is the library's own, unparsed: a
+    /// rewrite changes the last digit of this number.
+    #[test]
+    fn a_json_line_at_the_limit_is_not_rewritten() {
+        let log = |pad: &str| tracing::info!(value = -1.6797147598904503, pad, "a\nb");
+        let line_feed = 1;
+        let unpadded = uncut_json_lines(|| log(""))[0].len() + line_feed;
+        let pad = "p".repeat(VALUE_MAX_CHARS - unpadded);
+        assert!(json_lines(|| log(&pad)) == uncut_json_lines(|| log(&pad)));
+    }
+
+    /// Pins that a line that is not a JSON object is left for the caller to
+    /// write as it is.
+    #[test]
+    fn a_line_that_does_not_parse_is_not_cut() {
+        assert_eq!(cut_json_line("{\"value\":"), None);
+        assert_eq!(cut_json_line("[1]"), None);
+        let refused = serde_json::from_str::<Entries>("[1]").err().unwrap();
+        assert!(refused.to_string().contains("expected a JSON object"));
+    }
+
+    /// Pins that a text line cuts the message, each kind of text field and a
+    /// span's field.
+    #[test]
+    fn pretty_cuts_every_text_value() {
+        let (whole, cut) = long('a', 'b');
+        let lines = pretty_lines(|| {
+            let span = tracing::info_span!("work", unit = %whole);
+            let _in_span = span.enter();
+            tracing::info!(display = %whole, text = whole.as_str(), "{whole}");
+        });
+        assert_eq!(lines.len(), 1);
+        assert!(
+            lines[0]
+                == format!(
+                    " INFO work{{unit={cut}}}: spate_core::telemetry::tests: {cut} \
+                     display={cut} text=\"{cut}\""
+                ),
+            "{}",
+            lines[0].replace(&cut, "CUT")
+        );
+    }
+
+    /// Pins that an error within the limit prints its sources as the library
+    /// does, and that a longer one is its chain, cut.
+    #[test]
+    fn pretty_cuts_an_error_with_its_sources() {
+        let (whole, _) = long('a', 'b');
+        let half = VALUE_MAX_CHARS / 2;
+        let short = linked(&["outer", "inner"]);
+        let at_limit = "c".repeat(VALUE_MAX_CHARS - "outer".len());
+        let most = linked(&["outer", &at_limit]);
+        let long = linked(&["outer", &whole]);
+        let lines = pretty_lines(|| {
+            tracing::info!(error = &short as &(dyn std::error::Error + 'static));
+            tracing::info!(error = &long as &(dyn std::error::Error + 'static));
+            tracing::info!(error = &most as &(dyn std::error::Error + 'static));
+        });
+        assert_eq!(
+            lines[0],
+            " INFO spate_core::telemetry::tests: error=outer error.sources=[inner]"
+        );
+        let chained = format!("outer: {}…{}", "a".repeat(half - 7), "b".repeat(half));
+        assert!(
+            lines[1] == format!(" INFO spate_core::telemetry::tests: error={chained}"),
+            "{} characters",
+            lines[1].chars().count()
+        );
+        assert!(lines[2].ends_with(&format!(" error=outer error.sources=[{at_limit}]")));
+    }
+
+    /// Pins that a value or an error that fails to format does not panic the
+    /// thread that logs it, and that the next line is written.
+    #[test]
+    fn pretty_survives_a_value_that_does_not_format() {
+        #[derive(Debug)]
+        struct Unprintable;
+        impl fmt::Display for Unprintable {
+            fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
+                Err(fmt::Error)
+            }
+        }
+        impl std::error::Error for Unprintable {}
+        let lines = pretty_lines(|| {
+            tracing::info!(value = %Unprintable, "first");
+            tracing::info!(error = &Unprintable as &(dyn std::error::Error + 'static));
+            tracing::info!("last");
+        });
+        assert_eq!(
+            lines.last().unwrap(),
+            " INFO spate_core::telemetry::tests: last"
         );
     }
 

@@ -603,7 +603,8 @@ impl Pipeline {
     ///
     /// 1. **Telemetry** — [`telemetry::init`]`(Json, "info")`. Idempotent:
     ///    to customize the format or filter, call [`telemetry::init`]
-    ///    yourself *first* (the binaries-init convention).
+    ///    yourself *first* (the binaries-init convention). It cuts a text
+    ///    value longer than 8,192 characters.
     /// 2. **Metrics exporter** — installed from the config's `metrics`
     ///    section before you can construct any handle, so every handle
     ///    built while holding the `Pipeline` binds to the process's

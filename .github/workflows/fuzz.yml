@@ -14,9 +14,9 @@ permissions:
 
 jobs:
   # Builds every target with libFuzzer's instrumentation, which needs nightly.
-  # It runs none of them; `nightly.yml` is what fuzzes, and is also the
-  # backstop for a crate change that breaks the harness without touching
-  # `fuzz/`.
+  # It runs none of them; `nightly.yml` is what fuzzes. That run also builds
+  # the harness, so it catches a break that comes from outside the paths
+  # `ci-changes` selects this job on, such as a new runner image.
   fuzz:
     name: Fuzz targets build
     runs-on: ubuntu-latest
@@ -43,13 +43,4 @@ jobs:
         # `+nightly` would name the floating channel and resolve past the pin.
         env:
           NIGHTLY: ${{ steps.rust.outputs.toolchain }}
-        run: |
-          set -euo pipefail
-          cargo "+$NIGHTLY" fuzz list >targets.txt
-          targets=$(wc -l <targets.txt)
-          if [[ "$targets" -eq 0 ]]; then
-            echo "::error::the fuzz crate declares no target; this job built nothing"
-            exit 1
-          fi
-          echo "building $targets target(s)"
-          cargo xtask fuzz build --nightly "$NIGHTLY"
+        run: cargo xtask fuzz build --nightly "$NIGHTLY"

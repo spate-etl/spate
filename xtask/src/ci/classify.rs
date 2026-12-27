@@ -449,11 +449,14 @@ pub(crate) fn classify(
                 bench_pkgs.extend(graph.all_bench_pkgs().iter().cloned());
             }
 
-            // The harness itself, the fuzz job's apparatus, and the crates the
-            // harness depends on.
+            // The harness itself, the fuzz job's apparatus, the crates the
+            // harness depends on, and the root manifest and lockfile that pin
+            // the rest of its graph.
             if any_glob(
                 path,
                 &[
+                    "Cargo.lock",
+                    "Cargo.toml",
                     "fuzz/*",
                     "xtask/*",
                     ".github/workflows/ci.yml",
@@ -940,6 +943,14 @@ mod tests {
         assert!(out.container_pkgs.is_empty());
         assert!(out.semver_pkgs.is_empty());
         assert!(out.bench_shards.is_empty());
+    }
+
+    /// The root manifest and lockfile pin what the harness builds against, so
+    /// a dependency bump builds it.
+    #[test]
+    fn a_dependency_bump_builds_the_harness() {
+        assert!(run(&["Cargo.lock"]).fuzz);
+        assert!(run(&["Cargo.toml"]).fuzz);
     }
 
     /// The harness resolves from the root lockfile, so its manifest reaches the

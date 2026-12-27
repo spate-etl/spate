@@ -12,8 +12,8 @@
 //! depend on them.
 
 use object_store::ObjectStoreExt as _;
+use spate_core::clock::TestClock;
 use spate_core::clock::tokio::TestClock as IoTestClock;
-use spate_core::clock::{Clock as _, SystemClock, TestClock};
 use spate_core::config::{ConfigError, FeedSection, PipelineConfig};
 use spate_core::error::ConnectError;
 use spate_core::feed::{
@@ -33,7 +33,7 @@ use spate_test::{
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::runtime::Handle;
 
 /// The `checkpoint:` section a worker reads unless a test gives its own.
@@ -54,11 +54,11 @@ pub const STEP: Duration = Duration::from_secs(15);
 pub const TWO_RANGES: &str = "    split_target_bytes: 1MiB\n";
 
 /// A [`Feed`] that passes every call to `F` and records each delivery's
-/// count, receipt and when the reader took it. It counts the reads of the
-/// feed's depth and the stops, and records each hand-back and close.
+/// count and receipt. It counts the reads of the feed's depth and the stops,
+/// and records each hand-back and close.
 pub struct RecordingFeed<F> {
     inner: Arc<F>,
-    seen: Arc<Mutex<Vec<(u32, Receipt, Instant)>>>,
+    seen: Arc<Mutex<Vec<(u32, Receipt)>>>,
     read_depth_calls: Arc<AtomicUsize>,
     stops: Arc<AtomicUsize>,
     handed_back: Arc<Mutex<Vec<Receipt>>>,
@@ -119,31 +119,12 @@ impl<F> RecordingFeed<F> {
 
     /// Each delivery's count, in the order received.
     pub fn deliveries(&self) -> Vec<u32> {
-        self.seen
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|(n, _, _)| *n)
-            .collect()
+        self.seen.lock().unwrap().iter().map(|(n, _)| *n).collect()
     }
 
     /// Each delivery's receipt, in the order received.
     pub fn receipts(&self) -> Vec<Receipt> {
-        self.seen
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|(_, r, _)| *r)
-            .collect()
-    }
-
-    /// The first delivery's count and when the reader took it.
-    pub fn first_seen(&self) -> Option<(u32, Instant)> {
-        self.seen
-            .lock()
-            .unwrap()
-            .first()
-            .map(|(n, _, at)| (*n, *at))
+        self.seen.lock().unwrap().iter().map(|(_, r)| *r).collect()
     }
 
     /// Reads of the feed's depth, the startup probe included. Reads of the
@@ -187,11 +168,10 @@ impl<F: Feed> Feed for RecordingFeed<F> {
 
     fn receive(&self, max: usize) -> Result<Vec<Delivery>, FeedError> {
         let got = self.inner.receive(max)?;
-        let now = SystemClock.now();
         self.seen
             .lock()
             .unwrap()
-            .extend(got.iter().map(|d| (d.deliveries, d.receipt, now)));
+            .extend(got.iter().map(|d| (d.deliveries, d.receipt)));
         Ok(got)
     }
 

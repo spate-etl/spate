@@ -9,7 +9,6 @@ use object_store::{
     PutMultipartOptions, PutOptions, PutPayload, PutResult,
 };
 use spate_core::clock::tokio::{Clock as _, TestClock};
-use spate_core::clock::{Clock as _, SystemClock};
 use spate_core::config::{FeedSection, PipelineConfig};
 use spate_core::feed::memory::MemoryFeed;
 use spate_core::feed::{Depth, DepthOf, Feed, FeedErrorKind, Unit, wake_channel};
@@ -55,15 +54,11 @@ fn the_recording_passes_each_call_on_and_records_it() {
     let recording = RecordingFeed::new(Arc::new(feed));
     assert_eq!(recording.component_type(), "scripted");
     let first = script.deliver(Unit::new("a", b"a".to_vec()));
-    let before = SystemClock.now();
     assert_eq!(recording.receive(8).unwrap().len(), 1);
     let second = script.redeliver(first);
     assert_eq!(recording.receive(8).unwrap().len(), 1);
     assert_eq!(recording.deliveries(), [1, 2]);
     assert_eq!(recording.receipts(), [first, second]);
-    let (count, at) = recording.first_seen().unwrap();
-    assert_eq!(count, 1);
-    assert!(at >= before);
 
     recording.renew(second).unwrap();
     assert_eq!(script.renewed(), [second]);

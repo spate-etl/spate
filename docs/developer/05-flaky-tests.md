@@ -174,9 +174,17 @@ The public seam for the same injection is `KafkaSource::with_clock`, behind the 
 
 Real time is allowed in one case: the property is a librdkafka or broker timer running out, such as `session.timeout.ms`, a broker's `segment.ms` or an SQS queue's visibility timeout.
 No test clock controls those timers, so the test has to let real time pass.
-It may wait past the timer, or assert that at least that much time has passed, and a comment starting `Elapsed time is the property` names the timer.
+It may wait past the timer, and a comment starting `Elapsed time is the property` names the timer.
+If the server times the period on a monotonic clock, the test may also assert that at least that much time has passed.
 A slow machine can only make elapsed time longer.
-This means a minimum on elapsed time fails only when the code is wrong.
+This means that such a minimum fails only when the code is wrong.
+
+If the server times the period on its wall clock, assert no minimum on elapsed time.
+A wall clock can step forward during the test, and the server's timer then runs out early by the test's clock.
+ElasticMQ times a message's visibility this way, so the SQS container tests assert no minimum.
+The SQS unit test `a_receive_asks_for_the_configured_visibility` checks the period the feed asks for.
+
+Kafka times a consumer's session on a monotonic clock.
 The Kafka feed test [`a_unit_whose_worker_is_killed_mid_read_is_delivered_again`](repo:crates/spate-kafka/tests/feed_kafka.rs) asserts that worker B read the unit only after worker A's session had lapsed:
 
 ```rust

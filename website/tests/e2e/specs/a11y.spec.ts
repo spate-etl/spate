@@ -44,8 +44,8 @@ for (const colorMode of MODES) {
       await expectNoAxeViolations(page, testInfo);
     });
 
-    // Regression for #1660: an active entry in the sidebar once fell under
-    // 4.5:1 on this page in dark mode.
+    // Regression for #1660: linked code in this page's warning callout once
+    // fell under 4.5:1 in dark mode.
     test('kafka tuning page has no WCAG violations', async ({page}, testInfo) => {
       await gotoRoute(page, 'kafkaTuning', colorMode);
       await expectNoAxeViolations(page, testInfo);

@@ -76,12 +76,18 @@ test.describe('phone menu', () => {
     const back = page.locator('.navbar-sidebar__back');
     await expect(back).toHaveCSS('color', 'rgb(23, 24, 28)');
     await expect(back).toHaveCSS('background-color', 'rgb(241, 241, 239)');
-    const onTop = await page.evaluate(() => {
-      const search = document.querySelector('.navbar__search-input')!.getBoundingClientRect();
-      const hit = document.elementFromPoint(search.x + search.width / 2, search.y + search.height / 2);
-      return hit?.closest('.navbar-sidebar') !== null;
-    });
-    expect(onTop, 'the menu covers the header search box').toBe(true);
+    // The menu slides in, so this polls until it is over the search box.
+    await expect
+      .poll(
+        () =>
+          page.evaluate(() => {
+            const search = document.querySelector('.navbar__search-input')!.getBoundingClientRect();
+            const hit = document.elementFromPoint(search.x + search.width / 2, search.y + search.height / 2);
+            return Boolean(hit?.closest('.navbar-sidebar'));
+          }),
+        {message: 'the menu covers the header search box'},
+      )
+      .toBe(true);
   });
 
   test('sits clear of the search box', async ({page, colorMode}) => {

@@ -10,7 +10,7 @@ import {S1, Text, atMostOneToOne, styles as frame} from '../diagrams/parts';
 import {landscape, rows, type ChartData, type Layout} from './layout';
 import styles from './styles.module.css';
 
-/** The landscape drawing's width, inside the 586 units the frame's landscape breakpoint allows for. */
+/** The landscape drawing's width, inside the 598 units the frame's landscape breakpoint allows for. */
 const WIDE = 560;
 /** The row chart's width, the sequence figures' width, which a phone column renders near 1:1. */
 const NARROW = 360;

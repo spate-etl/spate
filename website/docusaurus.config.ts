@@ -167,7 +167,7 @@ const config: Config = {
     // from, and a warm-cache local rebuild needs that as much as CI does.
     transcludeDeps,
     [benchData, {routeBasePath: BENCHMARKS_BASE, repoUrl: BENCHMARK_REPO}],
-    // Downloads and the newest version, fetched at build time with a committed
+    // The newest published version, fetched at build time with a committed
     // fallback (src/data/social-proof.json).
     socialProof,
     [
@@ -221,6 +221,11 @@ const config: Config = {
           path: '../docs',
           routeBasePath: 'docs',
           sidebarPath: './sidebars.ts',
+          // `sidebars.ts` lists the user guide's landing page itself, first and under its own label.
+          sidebarItemsGenerator: async ({defaultSidebarItemsGenerator, ...args}) =>
+            (await defaultSidebarItemsGenerator(args)).filter(
+              (item) => !(item.type === 'doc' && item.id === 'user-guide/README'),
+            ),
           editUrl: `${githubUrl}/edit/${SOURCE_REF}/docs/`,
           showLastUpdateTime: true,
           // Keep the Docusaurus defaults (they exclude `_*` MDX partials such as

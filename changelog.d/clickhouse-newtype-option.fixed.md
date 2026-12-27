@@ -4,4 +4,4 @@ A newtype struct around an `Option`, such as `struct Score(Option<u8>)`, now fit
 
 A newtype around an `Option` is now a fatal error for a column that is not `Nullable` and has a type the sink does not know, such as `Variant` or `BFloat16`. In previous versions `format: rowbinary` accepted it and sent a null byte that the column does not expect. A plain `Option` was already refused there. If the pipeline stops for this reason, use a field without the `Option`, and check the values stored in that column.
 
-Under `format: rowbinary`, an `Option` around such a newtype is also a fatal error for a `Nullable` column of an unknown type. In previous versions each record failed on its own.
+Under `format: rowbinary`, an `Option` around such a newtype is also a fatal error for a `Nullable` column of an unknown type. In previous versions a record that held a value there failed on its own, and a `None` was written as null. Use a single `Option`.

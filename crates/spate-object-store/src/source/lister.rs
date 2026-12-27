@@ -195,7 +195,8 @@ impl Lister {
         let mut unaddressable_seen = QualitySet::default();
         while let Some(meta) = listing.next().await {
             let meta = meta?;
-            // A page is fetched before its first key is yielded, so every unaddressable object up to this page is recorded.
+            // A page is fetched before its first key is yielded, so every
+            // unaddressable object up to this page is recorded.
             self.publish_unaddressable(&mut pending, &mut unaddressable_seen, &mut published)
                 .await?;
             if since_write >= self.checkpoint_every && candidate != written {
@@ -2494,6 +2495,26 @@ mod tests {
         assert_eq!(keys, ["data/d//dbl.ndjson", "data/a"]);
     }
 
+    /// Pins that `list_once` asks for a page again when the S3 client reports
+    /// a failure it does not retry itself, here a page cut short.
+    #[test]
+    fn list_once_asks_for_a_failed_page_again() {
+        let rt = runtime();
+        let (endpoint, heads) = spate_test_support::interrupted_listing_server(
+            vec![list_page(&[("data/a", 7)], None)],
+            "200 OK",
+            "<ListBucketResult>",
+        );
+        let job = Job::new();
+        let (feed, script) = spate_test::scripted_feed();
+        stub_source(&rt, &endpoint)
+            .with_location_store(Arc::clone(&job.ops) as Arc<dyn ObjectStore>)
+            .list_once(&scripted_section(), Arc::new(feed))
+            .unwrap();
+        assert_eq!(members(&script.published()), [["data/a"]]);
+        assert_eq!(heads.queries().len(), 2);
+    }
+
     /// Pins that a listed object whose `LastModified` the store sent as the
     /// epoch is published with no event time.
     #[test]
@@ -3140,10 +3161,14 @@ mod tests {
     #[test]
     fn a_throttled_page_is_asked_for_again() {
         let rt = runtime();
-        let (url, heads) = spate_test_support::throttled_listing_server(vec![
-            list_page(&[("data/a", 7), ("data/a//b", 7)], Some("1")),
-            list_page(&[("data/c", 7)], None),
-        ]);
+        let (url, heads) = spate_test_support::interrupted_listing_server(
+            vec![
+                list_page(&[("data/a", 7), ("data/a//b", 7)], Some("1")),
+                list_page(&[("data/c", 7)], None),
+            ],
+            "429 Too Many Requests",
+            "<Error/>",
+        );
         let (feed, script) = spate_test::scripted_feed();
         rt.block_on(lister_at(&url, Arc::new(feed)).run()).unwrap();
         assert_eq!(

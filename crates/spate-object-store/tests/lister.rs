@@ -27,9 +27,9 @@ use support::location::{OnCreate, location_store};
 use support::spy::{SpyOptions, spying_local_store};
 use support::{
     FINGERPRINT_KEY, HANG, LOCATION, Launched, PipelineYaml, captured_rows, data_dir, exit,
-    failure_reason, fingerprint, launch_customized, launch_customized_on_clock, launch_with_feed,
-    launch_with_feed_on_clock, line_framer, lines_bytes, recs, running, sorted, stage_two_ranges,
-    stop, test_options, unit_over, wait_for_gets,
+    failure_reason, fingerprint, launch, launch_customized, launch_customized_on_clock,
+    launch_with_feed, launch_with_feed_on_clock, line_framer, lines_bytes, recs, running, sorted,
+    stage_two_ranges, stop, test_options, unit_over, wait_for_gets,
 };
 
 const WINDOW: Duration = Duration::from_secs(5 * 60);
@@ -2110,6 +2110,22 @@ fn a_dropped_solo_source_stops_its_lister() {
     wait_until(HANG, "the listing is held", || spy.held_lists() == 1);
     drop(source);
     wait_until(HANG, "the listing is dropped", || spy.held_lists() == 0);
+}
+
+/// Pins that a solo run asks for a listing page again when the S3 client
+/// reports a failure it does not retry itself, here a page cut short.
+#[test]
+fn a_solo_run_asks_for_a_failed_page_again() {
+    let page = "<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>";
+    let (endpoint, heads) = spate_test_support::interrupted_listing_server(
+        vec![page.to_owned()],
+        "200 OK",
+        "<ListBucketResult>",
+    );
+    let yaml = PipelineYaml::endpoint("s3-solo-page-again", &endpoint).build();
+    let l = launch(&yaml, test_options());
+    assert_eq!(exit(&l).state, ExitState::Completed);
+    assert_eq!(heads.queries().len(), 2);
 }
 
 /// Pins that a solo run whose listing fails ends as failed, naming the

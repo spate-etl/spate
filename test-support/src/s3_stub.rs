@@ -15,8 +15,6 @@ const XML: &str = "application/xml";
 /// The body of an S3 `AccessDenied` error.
 pub const ACCESS_DENIED: &str = "<Error><Code>AccessDenied</Code><Message>denied</Message></Error>";
 
-const SLOW_DOWN: &str = "<Error><Code>SlowDown</Code></Error>";
-
 const NO_SUCH_KEY: &str = "<Error><Code>NoSuchKey</Code></Error>";
 
 /// Answers every request with `status_line`, such as `403 Forbidden`, and
@@ -127,13 +125,16 @@ pub fn listing_server(pages: Vec<String>) -> String {
 }
 
 /// [`listing_server`], except that the first request with each query is
-/// answered `429 Too Many Requests`. The head of each request is kept in
-/// order.
+/// answered `status` with `body`. The head of each request is kept in order.
 ///
 /// # Panics
 ///
 /// Panics when no local port can be bound.
-pub fn throttled_listing_server(pages: Vec<String>) -> (String, RequestHeads) {
+pub fn interrupted_listing_server(
+    pages: Vec<String>,
+    status: &'static str,
+    body: &'static str,
+) -> (String, RequestHeads) {
     let heads = RequestHeads::default();
     let kept = heads.clone();
     let url = url(serve_each(move |mut stream| {
@@ -144,10 +145,10 @@ pub fn throttled_listing_server(pages: Vec<String>) -> (String, RequestHeads) {
             if first {
                 return respond(
                     &mut stream,
-                    "429 Too Many Requests",
+                    status,
                     XML,
                     "connection: close\r\n",
-                    SLOW_DOWN.as_bytes(),
+                    body.as_bytes(),
                 );
             }
             respond_page(&mut stream, &query, &pages)
@@ -327,8 +328,12 @@ mod tests {
     }
 
     #[test]
-    fn throttled_listing_server_refuses_the_first_request_for_each_page() {
-        let (url, heads) = throttled_listing_server(vec!["zero".to_owned(), "one".to_owned()]);
+    fn interrupted_listing_server_answers_the_first_request_for_each_page_as_told() {
+        let (url, heads) = interrupted_listing_server(
+            vec!["zero".to_owned(), "one".to_owned()],
+            "429 Too Many Requests",
+            "<Error/>",
+        );
         for (query, body) in [
             ("list-type=2", b"zero".as_slice()),
             ("list-type=2&continuation-token=1", b"one"),

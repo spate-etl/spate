@@ -1277,13 +1277,13 @@ impl Feed for KafkaFeed {
         };
         match moving.to {
             Destination::Retry => tracing::debug!(
-                unit = moving.unit.as_deref().unwrap_or_default(),
+                unit = moving.shown_unit(),
                 deliveries = moving.deliveries,
                 reason,
                 "writing a failed unit to the retry topic"
             ),
             Destination::DeadLetter(_) => tracing::warn!(
-                unit = moving.unit.as_deref().unwrap_or_default(),
+                unit = moving.shown_unit(),
                 deliveries = moving.deliveries,
                 reason,
                 "writing a unit to the dead-letter topic at its attempt cap"

@@ -177,7 +177,7 @@ fn retry_written(metrics: Option<&KafkaFeedMetrics>, moving: &Move, confirmed_in
         m.retry_writes.increment(1);
     }
     tracing::debug!(
-        unit = moving.unit.as_deref().unwrap_or_default(),
+        unit = moving.shown_unit(),
         deliveries = moving.deliveries,
         ?confirmed_in,
         "a failed unit was written to the retry topic"
@@ -194,7 +194,7 @@ fn dead_lettered(
         m.dead_letter_writes(cause).increment(1);
     }
     tracing::info!(
-        unit = moving.unit.as_deref().unwrap_or_default(),
+        unit = moving.shown_unit(),
         deliveries = moving.deliveries,
         cause = cause.label(),
         ?confirmed_in,

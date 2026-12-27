@@ -440,10 +440,15 @@ async fn reweight(srv: &Server, weights: [u32; 3]) {
     let clusters = CLUSTERS.map(|(name, w)| (name, if name == "w125" { weights } else { w }));
     let xml = cluster_xml_with(&clusters);
     assert!(!xml.contains('\''), "the config is quoted whole");
+    // The server image can ship without a shell, so ClickHouse writes the file.
     let write = ExecCommand::new([
-        "sh".to_string(),
-        "-c".to_string(),
-        format!("printf '%s' '{xml}' > /etc/clickhouse-server/config.d/zz-cluster.xml"),
+        "clickhouse".to_string(),
+        "local".to_string(),
+        "--query".to_string(),
+        format!(
+            "SELECT '{xml}' INTO OUTFILE '/etc/clickhouse-server/config.d/zz-cluster.xml' \
+             TRUNCATE FORMAT RawBLOB"
+        ),
     ])
     .with_cmd_ready_condition(CmdWaitFor::exit());
     let written = srv.container.exec(write).await.expect("exec");

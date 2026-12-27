@@ -452,12 +452,10 @@ fn id_in(value: &Value) -> Option<u32> {
     value.as_u64().and_then(|id| u32::try_from(id).ok())
 }
 
-/// The id of a written path, which rustdoc gives as `path`, `id` and `args`.
+/// The id of a written path. Nothing else in the bodies [`Walk::read`] sees has
+/// an `id`.
 fn path_id(value: &Value) -> Option<u32> {
-    let map = value.as_object()?;
-    (map.contains_key("path") && map.contains_key("args"))
-        .then(|| map.get("id").and_then(id_in))
-        .flatten()
+    value.get("id").and_then(id_in)
 }
 
 /// The ids an item's body lists as its own members. A stripped tuple field is

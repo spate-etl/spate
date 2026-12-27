@@ -471,9 +471,7 @@ Configured on the exporter, by name suffix or full name:
   rate, or `retryable source control-plane error` at `WARN`, with the error.
 - `increase(spate_source_revocation_timeouts_total[15m]) > 0` — a pipeline
   thread could not flush within `checkpoint.drain_timeout`, usually because the
-  sink is too slow, and the partitions' next owner replays its records. If
-  `spate_deser_not_ready_replays_total` rises at the same time, the cause can be
-  a thread that waited on a schema for a partition the revocation left in place.
+  sink is too slow, and the partitions' next owner replays its records.
 - `spate_backpressure_paused == 1` sustained — the sink cannot keep up, or a
   shard queue is too shallow to ride out slow writes. Pauses with
   `spate_queue_full_events_total` rising and `spate_sink_inflight_batches`

@@ -3,7 +3,7 @@
 # arch: x86_64
 # counts: Rust global allocator only; allocations C code makes through malloc (libzstd) are not counted; steady state after one warm pass
 case	allocs	reallocs	bytes
-batches_64_lanes	7	4	17052
-empty_256_shards	2	0	500
-empty_64_lanes	7	4	17052
-empty_one_lane	2	0	500
+batches_64_lanes	71	4	17564
+empty_256_shards	3	0	316
+empty_64_lanes	71	4	17564
+empty_one_lane	3	0	316

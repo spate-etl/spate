@@ -246,8 +246,7 @@ of [Metrics](../../METRICS.md).
   could not hand its records to the sink within `checkpoint.drain_timeout`, so
   the revocation took all of that time and the partitions' next owner replays
   the records. Look at the sink's write latency and its queues first
-  ([Tuning](tuning.mdx)). If `spate_deser_not_ready_replays_total` rises at the
-  same time, look at what the deserializer waits for, such as a schema registry.
+  ([Tuning](tuning.mdx)).
 
 - **Dead-lettered work units** — on a pipeline that reads a
   [work feed](../02-concepts/09-work-feed.mdx),

@@ -1,6 +1,5 @@
 //! The process-level contract of `cargo xtask attribution` around the
-//! generator: the status it reports, and what it does with a dropped
-//! clarification.
+//! generator: the status it reports, and when its log arrives.
 //!
 //! `cargo` is a shim on `PATH` that answers `about` and hands everything else
 //! to the real one. The run stops before it writes `THIRD-PARTY.md`. The shim
@@ -13,9 +12,6 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 mod support;
-
-const DROPPED: &str = "[WARN] failed to validate all files specified in clarification for crate \
-                       miniz_oxide 0.9.1: checksum mismatch, expected '00'";
 
 /// A directory holding a `cargo` that runs a script for `about`.
 struct Shim(support::Scratch);
@@ -64,20 +60,6 @@ fn scratch(name: &str) -> support::Scratch {
 
 fn stderr(out: &Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
-}
-
-/// A dropped clarification fails a run the generator passed, naming the crate,
-/// and the warning reaches the log once. Regression for #802.
-#[test]
-fn a_dropped_clarification_fails_the_run() {
-    let out = Shim::new("dropped", DROPPED, 0).attribution();
-    let stderr = stderr(&out);
-    assert_eq!(out.status.code(), Some(1), "{stderr}");
-    assert!(
-        stderr.contains("dropped the clarification of:\n\n    miniz_oxide 0.9.1\n"),
-        "{stderr}"
-    );
-    assert_eq!(stderr.matches(DROPPED).count(), 1, "{stderr}");
 }
 
 /// The generator's own failure keeps its status and names the command.

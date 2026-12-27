@@ -85,7 +85,9 @@
 //! column list. A hand-written [`trait@ClickHouseRow`] or
 //! [`ClickHouseRowFamily`] lists the columns in the order the row's
 //! `Serialize` impl writes them. A row struct that disagrees with its list
-//! stops the pipeline with a fatal error on the first record.
+//! stops the pipeline with a fatal error on the first record. What is
+//! inside a `None` or an empty container is compared on the first record that
+//! has a value there, with the same outcome.
 //!
 //! Under `format: native` that check skips a row it cannot read field names
 //! from, such as a tuple struct or a row holding a sequence of unknown length.
@@ -93,11 +95,8 @@
 //! error. `format: rowbinary` refuses such a row.
 //!
 //! A struct nested inside a row is also written by position. When its `Tuple`
-//! column names its elements, the first-record check compares those names with
-//! the struct's fields, in order. An array, map or `Option` that is empty on
-//! that record is not checked. Only the first element of an array and the
-//! first entry of a map are compared. [Row types](#row-types) has the full
-//! type mapping.
+//! column names its elements, the same check compares those names with the
+//! struct's fields, in order. [Row types](#row-types) has the full type mapping.
 //!
 //! Each request body opens with a header naming those columns and the types
 //! `system.columns` reported for them, so the server checks the description
@@ -212,10 +211,8 @@
 //!   the field out of the column list, and serde leaves it out of the row. A
 //!   hand-written list that still names the field is a fatal error on the
 //!   first record. Leave neither attribute on a nested struct's field when the
-//!   `Tuple` has that element. The first record is a fatal error if it holds a
-//!   value of the struct. If its `Vec` or map is empty there, the check passes,
-//!   and under `format: rowbinary` later rows can be stored with wrong values
-//!   and no error.
+//!   `Tuple` has that element. The first record that holds a value of the struct
+//!   is a fatal error.
 //! - **`#[serde(skip_serializing_if = "...")]`** — the derive refuses it. A
 //!   hand-written list or a nested struct lets the attribute through, and the
 //!   first record that skips a named field is then a fatal error. The sink

@@ -57,13 +57,9 @@ fn default_dir() -> String {
     target_tree(std::env::var("CARGO_TARGET_DIR").ok().as_deref())
 }
 
-/// The gungraun tree under a cargo target directory, where an empty variable
-/// reads as an unset one.
+/// The gungraun tree under a cargo target directory.
 fn target_tree(target: Option<&str>) -> String {
-    format!(
-        "{}/gungraun",
-        target.filter(|t| !t.is_empty()).unwrap_or("target")
-    )
+    format!("{}/gungraun", crate::run::cargo_target(target))
 }
 
 /// Judges every case under `dir`, one directory per case.

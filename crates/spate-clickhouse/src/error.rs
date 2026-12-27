@@ -28,6 +28,12 @@ use spate_core::error::ErrorClass;
 /// replica whose profile sets a lower cap can answer them too, and that insert
 /// fails as well.
 ///
+/// An insert answers 33, which is not listed, when its body ends inside a value.
+/// A body cut short on the way answers it, and so does a whole body that does
+/// not match its columns. The first can pass on a retry, so 33 stays
+/// `Retryable`. The encoder's row check is there to refuse a row type that does
+/// not match before any of it is sent.
+///
 /// A replica answers 452 when a settings constraint pins a setting the sink
 /// sends, such as `deduplicate_insert`, and 467 when a `settings` value does
 /// not parse as the bool the setting takes. Both answer every attempt the

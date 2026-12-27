@@ -30,6 +30,7 @@ It selects each crate the diff changes and every package that depends on that cr
 On that set it runs clippy, the tests, doctests, rustdoc and the feature matrix.
 It checks formatting across the whole workspace.
 It runs the loom models when `spate-core` is in the set.
+When the set holds any package, it runs `cargo xtask public-deps`, which reads every publishable library crate.
 It runs every `tidy` member and the changelog check whatever the set holds.
 
 It skips the type check, `cargo deny`, the fuzz harness and the packages outside the set.
@@ -39,6 +40,7 @@ A diff runs the full `ci` when it touches a manifest, `Cargo.lock`, or any file 
 So does any other file outside `crates/`, apart from Markdown, `docs/`, `website/`, and a few files that reach no Rust job, such as `.gitignore`, `LICENSE`, `.node-version` and the issue templates under `.github/`.
 So does a diff that git cannot produce.
 A change to the root `README.md` selects `spate`, which compiles it as a doctest.
+A change to `docs/INVARIANTS.md` selects `spate-core`, because `cargo xtask public-deps` reads the exceptions INV-6 names.
 
 ## Verify every gate by its exit code
 
@@ -57,15 +59,22 @@ It runs these in order, and stops at the first failure:
 4. The test suite
 5. Doctests
 6. Rustdoc
-7. The feature matrix
-8. `cargo deny`
-9. Every `tidy` member, then the changelog check
+7. The 0.x dependency types in public APIs
+8. The feature matrix
+9. `cargo deny`
+10. Every `tidy` member, then the changelog check
 
 The test suite runs under nextest and leaves out the container suites.
 Nextest does not run doctests, so `cargo xtask doctest` runs them.
 
 Rustdoc runs as `cargo xtask doc`, with warnings denied, so a broken intra-doc link fails the build.
 It does not reach bench support modules, because `cargo doc` never builds them.
+
+The `cargo xtask public-deps` command holds [INV-6](../INVARIANTS.md#inv-6) on 0.x dependency types.
+It fails when `spate-core`'s public API names a 0.x crate, or when a public trait bound in any publishable library crate does.
+The exceptions are the names in backticks in INV-6's `Exceptions:` sentence.
+The command also fails on an exception that `spate-core` no longer uses.
+It reads rustdoc's JSON, a format that changes between Rust releases, so it builds on the stable release pinned in [`toolchains/stable/`](repo:toolchains/stable/).
 
 The feature matrix runs as `cargo xtask hack`, which checks every feature alone and the feature-off combinations, type-checks every target, and runs the tests on default features.
 Its checks deny warnings, so a warning that appears on one feature set alone fails the command.
@@ -84,7 +93,7 @@ Under `docs/developer/` each sentence sits on a line of its own, and `rumdl fmt`
 
 ## What CI runs beyond it
 
-CI runs the same commands for lint, the type check, doctests, the feature matrix, licenses and every `tidy` member.
+CI runs the same commands for lint, the type check, doctests, the public API dependencies, the feature matrix, licenses and every `tidy` member.
 Its other jobs run commands of their own, so a green `cargo xtask ci` on your machine does not mean CI will pass.
 
 | Job | What it runs |

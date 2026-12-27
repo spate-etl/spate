@@ -85,7 +85,7 @@ struct OrderLine {
 }
 
 /// One ClickHouse row. [`DateTime64Millis`] declares the timestamp's scale so
-/// the first-record check can hold it against the column's declared precision
+/// the encoder's row check can hold it against the column's declared precision
 /// (it still encodes as the raw `Int64`).
 #[derive(Debug, Serialize, ClickHouseRow)]
 struct OrderRow {

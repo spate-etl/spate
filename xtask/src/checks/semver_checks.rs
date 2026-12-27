@@ -204,7 +204,7 @@ fn proc_macro(manifest: &str) -> Result<bool, String> {
 }
 
 /// Whether the crate under `crates/<name>` is a proc-macro crate.
-fn is_proc_macro(root: &Path, name: &str) -> Result<bool, Error> {
+pub(crate) fn is_proc_macro(root: &Path, name: &str) -> Result<bool, Error> {
     let path = root.join("crates").join(name).join("Cargo.toml");
     let manifest = std::fs::read_to_string(&path)
         .map_err(|e| Error::msg(format!("{}: {e}", path.display())))?;

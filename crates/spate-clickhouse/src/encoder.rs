@@ -3,7 +3,7 @@
 use crate::ClickHouseFormat;
 use crate::native::{ClickHouseNativeEncoder, NativeSchema};
 use crate::rowbinary::{self, RowBinaryError};
-use crate::schema::{self, RowSchema};
+use crate::schema::{RowCheck, RowSchema};
 use bytes::BytesMut;
 use serde::Serialize;
 use spate_core::deser::RecFamily;
@@ -26,12 +26,14 @@ use std::sync::Arc;
 /// The encoder pairs a row's fields with the insert columns in order, and
 /// `#[derive(ClickHouseRow)]` generates a column list that matches (see the
 /// crate docs). On each pipeline thread's first record the encoder checks the
-/// struct's field names, order and type classes against the live table, and a
-/// mismatch is an [`ErrorClass::Fatal`](spate_core::error::ErrorClass::Fatal)
-/// error, which stops the pipeline before any misaligned batch is sent.
+/// struct's field names, order and type classes against the live table. The type
+/// inside a `None` or an empty container is checked on the first record that has
+/// a value there. A mismatch is an
+/// [`ErrorClass::Fatal`](spate_core::error::ErrorClass::Fatal) error, which
+/// stops the pipeline before the mismatched row is sent.
 ///
-/// Cloning gives an encoder with nothing buffered, which checks its own first
-/// record. The terminal stage clones one per shard.
+/// Cloning gives an encoder with nothing buffered, which checks its own
+/// records. The terminal stage clones one per shard.
 pub struct ClickHouseFormatEncoder<F> {
     inner: Inner<F>,
 }
@@ -125,27 +127,27 @@ where
 ///
 /// A row carries no column names, so its fields must follow the order of the
 /// insert column list. `#[derive(ClickHouseRow)]` generates a list that does
-/// (see the crate docs). On each pipeline thread's first record the encoder
-/// checks the row's fields against that list and the live table's types.
+/// (see the crate docs). The encoder checks the row's fields against that list
+/// and the live table's types, each on the first record that shows its type.
 #[derive(Debug)]
 pub struct ClickHouseRowBinaryEncoder<F> {
     expected: Arc<RowSchema>,
     /// False only for [`Self::unchecked`]; a clone starts from it.
     check: bool,
-    checked: bool,
+    row: RowCheck,
     _row: PhantomData<fn(F)>,
 }
 
 impl<F> ClickHouseRowBinaryEncoder<F> {
-    /// An encoder that validates the row struct against `expected` on the
-    /// first record it encodes. Steady-state cost after the first record is
-    /// one predictable branch.
+    /// An encoder that validates the row struct against `expected` as its
+    /// records show each type. Once they have shown them all, the check is one
+    /// predictable branch.
     #[must_use]
     pub(crate) fn new(expected: Arc<RowSchema>) -> Self {
         ClickHouseRowBinaryEncoder {
             expected,
             check: true,
-            checked: false,
+            row: RowCheck::new(true),
             _row: PhantomData,
         }
     }
@@ -157,13 +159,13 @@ impl<F> ClickHouseRowBinaryEncoder<F> {
     #[must_use]
     pub fn from_columns(specs: &[(&str, &str)]) -> Self {
         Self::new(Arc::new(RowSchema::from_columns(
-            schema::Wire::RowBinary,
+            crate::schema::Wire::RowBinary,
             "<static schema>",
             specs,
         )))
     }
 
-    /// An encoder that skips the first-record check, for the encode
+    /// An encoder that skips the row check, for the encode
     /// benchmarks, whose subject is the steady-state row loop.
     #[cfg(feature = "testing")]
     #[doc(hidden)]
@@ -172,7 +174,7 @@ impl<F> ClickHouseRowBinaryEncoder<F> {
         ClickHouseRowBinaryEncoder {
             expected: Arc::new(RowSchema::empty()),
             check: false,
-            checked: true,
+            row: RowCheck::new(false),
             _row: PhantomData,
         }
     }
@@ -180,12 +182,12 @@ impl<F> ClickHouseRowBinaryEncoder<F> {
 
 impl<F> Clone for ClickHouseRowBinaryEncoder<F> {
     fn clone(&self) -> Self {
-        // Each pipeline thread's clone re-validates its own first record:
-        // the check is cheap, and threads must not race a shared flag.
+        // Each pipeline thread's clone validates its own records: the check is
+        // cheap, and threads must not race a shared shape.
         ClickHouseRowBinaryEncoder {
             expected: Arc::clone(&self.expected),
             check: self.check,
-            checked: !self.check,
+            row: RowCheck::new(self.check),
             _row: PhantomData,
         }
     }
@@ -201,15 +203,7 @@ where
         rec: &Record<F::Rec<'buf>>,
         buf: &mut BytesMut,
     ) -> Result<(), SinkError> {
-        if !self.checked {
-            let fields = schema::probe::probe_row(&rec.payload).map_err(|e| {
-                SinkError::fatal(format!(
-                    "schema validation could not probe the row struct: {e}"
-                ))
-            })?;
-            schema::check_first_record(&self.expected, &fields)?;
-            self.checked = true;
-        }
+        self.row.check(&self.expected, &rec.payload)?;
         rowbinary::serialize_row(&rec.payload, buf).map_err(|e| {
             let reason = format!("rowbinary encoding failed: {e}");
             match e {
@@ -317,7 +311,9 @@ mod tests {
         let reason = err.reason();
         assert_eq!(err.class(), ErrorClass::Fatal);
         assert!(
-            reason.contains("could not probe the row struct"),
+            reason.ends_with(
+                "could not probe the row struct: type has no RowBinary representation: char"
+            ),
             "{reason}"
         );
     }
@@ -635,7 +631,7 @@ mod tests {
         });
     }
 
-    /// The first-record check refuses a skipped field even when the fields
+    /// The row check refuses a skipped field even when the fields
     /// that are left match the columns.
     #[test]
     fn a_field_skipped_on_the_first_record_fails_the_check() {

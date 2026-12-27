@@ -379,3 +379,91 @@ async fn schema_validation_first_record_scenarios() {
         assert_eq!(stored, (10, 20), "{format}");
     }
 }
+
+/// The server stores an empty value and the filled ones after it, and a value
+/// of the wrong scale is refused before it is sent, whichever record holds the
+/// first one.
+#[tokio::test]
+#[ignore = "requires Docker"]
+async fn a_column_is_checked_on_the_first_record_that_fills_it() {
+    use spate_clickhouse::Decimal64;
+    use spate_core::error::ErrorClass;
+
+    #[derive(Clone, Serialize, ClickHouseRow)]
+    struct Prices<const SCALE: u32> {
+        id: u64,
+        price: Option<Decimal64<SCALE>>,
+        history: Vec<Option<Decimal64<SCALE>>>,
+    }
+    fn empty<const SCALE: u32>() -> Prices<SCALE> {
+        Prices {
+            id: 1,
+            price: None,
+            history: vec![],
+        }
+    }
+
+    let srv = Server::start_bare().await;
+    for format in ["rowbinary", "native"] {
+        let table = format!("prices_{format}");
+        srv.admin
+            .query(&format!(
+                "CREATE TABLE {table} (id UInt64, price Nullable(Decimal(18, 2)), \
+                 history Array(Nullable(Decimal(18, 2)))) ENGINE = MergeTree ORDER BY id"
+            ))
+            .execute()
+            .await
+            .expect("ddl");
+        let login = credentials("default");
+        let options = format!("format: {format}");
+
+        let sink = sink_with::<Owned<Prices<2>>>(&srv.url, &table, &login, &options).await;
+        let filled = Prices {
+            id: 2,
+            price: Some(Decimal64(123_456)),
+            history: vec![None, Some(Decimal64(50))],
+        };
+        let mut encoder = sink.encoder::<Owned<Prices<2>>>();
+        let batch = encode_native_batch(&mut encoder, vec![empty(), filled], &table)
+            .expect("the filled row matches");
+        sink.writer
+            .write_batch(&sink.endpoints[0][0], &batch)
+            .await
+            .expect("write");
+        let stored: Vec<(u64, String, String)> = srv
+            .admin
+            .query(&format!(
+                "SELECT id, toString(price), toString(history) FROM {table} ORDER BY id"
+            ))
+            .fetch_all::<(u64, Option<String>, String)>()
+            .await
+            .expect("read back")
+            .into_iter()
+            .map(|(id, price, history)| (id, price.unwrap_or("NULL".into()), history))
+            .collect();
+        assert_eq!(
+            stored,
+            [
+                (1, "NULL".into(), "[]".into()),
+                (2, "1234.56".into(), "[NULL,0.5]".into()),
+            ],
+            "{format}"
+        );
+
+        let wrong_price = Prices {
+            price: Some(Decimal64(12_345_600)),
+            ..empty()
+        };
+        let wrong_history = Prices {
+            history: vec![Some(Decimal64(12_345_600))],
+            ..empty()
+        };
+        for wrong in [wrong_price, wrong_history] {
+            let sink = sink_with::<Owned<Prices<4>>>(&srv.url, &table, &login, &options).await;
+            let mut encoder = sink.encoder::<Owned<Prices<4>>>();
+            let err = encode_native_batch(&mut encoder, vec![empty(), wrong], &table)
+                .expect_err("the scale is wrong");
+            assert_eq!(err.class(), ErrorClass::Fatal, "{format}: {err}");
+        }
+    }
+}

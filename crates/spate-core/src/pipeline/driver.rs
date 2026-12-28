@@ -883,9 +883,9 @@ fn park_until_shutdown<L: SourceLane>(
             .pop_front()
             .map_or_else(|| control.recv_timeout(Duration::from_millis(50)), Ok);
         match next {
-            // A lane assigned in the fatal→shutdown race: accept and drop
-            // it; the failure is already latched, nothing polls it again.
-            Ok(ThreadControl::AddLane { lane, .. }) => drop_guarded(lane),
+            // Nothing polls the lane. It is kept because a revocation that
+            // names it waits for an arrival.
+            Ok(ThreadControl::AddLane { lane, .. }) => lanes.queue.push_back(Box::new(lane)),
             Ok(ThreadControl::StopLanes {
                 lanes: stop,
                 barrier,
@@ -1061,8 +1061,9 @@ impl Drop for FailOnPanic {
 /// resume cursor until the batch completes or is abandoned for replay.
 ///
 /// A blocked batch is abandoned once `shutdown` is set. A batch held as not
-/// ready is also abandoned once a revocation takes its partition, and the
-/// thread serves its other control messages during the hold. A batch blocked
+/// ready is also abandoned once a revocation takes its partition, or once a
+/// flush served during the hold panics. The thread serves its other control
+/// messages during the hold. A batch blocked
 /// on capacity does neither, because the drain's flush waits on the same full
 /// queue.
 ///
@@ -1128,7 +1129,13 @@ fn drive_batch<L: SourceLane>(
                         params,
                         stop_clock,
                     );
-                    revoked.then_some("revocation")
+                    if chain.is_dropped() {
+                        // The flush has reported its panic. Another push would
+                        // report it again.
+                        Some("a panic")
+                    } else {
+                        revoked.then_some("revocation")
+                    }
                 } else {
                     None
                 };
@@ -2692,15 +2699,92 @@ mod tests {
     /// sent later.
     #[test]
     fn a_panic_in_a_shutdown_is_reported_before_the_arrival() {
-        let lanes = vec![PanickingLane::new(0, Some(PanicIn::Drop))];
-        let run = Panicking::start(ChainMode::Ok, AN_HOUR, lanes);
-        assert!(run.shut_down().wait(HANG), "no arrival");
-        let reported = run.driver.events.try_recv();
+        let Setup {
+            mut ctx,
+            driver,
+            clock,
+            _receivers,
+            ..
+        } = Setup::new(Duration::from_millis(1), ChainMode::Ok, AN_HOUR, AN_HOUR);
+        // Holds no event, so the thread stays in its send until the report is
+        // taken.
+        let (events, reports) = crossbeam_channel::bounded(0);
+        ctx.events = events;
+        let barrier = DrainBarrier::new(1);
+        for msg in [
+            ThreadControl::AddLane {
+                lane: PanickingLane::new(0, Some(PanicIn::Drop)),
+                gate: None,
+            },
+            ThreadControl::Shutdown {
+                barrier: barrier.clone(),
+                deadline: clock.now(),
+            },
+        ] {
+            driver.control.send(msg).unwrap();
+        }
+        let thread = crate::task::spawn_thread("driver-panic", move || run_driver(ctx)).unwrap();
+        let mut sending = crossbeam_channel::Select::new();
+        sending.recv(&reports);
+        sending.ready_timeout(HANG).expect("the thread reports");
+        let arrivals_owed = barrier.remaining();
+        let report = reports.recv_timeout(HANG);
         assert!(
-            matches!(reported, Ok(DriverEvent::Fatal { .. })),
-            "{reported:?}"
+            matches!(report, Ok(DriverEvent::Fatal { .. })),
+            "{report:?}"
         );
+        assert_eq!(arrivals_owed, 1, "arrived before the report");
+        assert!(barrier.wait(HANG), "no arrival");
+        assert_eq!(thread.join().unwrap(), DriverExit::Failed);
+    }
+
+    /// A chain that panics in a flush served during a hold is reported once.
+    #[test]
+    fn a_panic_in_a_flush_during_a_hold_is_reported_once() {
+        let answers = Arc::new(AtomicUsize::new(0));
+        let mode = ChainMode::NotReady {
+            answers: Arc::clone(&answers),
+            end: Arc::new(Mutex::new(Some(HoldEnd::PanicOnFlush))),
+        };
+        let (ack, _acks) = crate::checkpoint::AckRef::test_pair();
+        let mut held = PanickingLane::new(0, None);
+        held.ack = Some(ack);
+        let run = Panicking::start(mode, AN_HOUR, vec![held]);
+        wait_until(HANG, "the hold", || answers.load(Ordering::Relaxed) > 0);
+        run.send(ThreadControl::FlushNow);
+        assert_eq!(
+            run.reported(),
+            "operator chain panicked: the chain panicked in a flush"
+        );
+        assert!(run.shut_down().wait(HANG), "no arrival");
         assert_eq!(run.thread.join().unwrap(), DriverExit::Failed);
+        assert_eq!(run.driver.events.try_iter().count(), 0);
+    }
+
+    /// A push on a chain that panicked fails with the panic's error, so its
+    /// batch is not taken as pushed.
+    #[test]
+    fn a_push_on_a_chain_that_panicked_is_fatal() {
+        let chain = FakeChain {
+            shared: Arc::new(ChainShared::default()),
+            log: Arc::new(Mutex::new(SourceLog::default())),
+            mode: ChainMode::PanicOnFlush,
+            batches_seen: 0,
+        };
+        let mut chain = GuardedChain::new(Box::new(chain), 0);
+        assert!(matches!(chain.flush(), PushOutcome::Fatal(_)));
+        let (ack, _acks) = crate::checkpoint::AckRef::test_pair();
+        let mut batch = OnePayload {
+            ack: &ack,
+            taken: false,
+        };
+        let PushOutcome::Fatal(error) = chain.push_batch(&mut batch, 0) else {
+            panic!("a dropped chain takes no batch");
+        };
+        assert_eq!(
+            error.reason,
+            "operator chain panicked: the chain panicked in a flush"
+        );
     }
 
     /// A thread whose `Shutdown` flush panics ends as failed.

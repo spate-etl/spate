@@ -11470,6 +11470,21 @@ fn a_revocation_of_a_lane_whose_poll_panicked_is_answered() {
     assert_eq!(failure_of(h).1, LANE_POLL_PANIC);
 }
 
+/// A revocation is answered for a lane that the thread is assigned and has not
+/// taken in when it panics.
+#[test]
+fn a_revocation_of_a_lane_assigned_before_a_panic_is_answered() {
+    let (h, _clock) = start_for_a_panic(ok_chain, vec![lane(0, 0, &[])]);
+    let go = hold_next_poll(&h);
+    h.shared.lock().unwrap().panicking_polls.insert(LaneId(0));
+    let script = |event| h.script.lock().unwrap().push_back(event);
+    script(Script::Add(vec![lane(2, 2, &[])]));
+    script(Script::Revoke(vec![LaneId(2)]));
+    wait_for_revocation_wait(&h);
+    go.send(()).unwrap();
+    assert_eq!(failure_of(h).1, LANE_POLL_PANIC);
+}
+
 /// A lane that panics as a revocation or a stop drops it fails the run, and
 /// the thread still arrives at the barrier.
 #[test]

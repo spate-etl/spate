@@ -720,6 +720,8 @@ pub(crate) enum HoldEnd {
     Fatal,
     /// The push panics.
     Panic,
+    /// The next flush panics. The pushes stay not ready.
+    PanicOnFlush,
 }
 
 pub(crate) enum ChainMode {
@@ -811,7 +813,7 @@ impl RunnableChain for FakeChain {
             ChainMode::NotReady { answers, end } => {
                 let end = *end.lock().unwrap();
                 match end {
-                    None => {
+                    None | Some(HoldEnd::PanicOnFlush) => {
                         answers.fetch_add(1, Ordering::Relaxed);
                         return PushOutcome::Blocked {
                             resume_at: from,
@@ -862,8 +864,10 @@ impl RunnableChain for FakeChain {
     fn flush(&mut self) -> PushOutcome {
         self.shared.flushes.fetch_add(1, Ordering::Relaxed);
         self.log.lock().unwrap().log.push("flush".into());
+        let hold_panics = matches!(&self.mode, ChainMode::NotReady { end, .. }
+            if matches!(*end.lock().unwrap(), Some(HoldEnd::PanicOnFlush)));
         assert!(
-            !matches!(self.mode, ChainMode::PanicOnFlush),
+            !matches!(self.mode, ChainMode::PanicOnFlush) && !hold_panics,
             "the chain panicked in a flush"
         );
         let every_other = matches!(&self.mode, ChainMode::BlockEveryOtherFlush(blocked) if !blocked.fetch_xor(true, Ordering::Relaxed));

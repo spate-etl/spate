@@ -115,7 +115,7 @@ rules [Spell a login `username` and `password`][login] and
   `Secret` from the start.
 - [ADR-0126](0126-a-connection-is-a-named-store.md) puts each connection's
   credentials in a store, where this rule types them.
-- [Building a vendor client](../user-guide/06-extending/vendor-clients.mdx#redaction)
+- [Building a vendor client](../user/06-extending/vendor-clients.mdx#redaction)
   shows a connector author how to hold a credential.
 - [#2699](https://github.com/spate-etl/spate/issues/2699) reads a credential
   from a mounted file, and

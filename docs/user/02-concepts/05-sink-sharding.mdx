@@ -1,0 +1,215 @@
+---
+description: "How the terminal stage routes records to sink shards, the two router tiers, and why hot shards are unavoidable."
+---
+
+# Sink sharding
+
+The sink is partitioned into **shards**, and the chain's terminal stage
+sends every record to exactly one of them. Sharding is how a single pipeline
+process fans writes across a cluster: more shards means more concurrent
+insert streams, and, where it matters, a record's shard can be made to
+match where the destination itself expects that record to live.
+
+## What a shard is
+
+A shard is one lane of the sink's write topology, identified by an index in
+`0..num_shards`. That index is a single identity threaded end to end:
+
+```text
+ shard i  =  the i-th entry in the sink config  (config order is the contract)
+          =  one shard worker task on the I/O runtime
+          =  one endpoint (or replica set) it writes to
+          =  one dedup-token namespace
+```
+
+The route → encode → queue path and the per-shard workers that drain those
+queues are the terminal stage in [Architecture](01-architecture.mdx). Because
+the index means the same thing everywhere, shard `i` is the config's `i`-th
+entry, the `i`-th worker, and the `i`-th endpoint. Reordering the list
+re-homes data.
+
+A connector that mirrors an external cluster's placement can check the order
+at startup and refuse a store it contradicts, as the
+[ClickHouse `distributed` block](../04-connectors/sinks/clickhouse/distributed-parity.mdx)
+does. Where nothing can check it, the ordering is the deployment's to get
+right.
+
+## Routing happens once, at the terminal stage
+
+Routing is not a pipeline operator. It runs exactly once, per emitted record,
+at the chain's terminal `.sink(...)` stage, after every `map` / `filter` /
+`flat_map`, and strictly **before** the record is encoded to wire format. The
+router sees the record exactly as the encoder will.
+
+The record-aware tier depends on that "per emitted record, post-transform"
+timing. A `flat_map` that explodes one source record into many children gives
+every child the **same** `RecordMeta` as its parent (the ack fan-out relies on
+this; see [Delivery guarantees](02-delivery-guarantees.mdx)). So a router that
+reads only metadata necessarily colocates all children of one parent on one
+shard. To route those children independently, the router has to look at each
+child's own payload.
+
+## Two router tiers
+
+One builder seam accepts either tier, and a router implements exactly one.
+
+- **Meta-only** — `ShardRouter`, routing on `RecordMeta` alone (key hash,
+  source partition). The default `KeyHashRouter` lives here: it routes by the
+  record's key hash and falls back to a stable per-partition hash for keyless
+  records, keeping a partition's keyless records together and the
+  distribution stable.
+- **Record-aware** — `RecordRouter<F>`, routing on the payload itself. It
+  applies where shard affinity derives from a field of the terminal
+  record type (matching a destination cluster's own sharding expression, for
+  instance), or where `flat_map` children have to be routed by their own
+  fields.
+
+The record-aware trait mirrors the chunk encoder's family-generic shape. The
+definition is quoted here to be read rather than run:
+
+```rust
+pub trait RecordRouter<F: RecFamily>: Send + Sync {
+    fn route_record<'buf>(&self, rec: &Record<F::Rec<'buf>>, num_shards: usize) -> usize;
+}
+```
+
+An implementation over the owned family `Owned<Vec<u8>>` comes from the router
+half of
+[`custom_source_sink.rs`](repo:crates/spate/examples/custom_source_sink.rs), a
+generator source feeding a stdout sink that needs no infrastructure and runs
+with `cargo run -p spate --example custom_source_sink`. The chain there explodes
+each upload into its order lines, so the placement of one upload's children is
+the case the record-aware tier exists for:
+
+```rust file=crates/spate/examples/custom_source_sink.rs region=router
+```
+
+The spelled-out FNV-1a avoids `DefaultHasher`, which is seeded and whose
+output is not guaranteed stable across releases, so two processes given the
+same record can disagree about where it belongs.
+
+Every `ShardRouter` is automatically a `RecordRouter` for every family
+through a blanket bridge, so meta-only routers plug into the same seam
+unchanged. The bridge is also why a router implements **one** tier and not
+both; implementing both is a coherence overlap the compiler rejects.
+
+:::note
+Routers are on the per-record hot path: pure, cheap, no I/O, no blocking,
+and no per-call allocation. A stateful strategy (a weights table, a
+counter) holds its state behind `&self` and interior mutability.
+:::
+
+## Backpressure: one slow shard pauses the pipeline
+
+Shards do not share a queue. Each has its own bounded chunk queue between the
+pipeline threads and its worker. When one shard's destination slows down, its
+queue fills, and the terminal stage's `try_send` for that shard starts
+failing, which pauses the source lanes rather than blocking them (the source
+never blocks on a channel send). So a single saturated shard back-pressures
+the **whole** pipeline.
+
+This is deliberate: bounded memory over unbounded buffering. The alternative,
+letting healthy shards race ahead while one shard's backlog grows without
+limit, trades a bounded, observable slowdown for an unbounded memory leak
+and an ever-widening watermark gap. See [Backpressure](03-backpressure.mdx)
+for the pause/resume machinery and the sizing rule.
+
+### When every replica of a shard is unhealthy
+
+If no replica has a closed circuit breaker, there is nowhere to write. New
+attempts **park** until the earliest of these:
+
+1. the next half-open probe window,
+2. an in-flight probe reporting its result,
+3. a re-check heartbeat, clamped to `[100ms, 30s]`.
+
+The second exists because a shard whose every replica is *already* probing has
+no next window to wait for. Without it, such a shard would wait out the
+heartbeat despite an answer being seconds away. The heartbeat itself is a
+backstop against a wake that never arrives, not the recovery path; a shard
+woken by it has something else wrong with it.
+
+Parked attempts **hold their in-flight permits**, which is how the stall
+reaches the source: intake blocks, the queue fills, and lanes pause. The
+shard reports `spate_sink_shard_healthy == 0` throughout. With a bounded
+`retry.max_attempts` the batch instead fails and replays after restart. The
+watermark stalls either way.
+
+## The honest part: hot shards
+
+**A hot shard is the data's shape, not the router's choice.** Any router
+that gives a key stable shard affinity sends every record for a hot key to
+the same shard. Where one key (or a handful) dominates the volume, that shard
+runs hot, and no router setting fixes it, because affinity makes the skew
+*irreducible*.
+
+The responses that remain:
+
+- **Choosing a high-cardinality routing key.** Skew comes from few, heavy key
+  values. A key with many roughly-even values spreads naturally; a low-
+  cardinality key (a region code, a status flag) concentrates.
+- **Watching the skew.** It is already observable per shard via
+  `spate_sink_records_total{shard}` and `spate_sink_bytes_total{shard}`. A
+  persistent imbalance across shard labels is a hot shard (see
+  [Metrics](../07-reference/metrics.md)).
+- **Resharding deliberately.** Adding or removing shards changes `num_shards`
+  and therefore reshuffles which shard each key maps to. It rebalances, but
+  it is a topology change and not a live knob; it re-homes keys, with the
+  consequences below.
+
+Routing runs after transform, per lane, so the hot path stays spread across
+pipeline threads and CPU is not the bottleneck. What a hot shard costs is the
+one shard's write throughput, and the pipeline-wide backpressure it induces.
+
+## Deterministic routing is a correctness requirement
+
+The router must be a pure function of the record: the same record routes to
+the same shard on every *processing*, across restarts, rebalances, and
+replays. These guarantees depend on it:
+
+- **Duplicates must colocate to be collapsible.** At-least-once delivery
+  means a reprocessed record lands again, and it lands in a new batch with a
+  new dedup token, so no dedup window catches it (see
+  [Delivery guarantees](02-delivery-guarantees.mdx)). What absorbs those
+  duplicates is a destination-side collapse pattern (last-write-wins on a
+  key), and collapse works **within one shard's table**, absorbing only a
+  duplicate that lands on the same shard as the original. A nondeterministic
+  router scatters a key's duplicates across shards, where nothing ever
+  collapses them.
+- **Reads must find a key where the routing function says it lives.**
+  Anything that maps a key to a location at read time (a read pruned to one
+  shard through a parity router, a per-shard dedup query) assumes every record
+  for that key sits on the shard the function names. One
+  nondeterministically-placed record is invisible to such reads.
+
+The dedup token's own role is narrower than either of these: a token
+deduplicates **same-batch retries** within one shard's replica set. A sealed
+batch is bound to one shard's worker and retried under one token (routing
+runs strictly before batches are sealed and never re-runs for a retry), so
+tokens need no help from the router. *Reprocessing*, which tokens do not
+cover, is what makes deterministic placement a correctness requirement.
+
+As a corollary, any change that re-homes keys to different shards (a
+resharding, a weight change, a routing-key change) is **not** covered by
+the collapse mechanism. Rows already written stay where they are; nothing
+merges across shards, so the old shard's copies are never absorbed. Unpruned
+reads return both homes' rows indefinitely, while pruned reads see only the
+new home. Re-homing needs a deliberate migration: backfill or rebuild the
+moved keys' rows, or delete the old copies. It does not settle on its own.
+A plain restart with an unchanged topology is the benign case:
+replayed records re-route to the **same** shard, where the collapse pattern
+absorbs them.
+
+## Further reading
+
+- [ClickHouse Distributed parity](../04-connectors/sinks/clickhouse/distributed-parity.mdx)
+  — making the router's placement bit-for-bit identical to the destination
+  cluster's own sharding expression, so cluster reads can prune shards.
+- [ADR-0006](../../adr/0006-per-shard-sink-workers.md) — the reasoning behind
+  the routing seam, the two tiers, and the shard-worker model.
+- [Metrics](../07-reference/metrics.md) — the shard-labeled sink metrics that
+  make skew and per-shard throughput visible.
+- [Backpressure](03-backpressure.mdx) — how one saturated shard pauses the
+  source, and the budget that keeps it bounded.
+- [Delivery guarantees](02-delivery-guarantees.mdx) — the token and replay
+  semantics this page's determinism rule builds on.

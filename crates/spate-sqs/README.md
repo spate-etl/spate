@@ -92,13 +92,13 @@ dead-letter queue it cannot read or that keeps messages no longer than the
 queue, and a queue of the two that does not report its message counts. With no identity key set, credentials come from the AWS SDK's default provider chain.
 
 The
-[Configuration section of the SQS feed page](https://spate.kainth.dev/docs/user-guide/connectors/feeds/sqs#configuration)
+[Configuration section of the SQS feed page](https://spate.kainth.dev/docs/user/connectors/feeds/sqs#configuration)
 has the full key table, and
-[The `sqs` store](https://spate.kainth.dev/docs/user-guide/connectors/feeds/sqs#the-sqs-store)
+[The `sqs` store](https://spate.kainth.dev/docs/user/connectors/feeds/sqs#the-sqs-store)
 the store's.
-[Startup checks](https://spate.kainth.dev/docs/user-guide/connectors/feeds/sqs#startup-checks)
+[Startup checks](https://spate.kainth.dev/docs/user/connectors/feeds/sqs#startup-checks)
 lists the queue checks connect runs, and
-[Security](https://spate.kainth.dev/docs/user-guide/connectors/feeds/sqs#security-credentials-permissions-and-tls)
+[Security](https://spate.kainth.dev/docs/user/connectors/feeds/sqs#security-credentials-permissions-and-tls)
 lists the IAM actions a worker needs.
 
 ## Delivery
@@ -118,10 +118,10 @@ time.
   delete not sent by then leaves its unit to return at its deadline, at most one
   visibility period after its last extension, and be read again.
 
-[Stop](https://spate.kainth.dev/docs/user-guide/connectors/feeds/sqs#stop) on
+[Stop](https://spate.kainth.dev/docs/user/connectors/feeds/sqs#stop) on
 the SQS feed page covers each case. The
-[Work feed](https://spate.kainth.dev/docs/user-guide/concepts/work-feed) and
-[Delivery guarantees](https://spate.kainth.dev/docs/user-guide/concepts/delivery-guarantees)
+[Work feed](https://spate.kainth.dev/docs/user/concepts/work-feed) and
+[Delivery guarantees](https://spate.kainth.dev/docs/user/concepts/delivery-guarantees)
 pages cover the framework's side.
 
 ## Unit lifecycle
@@ -149,10 +149,10 @@ A batch of deletes or fails that fails transiently is sent again, backing off
 from 200 ms up to 5 s, until the earliest deadline among its units. Each wait
 is drawn at random between 80% and 100% of its step, so feeds that fail
 together spread their retries.
-[Visibility and renewal](https://spate.kainth.dev/docs/user-guide/connectors/feeds/sqs#visibility-and-renewal),
-[Failing a unit](https://spate.kainth.dev/docs/user-guide/connectors/feeds/sqs#failing-a-unit)
+[Visibility and renewal](https://spate.kainth.dev/docs/user/connectors/feeds/sqs#visibility-and-renewal),
+[Failing a unit](https://spate.kainth.dev/docs/user/connectors/feeds/sqs#failing-a-unit)
 and
-[Redrive](https://spate.kainth.dev/docs/user-guide/connectors/feeds/sqs#redrive)
+[Redrive](https://spate.kainth.dev/docs/user/connectors/feeds/sqs#redrive)
 cover each step.
 
 ## Pairs with
@@ -176,9 +176,9 @@ cover each step.
   stalled, and storage notifications on the queue keep the window from closing.
   Give each bounded job a queue and a dead-letter queue of its own.
 
-[Ending a bounded job](https://spate.kainth.dev/docs/user-guide/connectors/feeds/sqs#ending-a-bounded-job)
+[Ending a bounded job](https://spate.kainth.dev/docs/user/connectors/feeds/sqs#ending-a-bounded-job)
 covers the depth reads, and the
-[S3 source page](https://spate.kainth.dev/docs/user-guide/connectors/sources/s3#how-a-bounded-job-ends)
+[S3 source page](https://spate.kainth.dev/docs/user/connectors/sources/s3#how-a-bounded-job-ends)
 states when a worker ends the job.
 
 ## Sharp edges
@@ -186,29 +186,29 @@ states when a worker ends the job.
 - **The startup checks run only at connect.** A redrive policy removed, or a
   dead-letter queue's retention shortened, while the pipeline runs goes
   unnoticed. See
-  [Startup checks](https://spate.kainth.dev/docs/user-guide/connectors/feeds/sqs#startup-checks).
+  [Startup checks](https://spate.kainth.dev/docs/user/connectors/feeds/sqs#startup-checks).
 - **The end check reads the dead-letter queue only after the window.** SQS
   counts a message's retention from its first send. A unit moved to the
   dead-letter queue earlier in the job and deleted there at the end of that
   retention leaves nothing for the end check to find, and the job ends
   completed. While the unit is there, `spate_feed_dead_letter_units` counts it.
   See
-  [Ending a bounded job](https://spate.kainth.dev/docs/user-guide/connectors/feeds/sqs#ending-a-bounded-job).
+  [Ending a bounded job](https://spate.kainth.dev/docs/user/connectors/feeds/sqs#ending-a-bounded-job).
 - **`checkpoint.drain_timeout` must be more than `5s`.** Startup refuses `5s` or
   less with this feed, because the source stops reading 5 seconds before
   the drain deadline to hand its units back. See
-  [Stop](https://spate.kainth.dev/docs/user-guide/connectors/feeds/sqs#stop).
+  [Stop](https://spate.kainth.dev/docs/user/connectors/feeds/sqs#stop).
 - **A unit is held for at most 12 hours less 30 seconds from its receive.** Its
   visibility then lapses, and SQS hands it to a reader again. A unit less than
   one renewal period from its lapse when the reader asks for it is dropped
   unread. See
-  [The 12-hour hold](https://spate.kainth.dev/docs/user-guide/connectors/feeds/sqs#the-12-hour-hold).
+  [The 12-hour hold](https://spate.kainth.dev/docs/user/connectors/feeds/sqs#the-12-hour-hold).
 
 ## Metrics
 
 The feed's own families, prefixed `spate_sqs_feed_`, are listed with their
 labels in the
-[Metrics section of the SQS feed page](https://spate.kainth.dev/docs/user-guide/connectors/feeds/sqs#metrics).
+[Metrics section of the SQS feed page](https://spate.kainth.dev/docs/user/connectors/feeds/sqs#metrics).
 They are registered when the runtime starts the pipeline, so a feed handed to a
 source directly counts nothing. The runtime also records the calls a source
 makes on the feed under the framework's `spate_feed_*` families.
@@ -217,7 +217,7 @@ makes on the feed under the framework's `spate_feed_*` families.
 
 - [`spate`](https://crates.io/crates/spate) — the facade an application depends
   on, with the Cargo snippet.
-- [SQS feed page](https://spate.kainth.dev/docs/user-guide/connectors/feeds/sqs)
+- [SQS feed page](https://spate.kainth.dev/docs/user/connectors/feeds/sqs)
   — every key, the IAM actions, the startup checks, redriving dead-lettered
   units, cost per request and the metric families.
 - [API documentation on docs.rs](https://docs.rs/spate-sqs) — `SqsFeed`,

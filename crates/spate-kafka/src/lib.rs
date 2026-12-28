@@ -85,7 +85,7 @@
 //! stay out of public signatures so `rdkafka` major bumps are not breaking
 //! changes here (INV-6; ADR-0011).
 //!
-//! [the metrics reference]: https://spate.kainth.dev/docs/METRICS
+//! [the metrics reference]: https://spate.kainth.dev/docs/user/reference/metrics
 
 #[cfg(feature = "testing")]
 #[doc(hidden)]

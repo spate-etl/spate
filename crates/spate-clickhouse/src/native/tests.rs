@@ -407,7 +407,7 @@ fn array_of_lowcardinality_puts_dictionary_prefix_before_offsets() {
 }
 
 // These tests hold the Native column of the matrix in
-// docs/user-guide/04-connectors/sinks/clickhouse/column-types.mdx. A type
+// docs/user/04-connectors/sinks/clickhouse/column-types.mdx. A type
 // moving between them is a page edit as well as a code change.
 
 #[test]

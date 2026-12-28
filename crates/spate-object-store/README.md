@@ -94,9 +94,9 @@ their defaults.
   `S3Source::new` takes the store as an `S3StoreConfig`.
 
 The
-[Configuration section of the S3 source page](https://spate.kainth.dev/docs/user-guide/connectors/sources/s3#configuration)
+[Configuration section of the S3 source page](https://spate.kainth.dev/docs/user/connectors/sources/s3#configuration)
 has the full key table and the validation rules.
-[Reading from a feed](https://spate.kainth.dev/docs/user-guide/connectors/sources/s3#reading-from-a-feed)
+[Reading from a feed](https://spate.kainth.dev/docs/user/connectors/sources/s3#reading-from-a-feed)
 covers the `feed:` section, the lister run and storage notifications.
 
 ## Parallelism
@@ -114,17 +114,17 @@ from at `INFO` when it opens.
 
 A lane is polled only by the pipeline thread that owns it, so decode parallelism
 is `min(lanes, pipeline.threads)`. The
-[architecture page](https://spate.kainth.dev/docs/user-guide/concepts/architecture#lane-count-is-read-concurrency-not-decode-parallelism)
+[architecture page](https://spate.kainth.dev/docs/user/concepts/architecture#lane-count-is-read-concurrency-not-decode-parallelism)
 explains why. The default of two lanes per thread gives each thread a second
 lane to read while the first opens its next object.
-[Sizing units against `pipeline.threads`](https://spate.kainth.dev/docs/user-guide/connectors/sources/s3#sizing-units-against-pipelinethreads)
+[Sizing units against `pipeline.threads`](https://spate.kainth.dev/docs/user/connectors/sources/s3#sizing-units-against-pipelinethreads)
 covers how the unit count spreads the work across threads.
 
 An object above `split_target_bytes` is cut into byte ranges, one unit each,
 only when it is uncompressed, has an ETag, and the framer declares a resync
 delimiter. The ranges of one object are read in parallel, so the object's
 records arrive in no fixed order.
-[Large objects and byte ranges](https://spate.kainth.dev/docs/user-guide/connectors/sources/s3#large-objects-and-byte-ranges)
+[Large objects and byte ranges](https://spate.kainth.dev/docs/user/connectors/sources/s3#large-objects-and-byte-ranges)
 lists every condition.
 
 Every worker of a pipeline reads the same durable feed, and the feed hands each
@@ -137,7 +137,7 @@ storage notifications or code.
 On the ETag-pinned path, a lane holds at most three GET windows of about
 `prefetch_bytes` each when every window spans at least four chunks, as it does
 at the defaults. Framing and decoded records take memory on top.
-[Read parallelism](https://spate.kainth.dev/docs/user-guide/connectors/sources/s3#read-parallelism)
+[Read parallelism](https://spate.kainth.dev/docs/user/connectors/sources/s3#read-parallelism)
 has the sizing.
 
 ## Buckets and object keys
@@ -145,7 +145,7 @@ has the sizing.
 Each record reports the key of the object it was read from, and the bucket the
 source's `url` names, as attributes, which a chain reads through
 `WithAttributes`. The
-[S3 source page](https://spate.kainth.dev/docs/user-guide/connectors/sources/s3#each-records-bucket-and-object-key)
+[S3 source page](https://spate.kainth.dev/docs/user/connectors/sources/s3#each-records-bucket-and-object-key)
 lists the key each read path reports.
 
 ## Delivery
@@ -190,12 +190,12 @@ ends once every unit is acknowledged or dead-lettered. It exits `Completed`
 with dead letters, which the code that seeded the feed reads from
 `MemoryFeed::dead_letters`. Any other job runs until it is shut down.
 
-[How a bounded job ends](https://spate.kainth.dev/docs/user-guide/connectors/sources/s3#how-a-bounded-job-ends)
+[How a bounded job ends](https://spate.kainth.dev/docs/user/connectors/sources/s3#how-a-bounded-job-ends)
 and
-[Object errors fail the unit](https://spate.kainth.dev/docs/user-guide/connectors/sources/s3#object-errors-fail-the-unit)
+[Object errors fail the unit](https://spate.kainth.dev/docs/user/connectors/sources/s3#object-errors-fail-the-unit)
 on the S3 source page give the detail. The
-[Work feed](https://spate.kainth.dev/docs/user-guide/concepts/work-feed) and
-[Delivery guarantees](https://spate.kainth.dev/docs/user-guide/concepts/delivery-guarantees)
+[Work feed](https://spate.kainth.dev/docs/user/concepts/work-feed) and
+[Delivery guarantees](https://spate.kainth.dev/docs/user/concepts/delivery-guarantees)
 pages cover the framework's side.
 
 ## Sharp edges
@@ -203,31 +203,31 @@ pages cover the framework's side.
 - **A framer with no resync delimiter reads every object whole.** A format such
   as CSV with quoted line feeds or a header declares none, so no object is cut
   into byte ranges, and the source logs that at `INFO` when it opens. See
-  [Decoding records](https://spate.kainth.dev/docs/user-guide/connectors/sources/s3#decoding-records).
+  [Decoding records](https://spate.kainth.dev/docs/user/connectors/sources/s3#decoding-records).
 - **The job fingerprint holds `split_target_bytes` as a byte count.** The count
   enters it as a number of bytes, so a worker set to `64MB` is refused at
   startup against a lister on the `64MiB` default. See
-  [Configuration](https://spate.kainth.dev/docs/user-guide/connectors/sources/s3#configuration).
+  [Configuration](https://spate.kainth.dev/docs/user/connectors/sources/s3#configuration).
 - **Credentials come from environment variables.** For `s3://`, the client reads
   the standard AWS variables. They cover EKS Pod Identity, IRSA, ECS task roles
   and EC2 instance metadata. It reads no profile file and no SSO cache. The
   store's `Debug` output does not print `object_store` values, and the
   source's prints the `url` with its userinfo, query and fragment redacted. See
-  [Security](https://spate.kainth.dev/docs/user-guide/connectors/sources/s3#security-credentials-and-region).
+  [Security](https://spate.kainth.dev/docs/user/connectors/sources/s3#security-credentials-and-region).
 - **A listing and a notification for one object read it twice.** Their units
   carry different ids, and the source reads each unit in full. A bucket that
   sends its notifications both straight to the queue and through EventBridge
   has each object read twice the same way. A bounded job's
   feed should carry no storage notifications, and nothing checks that. See
-  [How a bounded job ends](https://spate.kainth.dev/docs/user-guide/connectors/sources/s3#how-a-bounded-job-ends).
+  [How a bounded job ends](https://spate.kainth.dev/docs/user/connectors/sources/s3#how-a-bounded-job-ends).
 - **An overwrite can be dropped at the re-enqueue cap.** A notification unit
   that has been re-enqueued as many times as the feed's `attempt_cap`, 10 when
   unset, is acknowledged on its next overwrite with no re-enqueue, and the
   source logs a `WARN`. See
-  [Reading a notification's object](https://spate.kainth.dev/docs/user-guide/connectors/sources/s3#reading-a-notifications-object).
+  [Reading a notification's object](https://spate.kainth.dev/docs/user/connectors/sources/s3#reading-a-notifications-object).
 - **The lister lists the prefix once.** A key written after its listing is not
   part of the job. See
-  [Unit identity and drift](https://spate.kainth.dev/docs/user-guide/connectors/sources/s3#unit-identity-and-drift).
+  [Unit identity and drift](https://spate.kainth.dev/docs/user/connectors/sources/s3#unit-identity-and-drift).
 - **An object with no ETag is read in one streamed GET.** The response stays
   open while the sink is slow, and a break mid-object fails the unit. Stores
   normally report an ETag. A notification record, a listing from an
@@ -237,7 +237,7 @@ pages cover the framework's side.
 
 The source's own families, all prefixed `spate_s3_source_`, are listed with
 their labels in the
-[Metrics section of the S3 source page](https://spate.kainth.dev/docs/user-guide/connectors/sources/s3#metrics).
+[Metrics section of the S3 source page](https://spate.kainth.dev/docs/user/connectors/sources/s3#metrics).
 
 ## Dependencies
 
@@ -255,7 +255,7 @@ crate's hidden items, which are outside semver.
 
 - [`spate`](https://crates.io/crates/spate) — the facade an application depends
   on, with the Cargo snippet.
-- [S3 source page](https://spate.kainth.dev/docs/user-guide/connectors/sources/s3)
+- [S3 source page](https://spate.kainth.dev/docs/user/connectors/sources/s3)
   — every key, the feed path, the stores CI runs against and the metric
   families.
 - [API documentation on docs.rs](https://docs.rs/spate-object-store) — the

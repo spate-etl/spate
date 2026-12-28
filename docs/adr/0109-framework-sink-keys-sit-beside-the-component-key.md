@@ -121,5 +121,5 @@ shard, gave 11.24M and 10.84M rows/s. 64 KiB × 8 slots, 512 KiB per shard, gave
   pull request that closed #2325 (ClickHouse).
 - Deriving a queue size when `queue` is unset is
   [#2354](https://github.com/spate-etl/spate/issues/2354).
-- [The sink section](../user-guide/07-reference/configuration.mdx#sink-section)
+- [The sink section](../user/07-reference/configuration.mdx#sink-section)
   in the configuration reference.

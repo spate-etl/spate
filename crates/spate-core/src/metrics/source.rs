@@ -6,7 +6,7 @@
 //! control plane, so a partition whose lag has never been measured is absent
 //! rather than a `0` that reads as "caught up".
 //!
-//! [the metrics reference]: https://spate.kainth.dev/docs/METRICS
+//! [the metrics reference]: https://spate.kainth.dev/docs/user/reference/metrics
 
 use super::MetricsError;
 use super::labels::{ComponentLabels, ErrorClassCounters, OwnedGauge, PartitionGauges};

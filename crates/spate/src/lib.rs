@@ -27,14 +27,14 @@
 //! | `datagen-apache-avro` | Avro payloads from [`datagen`] instead of JSON (implies `datagen`) |
 //! | `tls-roots` | The loader in [`tls`]: the trust roots a TLS client in a third-party connector verifies servers against, from the system trust store and a `root_ca` file, how a reqwest-based client takes them, and whether an endpoint is `https://`. `tls::TlsSection`, the `tls:` key itself, is there without the feature |
 //!
-//! [Kafka security section]: https://spate.kainth.dev/docs/user-guide/connectors/sources/kafka#security-tls-mtls-sasl
+//! [Kafka security section]: https://spate.kainth.dev/docs/user/connectors/sources/kafka#security-tls-mtls-sasl
 //!
 //! # Anatomy of a pipeline
 //!
 //! One process runs one pipeline (the [user guide] carries the full
 //! architecture and its rationale):
 //!
-//! [user guide]: https://spate.kainth.dev/docs/user-guide/
+//! [user guide]: https://spate.kainth.dev/docs/user/
 //!
 //! ```text
 //!                     ┌───────────────────────────────────────────────┐
@@ -125,7 +125,7 @@
 //! - Testing your pipelines: the `spate-test` crate (in-memory sources and
 //!   sinks with scripting handles).
 //!
-//! [the metrics reference]: https://spate.kainth.dev/docs/METRICS
+//! [the metrics reference]: https://spate.kainth.dev/docs/user/reference/metrics
 
 pub use spate_core::*;
 

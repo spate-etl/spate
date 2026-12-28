@@ -62,13 +62,13 @@ builds one from a config in code, and
 builds one from the section.
 
 The
-[Configuration section of the JSON format page](https://spate.kainth.dev/docs/user-guide/connectors/formats/json#configuration)
+[Configuration section of the JSON format page](https://spate.kainth.dev/docs/user/connectors/formats/json#configuration)
 has the full key table.
 
 Only reading uses `on_error` and `reject_duplicate_keys`. `encoder()` refuses
 either key when it is set away from its default, whatever section the format
 was built from. The
-[Writing JSON section](https://spate.kainth.dev/docs/user-guide/connectors/formats/json#writing-json)
+[Writing JSON section](https://spate.kainth.dev/docs/user/connectors/formats/json#writing-json)
 covers the encoder.
 
 ## Framings
@@ -99,7 +99,7 @@ payload, and under it the deserializer refuses `Lines` and `Array` when the
 pipeline starts, so the run returns an error before the source opens. A source
 that hands over whole payloads, such as the Kafka source, leaves the framing set
 on the format in force.
-[Framing vs deserialization](https://spate.kainth.dev/docs/user-guide/connectors/formats#framing-vs-deserialization)
+[Framing vs deserialization](https://spate.kainth.dev/docs/user/connectors/formats#framing-vs-deserialization)
 explains the split.
 
 ## Errors
@@ -134,9 +134,9 @@ the chain's `Skip` policy drops, and never see these drops, because the decode
 call succeeds.
 
 The
-[Error handling section of the JSON format page](https://spate.kainth.dev/docs/user-guide/connectors/formats/json#error-handling)
+[Error handling section of the JSON format page](https://spate.kainth.dev/docs/user/connectors/formats/json#error-handling)
 and the
-[record-level policy](https://spate.kainth.dev/docs/user-guide/concepts/error-handling#record-level-policy-skip-or-fail--nothing-else)
+[record-level policy](https://spate.kainth.dev/docs/user/concepts/error-handling#record-level-policy-skip-or-fail--nothing-else)
 cover both policies.
 
 ## Sharp edges
@@ -145,22 +145,22 @@ cover both policies.
   `Skip` policy, one bad record drops its whole payload. Set
   `with_deser_error_policy(ErrorPolicy::Fail)` for a bad record to stop the pipeline.
   See
-  [Error handling](https://spate.kainth.dev/docs/user-guide/connectors/formats/json#error-handling).
+  [Error handling](https://spate.kainth.dev/docs/user/connectors/formats/json#error-handling).
 - **`json-arbitrary-precision` is crate-wide.** Cargo unifies the `serde_json`
   feature across the dependency graph, and it interacts with
   `#[serde(flatten)]`, `#[serde(untagged)]` and `RawValue`. See
-  [Fidelity & features](https://spate.kainth.dev/docs/user-guide/connectors/formats/json#fidelity--features).
+  [Fidelity & features](https://spate.kainth.dev/docs/user/connectors/formats/json#fidelity--features).
 - **`with_simd_json` is a different parser and serializer.** The three
   `serde_json` features do not apply to it, and the two parsers differ on some
   numbers and on nesting limits. The duplicate-key check always runs on
   `serde_json`. The encoder writes an `f32` as the `f64` it widens to, and
   writes a `RawValue` wrong with no error. See
-  [Backends](https://spate.kainth.dev/docs/user-guide/connectors/formats/json#backends).
+  [Backends](https://spate.kainth.dev/docs/user/connectors/formats/json#backends).
 
 ## Metrics
 
 The
-[Metrics section of the JSON format page](https://spate.kainth.dev/docs/user-guide/connectors/formats/json#metrics)
+[Metrics section of the JSON format page](https://spate.kainth.dev/docs/user/connectors/formats/json#metrics)
 lists the crate's drop counter and the framework's deserializer families, with
 their labels.
 
@@ -168,7 +168,7 @@ their labels.
 
 - [`spate`](https://crates.io/crates/spate) — the facade an application depends
   on, with the Cargo snippet.
-- [JSON format page](https://spate.kainth.dev/docs/user-guide/connectors/formats/json)
+- [JSON format page](https://spate.kainth.dev/docs/user/connectors/formats/json)
   — every key, the framings, both backends and the metric family.
 - [API documentation on docs.rs](https://docs.rs/spate-json) — the format hub,
   both deserializers, the config types and the framer factory.
@@ -180,7 +180,7 @@ their labels.
   — the JSON framer factory wired into the S3 source over a staged local
   directory
   (`cargo run -p spate --features s3,json --example s3_backfill`).
-- [Decoding records](https://spate.kainth.dev/docs/user-guide/connectors/sources/s3#decoding-records)
+- [Decoding records](https://spate.kainth.dev/docs/user/connectors/sources/s3#decoding-records)
   — how the S3 source runs a format's framer.
 - [Examples index](https://github.com/spate-etl/spate/blob/main/crates/spate/examples/README.md)
   — every example, with the features and infrastructure each needs.

@@ -106,5 +106,5 @@ own cases, and nothing checks a new connector against the rule.
   this generalizes.
 - [ADR-0046](0046-fatal-deserializer-error-outside-the-record-policy.md) — how
   a deserializer reports a fatal failure.
-- [Securing connections](../user-guide/03-guides/securing-connections.mdx) —
+- [Securing connections](../user/03-guides/securing-connections.mdx) —
   what each class of failure does at runtime.

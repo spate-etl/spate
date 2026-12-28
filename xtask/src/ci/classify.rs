@@ -599,7 +599,7 @@ mod tests {
 
     #[test]
     fn documentation_needs_no_build() {
-        let out = run(&["docs/METRICS.md", ".github/labels.yml"]);
+        let out = run(&["docs/user/07-reference/metrics.md", ".github/labels.yml"]);
         assert!(!out.rust, "prose compiles nothing");
         assert!(!out.fuzz);
         assert!(out.container_pkgs.is_empty());
@@ -620,7 +620,7 @@ mod tests {
     /// selects the Rust jobs and nothing tied to a crate.
     #[test]
     fn the_invariants_select_the_rust_jobs() {
-        let out = run(&["docs/INVARIANTS.md"]);
+        let out = run(&["docs/developer/invariants.md"]);
         assert!(out.rust);
         assert!(out.site);
         assert!(out.container_pkgs.is_empty());
@@ -714,7 +714,11 @@ mod tests {
 
     #[test]
     fn documentation_moves_no_published_api() {
-        assert!(run(&["docs/INVARIANTS.md"]).semver_pkgs.is_empty());
+        assert!(
+            run(&["docs/developer/invariants.md"])
+                .semver_pkgs
+                .is_empty()
+        );
     }
 
     #[test]

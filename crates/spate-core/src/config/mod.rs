@@ -433,7 +433,7 @@ pub struct AdminSection {
     /// and the scraper reach it. [`crate::admin`] states the limits it holds
     /// against any client.
     ///
-    /// [mon]: https://spate.kainth.dev/docs/user-guide/deployment/monitoring
+    /// [mon]: https://spate.kainth.dev/docs/user/deployment/monitoring
     #[serde(deserialize_with = "listen_or_none")]
     pub listen: Option<SocketAddr>,
 }

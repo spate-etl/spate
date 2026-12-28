@@ -18,11 +18,11 @@ record's object key never reached the deserializer or the operators after it.
 every source built outside the workspace.
 
 The shape had to serve deserializers that are connector-neutral, keep the
-payload `Copy` and borrowed for one batch
-([ADR-0013](0013-zero-copy-seam.md)), keep every public type `spate-core`'s own
-([INV-6](../INVARIANTS.md#inv-6)), and add nothing per record for a pipeline
-that reads no attribute. Reading a Kafka message's headers makes the client
-parse them, with a few allocations per message and one per header.
+payload `Copy` and borrowed for one batch ([ADR-0013](0013-zero-copy-seam.md)),
+keep every public type `spate-core`'s own
+([INV-6](../developer/invariants.md#inv-6)), and add nothing per record for a
+pipeline that reads no attribute. Reading a Kafka message's headers makes the
+client parse them, with a few allocations per message and one per header.
 
 ## Considered options
 
@@ -144,9 +144,9 @@ instructions per record over base, and its `headers` case counted the same as
 - Landed in #2500 (the core types and `WithAttributes`), #2504 (Kafka headers
   and topic) and #2505 (the S3 object key), for #2088.
 - [ADR-0013](0013-zero-copy-seam.md) — the borrowed batch the handle lives in.
-- [INV-6](../INVARIANTS.md#inv-6) — which types may appear in `spate-core`'s
-  public API.
-- [Custom sources](../user-guide/06-extending/custom-source.mdx#report-what-the-source-knows-about-a-payload)
+- [INV-6](../developer/invariants.md#inv-6) — which types may appear in
+  `spate-core`'s public API.
+- [Custom sources](../user/06-extending/custom-source.mdx#report-what-the-source-knows-about-a-payload)
   — how a source reports attributes.
-- [Custom operators](../user-guide/06-extending/custom-operators.mdx#read-a-payloads-headers-with-withattributes)
+- [Custom operators](../user/06-extending/custom-operators.mdx#read-a-payloads-headers-with-withattributes)
   — how a chain reads them.

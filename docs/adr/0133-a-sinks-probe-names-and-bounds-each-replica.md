@@ -105,5 +105,5 @@ A const assert in `crates/spate-core/src/sink/mod.rs` holds
   [#2806](https://github.com/spate-etl/spate/issues/2806).
 - [ADR-0134](0134-a-sink-reads-ready-by-shard-and-its-check-fails-the-run-only-on-a-change.md)
   bounds the ClickHouse re-read, which this probe does not run.
-- [Custom sinks](../user-guide/06-extending/custom-sink.mdx)
+- [Custom sinks](../user/06-extending/custom-sink.mdx)
   describes `endpoint_probe` and its labels.

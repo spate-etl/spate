@@ -134,7 +134,7 @@ drive the mocks with.
 
 ## Documentation
 
-- [Testing pipelines](https://spate.kainth.dev/docs/user-guide/guides/testing-pipelines)
+- [Testing pipelines](https://spate.kainth.dev/docs/user/guides/testing-pipelines)
   — the guide to testing a whole pipeline with these mocks.
 - [`memory_pipeline.rs`](https://github.com/spate-etl/spate/blob/main/crates/spate/examples/memory_pipeline.rs)
   — a compiled example that builds a pipeline in memory, drives records through

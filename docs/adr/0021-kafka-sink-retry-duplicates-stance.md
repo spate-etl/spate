@@ -75,5 +75,5 @@ misclassification bounded rather than infinite.
 - Landed in `6af6861` (#24).
 - [ADR-0002](0002-at-least-once-delivery.md) — the guarantee that makes replay
   the preferred direction.
-- [Kafka sink](../user-guide/04-connectors/sinks/kafka/README.mdx) — the
+- [Kafka sink](../user/04-connectors/sinks/kafka/README.mdx) — the
   duplicate window as an operator needs to understand it.

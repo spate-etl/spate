@@ -48,7 +48,7 @@ Where a page needs a signature, link to the rustdoc.
 
 ### Keep each page to one purpose
 
-The `user-guide/` tree maps to Diátaxis.
+The `docs/user/` tree maps to Diátaxis.
 Keep each page in exactly one quadrant:
 
 | Directory | Quadrant | Contains | Does not contain |
@@ -68,7 +68,7 @@ Keep each page in exactly one quadrant:
 
 ### Group connectors by role
 
-Connectors live under `docs/user-guide/04-connectors/`, grouped by role:
+Connectors live under `docs/user/04-connectors/`, grouped by role:
 
 ```text
 04-connectors/
@@ -96,12 +96,12 @@ Connectors live under `docs/user-guide/04-connectors/`, grouped by role:
 
 ### Build a connector page from the template
 
-Copy [`04-connectors/_template.mdx`](repo:docs/user-guide/04-connectors/_template.mdx), and keep its headings in their order.
+Copy [`04-connectors/_template.mdx`](repo:docs/user/04-connectors/_template.mdx), and keep its headings in their order.
 The template is normative for a connector page's contents, and states each rule beside the section it governs.
 
 ### Keep the configuration appendix flat
 
-[The configuration appendix](../user-guide/07-reference/configuration.mdx) is one flat, exhaustive table of every configuration key.
+[The configuration appendix](../user/07-reference/configuration.mdx) is one flat, exhaustive table of every configuration key.
 It is reference only.
 A walkthrough goes in `03-guides/configuring-pipelines.mdx`.
 
@@ -135,9 +135,9 @@ Content that would be identical on several pages lives once, and the other pages
 Framework prose does not describe a vendor.
 The docs have two layers, and prose must not cross from the first into the second:
 
-- **Framework pages** are everything under `docs/user-guide/` except `04-connectors/**`.
+- **Framework pages** are everything under `docs/user/` except `04-connectors/**`.
   They describe the framework, which has no vendors in it.
-- **Connector pages** are `docs/user-guide/04-connectors/**`.
+- **Connector pages** are `docs/user/04-connectors/**`.
   They describe one connector each.
 
 **Why:** the code already enforces this boundary.
@@ -178,7 +178,7 @@ That happened to the librdkafka prefetch guidance.
 ### Take framework terms from the glossary
 
 The glossary is the register of framework vocabulary.
-If no neutral term exists for what you need to say, add one to [the glossary](../user-guide/07-reference/glossary.mdx), and leave the vendor's word out.
+If no neutral term exists for what you need to say, add one to [the glossary](../user/07-reference/glossary.mdx), and leave the vendor's word out.
 
 ### Point to connector specifics with one block
 
@@ -211,11 +211,12 @@ Each exemption is a decision, and nothing else is exempt:
 | --- | --- | --- |
 | `01-getting-started/**` | A tutorial must be concrete, because a reader cannot follow an abstract pipeline. | Declares its stack in the first paragraph. |
 | `06-extending/**` | Teaching someone to write a connector needs a real one to point at. | Shipped connectors appear as marked worked references (`worked reference: [spate-kafka/src/metrics.rs](repo:crates/spate-kafka/src/metrics.rs)`), never as the normative prose. |
-| Index pages: `04-connectors/README.mdx`, the role card indexes, `user-guide/README.mdx`, `07-reference/README.mdx`, the appendix's component mapping table | Indexing connectors and crates by name is their entire job. | Name and one-line summary; no behavior. |
+| Index pages: `04-connectors/README.mdx`, the role card indexes, `docs/user/README.mdx`, `07-reference/README.mdx`, the appendix's component mapping table | Indexing connectors and crates by name is their entire job. | Name and one-line summary; no behavior. |
 | `03-guides/securing-connections.mdx` | It is the security hub, and a hub's content *is* the per-connector matrix. | Matrix rows and the framework-wide model. The mechanism lives on each connector page. |
+| `07-reference/metrics.md` | A metrics reference lists the families each connector registers, and the values a label takes. | The connector table and example label values. The prose follows the rule. |
 | `07-reference/glossary.mdx` | Definitions need anchors. | The mapping line above, nothing looser. |
 
-`docs/adr/` sits outside `user-guide/` and outside this rule, because a decision about a connector cannot be stated in neutral vocabulary without becoming a different decision.
+`docs/adr/` sits outside `docs/user/` and outside this rule, because a decision about a connector cannot be stated in neutral vocabulary without becoming a different decision.
 
 ## Write the page
 
@@ -326,7 +327,7 @@ A Default cell takes exactly three forms, no others, on a connector page and in 
 | `none` | Optional, unset by default. |
 
 Never put prose in the cell ("framework defaults", "unset").
-If the default is owned elsewhere, say so in the Description and link to [`#sink-pool`](../user-guide/07-reference/configuration.mdx#sink-pool).
+If the default is owned elsewhere, say so in the Description and link to [`#sink-pool`](../user/07-reference/configuration.mdx#sink-pool).
 
 A key whose default is an empty map or list takes the backticked literal (`` `{}` ``, `` `[]` ``), and never `none`.
 
@@ -449,7 +450,7 @@ Never write "here", "this page" or "see this" as a link.
 The words under the link say what is on the other side, so the link still works when a skimming reader meets it out of context.
 
 A path is not a name.
-`[docs/METRICS.md](…)` labels a link with a file location, where "Metrics" would say what the reader gets.
+`[docs/user/07-reference/metrics.md](…)` labels a link with a file location, where "Metrics" would say what the reader gets.
 
 ### Link a page by its relative path
 
@@ -504,8 +505,12 @@ Review holds the absence of `title:`.
 ### Redirect the old URL of a moved page
 
 A URL comes from the page's path, so moving or renaming a page changes it.
-Add a `{ from, to }` entry to the `clientRedirects` plugin in `website/docusaurus.config.ts` for every moved page.
-That plugin only registers under `CI=true`, so test redirects that way.
+Add a `{from, to}` entry for every moved page to `moved` in `website/src/plugins/redirects/redirects.js`.
+For a moved directory, add one entry to `directories`, and list the pages it had.
+
+The build writes those entries to `_redirects`, and the host answers each old address with a 301.
+The build fails when an old address leads to no page, or when a redirect would hide a page.
+`docusaurus serve` ignores the file, and `npx wrangler@4 dev` in `website/` applies it.
 
 ## Build the site before you push
 

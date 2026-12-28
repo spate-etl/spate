@@ -82,5 +82,5 @@ the store is checked by review, under the store rule in
   code, and a sink's own wire format in its body.
 - [ADR-0126](0126-a-connection-is-a-named-store.md) is the store decision this
   extends to the encoder block.
-- [The configuration reference](../user-guide/07-reference/configuration.mdx#encoder)
+- [The configuration reference](../user/07-reference/configuration.mdx#encoder)
   states the rules.

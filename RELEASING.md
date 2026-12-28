@@ -19,7 +19,7 @@ sibling with `=`, so the workspace version is the only number. One tag
 single commit carrying every generated artifact.
 
 Pre-1.0, **a breaking change ships in a minor bump**.
-[Compatibility](docs/user-guide/07-reference/compatibility.mdx) says which
+[Compatibility](docs/user/07-reference/compatibility.mdx) says which
 changes are breaking. Cargo treats `0.x`
 minors as incompatible, so `0.2 -> 0.3` is the breaking step and `0.2.0 ->
 0.2.1` must not be. An MSRV move is a minor bump for the same reason: the
@@ -299,7 +299,7 @@ gh release download vX.Y.Z --pattern SHA256SUMS
 gh release verify-asset vX.Y.Z SHA256SUMS
 
 # The site serves the new snippets once the dispatched deploy finishes.
-curl -s https://spate.kainth.dev/docs/user-guide/getting-started/installation \
+curl -s https://spate.kainth.dev/docs/user/getting-started/installation \
   | grep -o 'version = "X.Y"'
 ```
 

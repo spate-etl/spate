@@ -73,4 +73,4 @@ thread joined. Measured by a rig this repository no longer carries.
 - Landed in `6af6861` (#24).
 - [ADR-0018](0018-kafka-sink-forced-durability.md) — why returning `Ok` can be
   treated as durable at all.
-- [Kafka sink](../user-guide/04-connectors/sinks/kafka/README.mdx).
+- [Kafka sink](../user/04-connectors/sinks/kafka/README.mdx).

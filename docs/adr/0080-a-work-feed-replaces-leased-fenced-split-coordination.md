@@ -224,5 +224,5 @@ and NATS ran without TLS inside the VPC. The Kafka arm at N=8 ran once.
   exception to the delete-revision rule.
 - [ADR-0066](0066-a-feed-trait-replaces-the-split-coordination-traits.md) — the
   feed trait.
-- [Work feed](../user-guide/02-concepts/09-work-feed.mdx) — the ack rule and
+- [Work feed](../user/02-concepts/09-work-feed.mdx) — the ack rule and
   redelivery as the user guide states them.

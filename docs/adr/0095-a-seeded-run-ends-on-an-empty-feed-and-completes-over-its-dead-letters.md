@@ -97,5 +97,5 @@ checks that a caller reads the dead-letter list.
 - Landed in the pull request that closed #1472.
 - [ADR-0076](0076-a-bounded-job-on-a-feed-ends-on-an-empty-feed-and-a-checked-dead-letter-destination.md)
   — the end rule and the `Stalled` rule this record narrows.
-- [S3 source](../user-guide/04-connectors/sources/s3/README.mdx#a-run-on-a-seeded-feed)
+- [S3 source](../user/04-connectors/sources/s3/README.mdx#a-run-on-a-seeded-feed)
   — how a seeded run behaves.

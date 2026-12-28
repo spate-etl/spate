@@ -142,5 +142,5 @@ the one exception, counted in a metric.
   record narrows, and its consequence on ambiguous scope.
 - [ADR-0072](0072-missed-storage-notifications-are-not-reconciled-by-re-listing.md)
   — why a notification the store never sent is not recovered by re-listing.
-- [Reading a notification's object](../user-guide/04-connectors/sources/s3/README.mdx#reading-a-notifications-object)
+- [Reading a notification's object](../user/04-connectors/sources/s3/README.mdx#reading-a-notifications-object)
   — the behavior on the S3 source page.

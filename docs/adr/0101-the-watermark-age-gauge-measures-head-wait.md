@@ -86,5 +86,5 @@ and `a_pending_head_neither_turns_liveness_nor_counts_as_a_stall` in
 - Landed in the pull request that closes #1028.
 - [ADR-0002](0002-at-least-once-delivery.md) accepts a watermark stalled behind
   a failed batch as the failure mode.
-- [Monitoring](../user-guide/05-deployment/monitoring.mdx) gives the alert, and
-  [Metrics](../METRICS.md) describes the gauge.
+- [Monitoring](../user/05-deployment/monitoring.mdx) gives the alert, and
+  [Metrics](../user/07-reference/metrics.md) describes the gauge.

@@ -395,7 +395,7 @@ fn launch_inner(
 ) -> Launched {
     let mut config = PipelineConfig::from_str(yaml).expect("config parses");
     // Every launch gets its own pipeline name. Metric gauge series have a
-    // single live owner per process (`docs/METRICS.md`, "Series ownership")
+    // single live owner per process (`docs/user/07-reference/metrics.md`, "Series ownership")
     // and the pipeline name is part of every key, so two launches of one
     // config (tests running concurrently in a `cargo test` process, or a
     // multi-instance test running two workers in-process) would collide.

@@ -80,7 +80,7 @@ call each other directly, with no dispatch between them
 ([ADR-0004](/docs/adr/static-operator-chain)). The encoded rows then go into the
 queue of the shard they belong to, so 32 pipeline threads feed one sink without
 a record ever being serialized between operators. [The architecture
-page](/docs/user-guide/concepts/architecture) has the thread model in full.
+page](/docs/user/concepts/architecture) has the thread model in full.
 
 ## Moving the column pivot off ClickHouse
 
@@ -94,7 +94,7 @@ encodes columnar blocks on the pipeline threads, which scale with the client
 machine, and ClickHouse receives them ready to write. On a development laptop
 against an idle, single-threaded ClickHouse 25.6 server, that cut server CPU end
 to end by 70%, at about twice the encode CPU per row on the client. The [Native
-format page](/docs/user-guide/connectors/sinks/clickhouse/native-format) has the
+format page](/docs/user/connectors/sinks/clickhouse/native-format) has the
 measurement and when the trade pays.
 
 ## Compression on the pipeline threads
@@ -150,5 +150,5 @@ number comes from the system being measured. Every arm's configuration is in the
 behind each setting. If an arm is configured badly, that is a bug, and I want
 the pull request.
 
-The [quickstart](/docs/user-guide/getting-started/quickstart) runs a whole
+The [quickstart](/docs/user/getting-started/quickstart) runs a whole
 pipeline in memory in five minutes, with no broker and no warehouse.

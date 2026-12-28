@@ -111,5 +111,5 @@ container, the difference is 5.1%.
   may borrow from.
 - [ADR-0119](0119-the-builder-is-the-only-public-assembly-path.md) — the
   builder as the only public assembly path.
-- [Custom operators](../user-guide/06-extending/custom-operators.mdx) — writing
+- [Custom operators](../user/06-extending/custom-operators.mdx) — writing
   a stage.

@@ -73,4 +73,4 @@ quarantined, so the `Stalled` outcome cannot be skipped.
 - Landed in `84e1583` (#49).
 - [ADR-0027](0027-split-delivery-attempts-and-quarantine.md) — the attempt
   counting and quarantine this feeds.
-- [S3 source](../user-guide/04-connectors/sources/s3/README.mdx).
+- [S3 source](../user/04-connectors/sources/s3/README.mdx).

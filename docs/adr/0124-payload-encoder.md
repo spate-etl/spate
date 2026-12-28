@@ -75,5 +75,5 @@ a `SinkError`, so it has no handle to a key, a header or a runtime.
   [#2641](https://github.com/spate-etl/spate/issues/2641).
 - [ADR-0006](0006-per-shard-sink-workers.md) splits a sink into the encoder on
   pipeline threads and the writer on shard workers.
-- [The v1 contracts](../user-guide/06-extending/contracts.mdx#sinks) state the
+- [The v1 contracts](../user/06-extending/contracts.mdx#sinks) state the
   trait for connector authors.

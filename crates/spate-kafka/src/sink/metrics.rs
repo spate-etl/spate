@@ -28,7 +28,7 @@
 //! cross-series operator). Windows that sampled nothing publish no series
 //! (a `0` would read as "no latency" rather than "no data").
 //!
-//! [the metrics reference]: https://spate.kainth.dev/docs/METRICS
+//! [the metrics reference]: https://spate.kainth.dev/docs/user/reference/metrics
 
 use crate::metrics::{
     BROKER_REQ_TIMEOUTS_TOTAL, BROKER_RTT_AVG_SECONDS, BROKER_RTT_P99_SECONDS,

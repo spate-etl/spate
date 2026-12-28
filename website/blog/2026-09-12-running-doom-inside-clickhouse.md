@@ -394,5 +394,5 @@ second one is the kind I would never find by looking.
 *I build [spate](https://github.com/spate-etl/spate), an open-source streaming
 ETL framework in Rust, and a ClickHouse sink is one of the things it ships.
 ClickDOOM is what I do with ClickHouse when nobody is watching. The [user
-guide](/docs/user-guide/) is the place to start if the day job is more your
+guide](/docs/user/) is the place to start if the day job is more your
 thing.*

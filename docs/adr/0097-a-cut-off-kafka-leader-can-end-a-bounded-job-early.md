@@ -94,7 +94,7 @@ or after a crash.
 ## More information
 
 - Landed with the pull request that closes #1767.
-- [Kafka feed: A broker cut off from its cluster](../user-guide/04-connectors/feeds/kafka/README.mdx#a-broker-cut-off-from-its-cluster)
+- [Kafka feed: A broker cut off from its cluster](../user/04-connectors/feeds/kafka/README.mdx#a-broker-cut-off-from-its-cluster)
   states the behaviour.
 - [ADR-0094](0094-a-kafka-feed-reads-its-end-at-the-high-watermark.md) sets the
   level the depth client lists ends at. Either level gives the same stale end.

@@ -203,7 +203,7 @@ pub struct KafkaSourceConfig {
     /// [`validate`](Self::validate) refuses a non-zero value under 1ms or above
     /// 24h. [The metrics reference] tabulates them under Kafka source.
     ///
-    /// [the metrics reference]: https://spate.kainth.dev/docs/METRICS
+    /// [the metrics reference]: https://spate.kainth.dev/docs/user/reference/metrics
     #[serde(with = "humantime_serde", default = "default_statistics_interval")]
     pub statistics_interval: Duration,
     /// Whether each payload reports its message's headers through its

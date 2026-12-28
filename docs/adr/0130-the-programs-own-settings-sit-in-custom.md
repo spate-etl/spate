@@ -85,7 +85,7 @@ tag-to-constructor registry.
 
 - Landed in the pull request that closes
   [#2570](https://github.com/spate-etl/spate/issues/2570).
-- [Configuring pipelines](../user-guide/03-guides/configuring-pipelines.mdx#custom)
+- [Configuring pipelines](../user/03-guides/configuring-pipelines.mdx#custom)
   shows the section, and
-  [the configuration reference](../user-guide/07-reference/configuration.mdx#custom)
+  [the configuration reference](../user/07-reference/configuration.mdx#custom)
   states its rules.

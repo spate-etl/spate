@@ -104,5 +104,5 @@ no rig.
   primary assembly path.
 - [ADR-0118](0118-admin-server-binds-when-the-pipeline-is-built.md) — the admin
   server binding when the pipeline is built.
-- [Assembling a pipeline](../user-guide/03-guides/assembling-a-pipeline.mdx) —
+- [Assembling a pipeline](../user/03-guides/assembling-a-pipeline.mdx) —
   the builder in use.

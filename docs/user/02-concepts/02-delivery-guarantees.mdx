@@ -1,0 +1,159 @@
+---
+description: "How at-least-once delivery works, from per-batch acknowledgments to watermark commits, and what it does not cover."
+---
+
+# Delivery guarantees
+
+Spate delivers **at-least-once**: a source offset is committed only after
+every record derived from it has been durably written to the sink or
+intentionally dropped. This page explains the machinery that enforces it,
+what happens at the hard moments (rebalances, shutdown, crashes), and what
+at-least-once does *not* give you.
+
+## The ack chain: from record to watermark
+
+**One `AckRef` per source poll batch.** When a lane's poll yields a batch,
+the framework creates a single refcounted acknowledgment state for it;
+every record deserialized from that batch carries a clone. The refcount
+follows the data wherever it goes:
+
+- A record dropped by `filter` (or a Skip policy) resolves its share as
+  success, since an intentional drop must not stall commits.
+- `flat_map` children clone the same ack, so fan-out is covered for free.
+- Routing to multiple outputs clones it per output and merges the worst
+  status.
+
+When the last clone drops, `(partition, seq, status)` flows over an
+**unbounded** channel to the checkpointer, so the ack path can never block
+behind data.
+
+**The contiguity tracker.** The checkpointer (`spate::checkpoint`, a
+synchronous, tokio-free, loom-tested module) keeps, per partition, a ring of
+outstanding batch sequence numbers. It pops the contiguous *acknowledged
+prefix* and advances that partition's committable watermark. Out-of-order
+acks are fine; the watermark only ever covers a gap-free prefix of
+acknowledged data.
+
+**Commit cadence.** Watermarks are stored on advance and committed to the
+source on an interval (`checkpoint.interval`, default 5s). The invariant:
+**never commit past unacknowledged data.** A failed batch stalls its
+partition's watermark rather than being skipped. Watch
+`spate_checkpoint_watermark_age_seconds`, how long a watermark has waited on a
+pending or failed batch and the primary "stuck pipeline" alert
+(see [Monitoring](../05-deployment/monitoring.mdx) and
+[Metrics](../07-reference/metrics.md)).
+
+**Durability is the sink's ack.** The framework defines it as the
+`ShardWriter` returning `Ok` for that sealed batch. Everything upstream (the
+watermark, the commit, the at-least-once claim) is anchored on that return,
+so what a sink must prove before returning `Ok` is the central contract in a
+sink implementation. A synchronous end-to-end server
+acknowledgment and a per-message delivery confirmation are both valid answers;
+a fire-and-forget write is not.
+
+:::note Connector specifics
+What each sink proves before it returns `Ok`:
+[ClickHouse](../04-connectors/sinks/clickhouse/README.mdx#why-direct-to-shard-not-a-distributed-table)
+· [Kafka](../04-connectors/sinks/kafka/README.mdx#how-a-batch-becomes-durable).
+:::
+
+## Teardown can't lose data
+
+Structural contracts guard the seams where acknowledgments travel in
+bulk (encoded chunks, worker ledgers, batch accumulators):
+
+- **Collections fail by default.** Every collection of acks on the sink
+  path delivers only after an explicit durable write; dropped on any other
+  path (a dropped queue, an aborted worker, a runtime shutdown without
+  drain), it *fails* its handles. Teardown therefore stalls watermarks
+  instead of committing unwritten data.
+- **Over-failing is always safe.** A false failure costs a replay; a false
+  success costs data. The framework always chooses replay.
+
+## Assignment changes
+
+When work is revoked from this process, the framework drains the owning
+threads, flushes and acks in-flight data, and commits watermarks
+**synchronously before the revocation completes**, so the next owner resumes
+from a correct position. The checkpointer also fences staleness: a full
+assignment opens a new per-partition *epoch*, an added partition extends the
+current one, and a revoked partition's tracking is dropped on the spot. A
+completion issued under an assignment this process no longer holds is
+discarded rather than advancing a watermark that is no longer its own.
+
+That fence does not rely on the outgoing owner finishing in time, only on it
+being unable to succeed afterwards.
+
+:::note Connector specifics
+How each source is told its assignment changed:
+[Kafka source](../04-connectors/sources/kafka/README.mdx#how-offsets-are-committed)
+· [S3 source](../04-connectors/sources/s3/README.mdx#offsets-progress-resume) ·
+[Datagen source](../04-connectors/sources/datagen/README.mdx#delivery-semantics).
+:::
+
+## Shutdown and crashes
+
+**Graceful (SIGTERM):** the same drain barrier as a full revocation. A source on
+a feed that hands back first finishes the units it holds that it can read by 5s
+before the deadline, and hands back the rest, which another instance reads again
+from its start. Lanes stop, chains flush, sinks force-seal and drain in-flight
+batches under `checkpoint.drain_timeout` (default 25s), then a final synchronous
+commit. If a sink is down at the deadline, the remaining batches are abandoned
+loudly (`spate_sink_abandoned_batches_total` plus a log line) and their offsets
+are *not* committed, so they replay on restart. See
+[Graceful shutdown](../03-guides/graceful-shutdown.mdx).
+
+**Crash (SIGKILL, OOM, panic-and-exit):** nothing was committed past the
+last durable write, so on restart the source resumes from the committed
+watermark and replays everything after it. At-least-once holds; duplicates
+happen. A source with no committed position starts where its connector is
+configured to start. Records before that position are not read.
+
+## The honest part: duplicates and deduplication
+
+At-least-once means duplicates *will* occur. The framework's one contribution
+to narrowing that is the **dedup token**: a deterministic string minted per
+sealed batch and reused unchanged across retries of that batch. A sink whose
+destination supports insert deduplication can hand the token over and make
+same-boundary retries idempotent.
+
+What the token covers, and what it does not:
+
+- **Covered — same-batch retries.** A batch that fails and is retried carries
+  the same token, so the destination can recognize and drop the repeat.
+- **NOT covered — crash replay.** Every token carries an id minted once per
+  process run, so after a restart replayed records carry different tokens.
+  Those rows land twice, and no deduplication window will catch them. Two
+  runs' ids colliding is improbable. Inside the deduplication window, a
+  collision makes the destination discard the later run's rows as repeats.
+
+:::danger
+Nothing in Spate is exactly-once, and no configuration makes it so.
+If a downstream consumer cannot tolerate duplicates, deduplicate at the
+destination or at the query layer.
+:::
+
+So target tables must be designed for replay regardless of what the token
+covers. Whether a destination honors the token at all, and what it must be
+configured to do so, is the sink's business. At least one shipped sink has a
+silent failure mode here, worth reading before going to production.
+
+:::note Connector specifics
+Dedup support, and the configuration it depends on:
+[ClickHouse](../04-connectors/sinks/clickhouse/README.mdx#deduplication-tokens-and-the-window-warning)
+· [Kafka](../04-connectors/sinks/kafka/README.mdx#delivery-semantics).
+:::
+
+## Further reading
+
+- [Writing a sink](../06-extending/custom-sink.mdx) — the `Drop` obligation on
+  anything holding acknowledgment handles for data not yet written.
+- [ADR-0005](../../adr/0005-refcounted-per-batch-acknowledgements.md) — why
+  acknowledgments are refcounted per poll batch, and why the fail-by-default
+  inversion was adopted for collections but rejected for records.
+- [ADR-0002](../../adr/0002-at-least-once-delivery.md) — why the guarantee is
+  at-least-once, and what exactly-once would have cost.
+- [Error handling](04-error-handling.mdx) — what happens to the watermark
+  when records fail.
+- [Testing pipelines](../03-guides/testing-pipelines.mdx) — asserting on
+  committed watermarks with the `spate-test` handles.

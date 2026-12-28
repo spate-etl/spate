@@ -130,5 +130,5 @@ the read on each.
 - Landed in the pull request that closed #1093.
 - [ADR-0054](0054-s3-byte-range-subdivision.md) — the framer's resync
   delimiter, which the fingerprint covers.
-- [S3 source](../user-guide/04-connectors/sources/s3/README.mdx#bounded-jobs-and-the-job-location)
+- [S3 source](../user/04-connectors/sources/s3/README.mdx#bounded-jobs-and-the-job-location)
   — the location, its permissions and the startup checks.

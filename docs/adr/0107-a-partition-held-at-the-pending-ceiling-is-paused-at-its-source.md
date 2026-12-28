@@ -128,6 +128,6 @@ beside it), and the causes and retries in
 
 - Landed in the pull request that added `SourceLane::release_batch`.
 - The behaviour is described in
-  [Backpressure](../user-guide/02-concepts/03-backpressure.mdx#the-checkpoint-ceiling)
+  [Backpressure](../user/02-concepts/03-backpressure.mdx#the-checkpoint-ceiling)
   and, for the Kafka source, in
-  [Pause and resume](../user-guide/04-connectors/sources/kafka/README.mdx#backpressure-pause-and-resume).
+  [Pause and resume](../user/04-connectors/sources/kafka/README.mdx#backpressure-pause-and-resume).

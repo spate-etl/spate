@@ -58,7 +58,7 @@ impl LaneCounters {
     /// once per record; [the metrics reference] puts counter increments on
     /// batch boundaries.
     ///
-    /// [the metrics reference]: https://spate.kainth.dev/docs/METRICS
+    /// [the metrics reference]: https://spate.kainth.dev/docs/user/reference/metrics
     pub(crate) fn add_generated(&self, tally: [u64; 3]) {
         let handles = [
             &self.order_placed,

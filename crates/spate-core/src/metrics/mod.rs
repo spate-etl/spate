@@ -48,7 +48,7 @@
 //! loop only ever touches resolved `Counter`/`Gauge`/`Histogram` handles,
 //! and methods take per-batch aggregates.
 //!
-//! [the metrics reference]: https://spate.kainth.dev/docs/METRICS
+//! [the metrics reference]: https://spate.kainth.dev/docs/user/reference/metrics
 
 mod backpressure;
 mod checkpoint;
@@ -291,7 +291,7 @@ impl MetricsHandle {
 /// when a pipeline goes quiet. A series is released by writing 0 instead; see
 /// `PartitionGauges::retain`.
 ///
-/// [the metrics reference]: https://spate.kainth.dev/docs/METRICS
+/// [the metrics reference]: https://spate.kainth.dev/docs/user/reference/metrics
 fn configured_builder() -> Result<PrometheusBuilder, BuildError> {
     PrometheusBuilder::new()
         .set_buckets_for_metric(

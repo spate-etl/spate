@@ -102,7 +102,7 @@ lower bound.
 - [ADR-0059](0059-final-coordinated-commit-runs-under-one-op-timeout-budget.md)
   — the bounded stop under coordination, superseded by
   [ADR-0066](0066-a-feed-trait-replaces-the-split-coordination-traits.md).
-- [Graceful shutdown](../user-guide/03-guides/graceful-shutdown.mdx#the-drain-choreography),
+- [Graceful shutdown](../user/03-guides/graceful-shutdown.mdx#the-drain-choreography),
   and how each feed stops:
-  [SQS](../user-guide/04-connectors/feeds/sqs/README.mdx#stop) ·
-  [Kafka](../user-guide/04-connectors/feeds/kafka/README.mdx#stop).
+  [SQS](../user/04-connectors/feeds/sqs/README.mdx#stop) ·
+  [Kafka](../user/04-connectors/feeds/kafka/README.mdx#stop).

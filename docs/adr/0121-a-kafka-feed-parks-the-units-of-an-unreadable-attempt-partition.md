@@ -93,5 +93,5 @@ INV-1 states the retention exception. Tests in
 - Landed in the pull request that closes #1258.
 - [ADR-0070](0070-on-kafka-a-units-attempt-is-recorded-before-the-unit-is-read.md)
   records the gate and the cost this decision addresses.
-- [Kafka feed: Backpressure](../user-guide/04-connectors/feeds/kafka/README.mdx#backpressure)
+- [Kafka feed: Backpressure](../user/04-connectors/feeds/kafka/README.mdx#backpressure)
   describes the behavior.

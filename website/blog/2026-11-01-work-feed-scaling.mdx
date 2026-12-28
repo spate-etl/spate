@@ -33,7 +33,7 @@ queue: S3 publishes them to SQS, and Ceph to Kafka. So in 0.4, a lister run will
 publish the prefix's objects to a work feed on SQS or Kafka as units of work,
 and every instance will read its units from the feed directly.
 [ADR-0080](/docs/adr/a-work-feed-replaces-leased-fenced-split-coordination)
-records the decision, and the [work feed](/docs/user-guide/concepts/work-feed)
+records the decision, and the [work feed](/docs/user/concepts/work-feed)
 page describes the model.
 
 The deprecation went out on maintenance grounds, and I wanted to know what the
@@ -196,9 +196,9 @@ pipeline thread.
 Running a job on the feed asks more of you than coordination did.
 
 - You provision the queue or the topics. An [SQS
-  job](/docs/user-guide/connectors/feeds/sqs) needs a standard queue with a
+  job](/docs/user/connectors/feeds/sqs) needs a standard queue with a
   dead-letter queue that keeps its messages longer than the work queue does, and
-  a [Kafka job](/docs/user-guide/connectors/feeds/kafka) needs four topics:
+  a [Kafka job](/docs/user/connectors/feeds/kafka) needs four topics:
   work, retry, dead-letter, and attempt. Spate checks them at startup and
   refuses a setup it cannot run on, and it creates none of them.
 - A bounded job's listing is a run of its own. The lister publishes every unit
@@ -226,5 +226,5 @@ the small-object gap.
 ## Try the work feed
 
 The work feed will ship in 0.4. The S3 source page's [Reading from a
-feed](/docs/user-guide/connectors/sources/s3#reading-from-a-feed) section sets
+feed](/docs/user/connectors/sources/s3#reading-from-a-feed) section sets
 one up.

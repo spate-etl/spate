@@ -60,5 +60,5 @@ policy and it drops nothing.
 ## More information
 
 - Landed in the pull request closing #631.
-- [Error handling](../user-guide/02-concepts/04-error-handling.mdx) — the
+- [Error handling](../user/02-concepts/04-error-handling.mdx) — the
   taxonomy this class sits in.

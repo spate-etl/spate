@@ -77,5 +77,5 @@ reads this block's shape and hands its body to code by claim.
   [#2641](https://github.com/spate-etl/spate/issues/2641).
 - [ADR-0124](0124-payload-encoder.md) is the trait a format implements to
   write a message body.
-- [The configuration reference](../user-guide/07-reference/configuration.mdx#encoder)
+- [The configuration reference](../user/07-reference/configuration.mdx#encoder)
   states the rules.

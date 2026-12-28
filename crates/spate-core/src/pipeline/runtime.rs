@@ -481,7 +481,7 @@ impl<S: Source + 'static> PipelineRuntime<S> {
         let runtime_labels = ComponentLabels::new(pipeline_name.clone(), "runtime", "pipeline");
         // Fallible: a second live pipeline of this name in one process would
         // publish state and lifecycle gauges over this one's (see "Series
-        // ownership" in `docs/METRICS.md`). Refuse to start instead.
+        // ownership" in `docs/user/07-reference/metrics.md`). Refuse to start instead.
         let pipeline_metrics = PipelineMetrics::try_new(&runtime_labels, &self.options.version)?;
         pipeline_metrics.set_state(PipelineState::Starting);
         pipeline_metrics.set_threads(threads);

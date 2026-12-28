@@ -16,7 +16,7 @@ The convention then lists the departures under **Departs:**, with the issue that
 New code follows the convention, never the departure.
 
 These conventions are for the connectors this repository ships.
-A user writing a connector in their own application needs only the contracts in [Extending](../user-guide/06-extending/README.mdx).
+A user writing a connector in their own application needs only the contracts in [Extending](../user/06-extending/README.mdx).
 
 ## Shape its public surface
 
@@ -244,7 +244,7 @@ When a log line renders a client's error itself and the text has no bound, rende
 When a role error holds the client's error in a `ClientError`, the text is already cut, so render the role error with `chain`.
 
 **Why:** the cause then appears once, in the same place for every connector, and a caller decides by `kind()` or `class()` without parsing text.
-[Compatibility](../user-guide/07-reference/compatibility.mdx) says a release keeps the kinds and classes, and can change the text.
+[Compatibility](../user/07-reference/compatibility.mdx) says a release keeps the kinds and classes, and can change the text.
 The source is for logging, and its type can change when Spate updates a client crate.
 
 **Follow:** `chain`, `tls_hint!`, `ClientError`, `cut_text`, `cut_to`, `cut_middle`, `capped_list` and `cut_chain` in [`crates/spate-core/src/error.rs`](repo:crates/spate-core/src/error.rs).
@@ -486,7 +486,7 @@ Name the key that sets a sink's shards `shards`.
 Make it a count in the sink's body when the system has no shard layout of its own, as the Kafka sink does.
 Make it a list in the connector's store when each shard is one of the system's own, as the `clickhouse` store does, so every role that reaches the cluster reads one layout.
 
-**Why:** each shard is one of core's shard workers, the unit that `inflight.max_per_shard` and `spate_sink_shard_healthy` count ([Sink sharding](../user-guide/02-concepts/05-sink-sharding.mdx)).
+**Why:** each shard is one of core's shard workers, the unit that `inflight.max_per_shard` and `spate_sink_shard_healthy` count ([Sink sharding](../user/02-concepts/05-sink-sharding.mdx)).
 
 **Follow:** `shards` in [`crates/spate-kafka/src/sink/config.rs`](repo:crates/spate-kafka/src/sink/config.rs) for a count, and in [`crates/spate-clickhouse/src/store.rs`](repo:crates/spate-clickhouse/src/store.rs) for a list.
 
@@ -544,7 +544,7 @@ A key that begins with a reserved root would put the role's families inside the 
 
 ### Name its metrics
 
-Name each metric family and label key the crate registers by [Instrumenting connectors § Contracts](../user-guide/06-extending/instrumenting-connectors.mdx#contracts).
+Name each metric family and label key the crate registers by [Instrumenting connectors § Contracts](../user/06-extending/instrumenting-connectors.mdx#contracts).
 The framework's own names follow the same rules.
 
 **Why:** a dashboard or alert written against one connector's families then reads the same way against another's.
@@ -599,7 +599,7 @@ For a filled-in example, see [`crates/spate-kafka/Cargo.toml`](repo:crates/spate
 
 Give a connector crate's `README.md` these sections, in this order:
 
-1. `# <crate>`, then one paragraph that opens with the summary sentence that [`_template.mdx`](repo:docs/user-guide/04-connectors/_template.mdx) fixes for a connector's docs page.
+1. `# <crate>`, then one paragraph that opens with the summary sentence that [`_template.mdx`](repo:docs/user/04-connectors/_template.mdx) fixes for a connector's docs page.
 2. `## Enable`, which names the facade feature and any further features, and sends the reader to the facade README for the Cargo snippet.
 3. `## Configuration`.
    A crate with several roles gives each role a `##` section instead, with `### Configuration` under it.
@@ -723,8 +723,8 @@ Give each parser of outside bytes a target in `fuzz/`, one `[[bin]]` per boundar
 
 ### Add its docs page
 
-A connector's page is the `README.mdx` of a folder under `docs/user-guide/04-connectors/<role>/`.
-Copy it from [`_template.mdx`](repo:docs/user-guide/04-connectors/_template.mdx), which fixes the heading order and says what each section holds.
+A connector's page is the `README.mdx` of a folder under `docs/user/04-connectors/<role>/`.
+Copy it from [`_template.mdx`](repo:docs/user/04-connectors/_template.mdx), which fixes the heading order and says what each section holds.
 [Documentation](09-documentation.md) has the rules for every page.
 Add more pages to the folder when one page is not enough.
 
@@ -740,10 +740,10 @@ See [`changelog.d/README.md`](repo:changelog.d/README.md) for how to write a fra
 
 ## Related
 
-- [Custom sources](../user-guide/06-extending/custom-source.mdx) — the contracts a connector implements, for a user writing one outside this repository.
-- [Custom deserializers](../user-guide/06-extending/custom-deserializer.mdx) — the deserializer contracts, for a format crate.
-- [Custom formats](../user-guide/06-extending/custom-format.mdx) — a format's config, hub and payload encoder, for a format crate that writes.
-- [Custom feed backends](../user-guide/06-extending/custom-feed.mdx) — the feed backend contracts, for a feed crate.
-- [Instrumenting connectors](../user-guide/06-extending/instrumenting-connectors.mdx) — the metric contracts any connector meets, which the metric sections above build on.
+- [Custom sources](../user/06-extending/custom-source.mdx) — the contracts a connector implements, for a user writing one outside this repository.
+- [Custom deserializers](../user/06-extending/custom-deserializer.mdx) — the deserializer contracts, for a format crate.
+- [Custom formats](../user/06-extending/custom-format.mdx) — a format's config, hub and payload encoder, for a format crate that writes.
+- [Custom feed backends](../user/06-extending/custom-feed.mdx) — the feed backend contracts, for a feed crate.
+- [Instrumenting connectors](../user/06-extending/instrumenting-connectors.mdx) — the metric contracts any connector meets, which the metric sections above build on.
 - [Commands and CI](03-commands.md) — the commands that build, test and select the suites named here.
 - [Performance](07-performance.md) — the bench targets a connector adds.

@@ -6,6 +6,7 @@
 //! implementation never needs internal locking for the control plane.
 
 use super::runtime::StopRequest;
+use super::state_gauge::StateGauge;
 use super::{DriverEvent, ExitState, PauseCause, ThreadControl};
 use crate::admin::HealthState;
 use crate::backpressure::InflightBudget;
@@ -15,8 +16,7 @@ use crate::error::{ErrorClass, FatalError, SourceError};
 use crate::feed::STOP_RESERVE;
 use crate::hash::{FastMap, FastSet};
 use crate::metrics::{
-    CheckpointMetrics, InflightBudgetMetrics, PipelineMetrics, PipelineState, SourceMetrics,
-    SourceOp,
+    CheckpointMetrics, InflightBudgetMetrics, PipelineState, SourceMetrics, SourceOp,
 };
 use crate::record::PartitionId;
 use crate::sink::SinkFailures;
@@ -47,12 +47,21 @@ pub(crate) const CLOSE_SHARE: Duration = Duration::from_secs(1);
 /// Signals the controller sends the runtime's main thread.
 #[derive(Debug)]
 pub(crate) enum ControllerSignal {
+    /// The drain began. Sent before the source is asked to hand back its
+    /// units, so `run` can bound a call that holds the controller there.
+    Draining {
+        /// The drain deadline, on the stop clock.
+        deadline: Instant,
+    },
     /// Every driver drained its lanes; main may join the driver threads
     /// and drain the sink within the shared deadline.
     LanesDrained {
         /// Remaining shared drain deadline.
         sink_deadline: Instant,
     },
+    /// The final commit is about to start. The report is the run as it stands
+    /// before it, for `run` to return if the commit does not end.
+    Committing(ControllerReport),
     /// The controller finished its final commit and exited.
     Finished(ControllerReport),
 }
@@ -113,7 +122,8 @@ pub(crate) struct ControllerContext<S: Source> {
     /// `Source::attach_metrics`, to publish consumer lag, which only the
     /// client can measure. The controller records everything else.
     pub source_metrics: Arc<SourceMetrics>,
-    pub pipeline_metrics: PipelineMetrics,
+    /// Shared with `run`, which records a failure of its own there.
+    pub state_gauge: Arc<StateGauge>,
 }
 
 pub(crate) fn run_controller<S: Source>(ctx: ControllerContext<S>) {
@@ -140,7 +150,7 @@ pub(crate) fn run_controller<S: Source>(ctx: ControllerContext<S>) {
         budget,
         budget_metrics,
         source_metrics,
-        pipeline_metrics,
+        state_gauge,
     } = ctx;
 
     let mut state = State {
@@ -196,7 +206,7 @@ pub(crate) fn run_controller<S: Source>(ctx: ControllerContext<S>) {
         if stopping.is_none() && stop.is_set() {
             let trigger = stop.triggered_at().unwrap_or_else(|| stop_clock.now());
             stopping = Some(StopTimes::new(trigger, drain_timeout));
-            pipeline_metrics.set_state(PipelineState::Draining);
+            state_gauge.set(PipelineState::Draining);
         }
         if let Some(times) = &stopping
             && (stop_clock.now() >= times.reserve_at || !source.reading_on_stop())
@@ -322,7 +332,7 @@ pub(crate) fn run_controller<S: Source>(ctx: ControllerContext<S>) {
                     &control_txs,
                     &health,
                     &source_metrics,
-                    &pipeline_metrics,
+                    &state_gauge,
                     &checkpoint_metrics,
                     revoke_budget,
                     watch,
@@ -334,7 +344,7 @@ pub(crate) fn run_controller<S: Source>(ctx: ControllerContext<S>) {
                 // An assignment marks the pipeline running; the stop is still
                 // under way.
                 if stopping.is_some() {
-                    pipeline_metrics.set_state(PipelineState::Draining);
+                    state_gauge.set(PipelineState::Draining);
                 }
             }
             Ok(SourceEvent::LanesRevoked { lanes, barrier }) => {
@@ -486,11 +496,16 @@ pub(crate) fn run_controller<S: Source>(ctx: ControllerContext<S>) {
     shutdown.store(true, Ordering::Relaxed);
     // The drain's commits, the final one included, run with the signal clear.
     stop_signal.close();
-    pipeline_metrics.set_state(if state.failure.is_some() {
+    state_gauge.set(if state.failure.is_some() {
         PipelineState::Failed
     } else {
         PipelineState::Draining
     });
+    // A graceful stop's deadline counts from its trigger, so the reading
+    // above spends from the same `drain_timeout`.
+    let deadline =
+        stopping.map_or_else(|| stop_clock.now() + drain_timeout, |times| times.deadline);
+    let _ = to_main.send(ControllerSignal::Draining { deadline });
     // Hand back what the stop's reading did not finish, before the drivers
     // drain, so a peer can take it while this instance drains its sink. A
     // failed run reads nothing more and hands back at once.
@@ -502,10 +517,6 @@ pub(crate) fn run_controller<S: Source>(ctx: ControllerContext<S>) {
     if let Some(e) = &hand_back_error {
         tracing::warn!(error = %crate::error::chain(e), "the source could not hand back the units it holds");
     }
-    // A graceful stop's deadline counts from its trigger, so the reading
-    // above spends from the same `drain_timeout`.
-    let deadline =
-        stopping.map_or_else(|| stop_clock.now() + drain_timeout, |times| times.deadline);
     let lanes_by = lanes_deadline(stop_clock.now(), deadline, close_share);
 
     // Every driver flushes its chain, drops its lanes, and arrives.
@@ -530,7 +541,7 @@ pub(crate) fn run_controller<S: Source>(ctx: ControllerContext<S>) {
         }
     }
     if state.failure.is_some() {
-        pipeline_metrics.set_state(PipelineState::Failed);
+        state_gauge.set(PipelineState::Failed);
     }
 
     // Hand over to main, which joins the driver threads (dropping their
@@ -550,6 +561,19 @@ pub(crate) fn run_controller<S: Source>(ctx: ControllerContext<S>) {
         tracing::error!("sink drain did not report before the deadline");
     }
 
+    harvest(&mut checkpointer, &mut state);
+    let _ = to_main.send(ControllerSignal::Committing(ControllerReport {
+        state: match state.failure.clone().or_else(|| sink_failures.fatal()) {
+            Some(e) => ExitState::Failed(e),
+            None => ExitState::Completed,
+        },
+        final_watermarks: state.committed.iter().map(|(&p, &at)| (p, at)).collect(),
+        final_commit_error: None,
+        unacknowledged_batches: unacknowledged(&checkpointer),
+        hand_back_error: hand_back_error.clone(),
+        close_by: deadline,
+    }));
+
     // The final acknowledgment drain and synchronous commit. Only
     // durably-written batches advanced watermarks; abandoned data replays.
     commit_cycle(
@@ -561,11 +585,7 @@ pub(crate) fn run_controller<S: Source>(ctx: ControllerContext<S>) {
         None,
         true,
     );
-    let unacknowledged_batches = checkpointer
-        .pending_by_partition()
-        .iter()
-        .map(|&(_, pending)| pending)
-        .sum();
+    let unacknowledged_batches = unacknowledged(&checkpointer);
     // A source that did not open read nothing and stored no offset.
     let final_flush_failed = if opened
         && let Err(e) = flush_commits(&mut source, &checkpoint_metrics)
@@ -579,7 +599,7 @@ pub(crate) fn run_controller<S: Source>(ctx: ControllerContext<S>) {
 
     // A check that failed the run, up to the end of the sink drain.
     if take_sink_fatal(&mut state, &sink_failures) {
-        pipeline_metrics.set_state(PipelineState::Failed);
+        state_gauge.set(PipelineState::Failed);
     }
 
     // Drained-exit backstop: a bounded source's `Completed` is read as "the
@@ -623,7 +643,7 @@ pub(crate) fn run_controller<S: Source>(ctx: ControllerContext<S>) {
             });
         }
         if state.failure.is_some() {
-            pipeline_metrics.set_state(PipelineState::Failed);
+            state_gauge.set(PipelineState::Failed);
         }
     }
 
@@ -639,6 +659,16 @@ pub(crate) fn run_controller<S: Source>(ctx: ControllerContext<S>) {
         close_by: deadline,
     };
     let _ = to_main.send(ControllerSignal::Finished(report));
+}
+
+/// How many batches are past the last acknowledged position of the assigned
+/// partitions.
+fn unacknowledged(checkpointer: &Checkpointer) -> usize {
+    checkpointer
+        .pending_by_partition()
+        .iter()
+        .map(|&(_, pending)| pending)
+        .sum()
 }
 
 /// How often a wait on a drain barrier reads the stop clock. A revocation's
@@ -728,16 +758,16 @@ fn drain_timed_out(arrived: bool, now: Instant, deadline: Instant) -> bool {
 
 /// The instants a graceful stop runs to, both counted from its trigger.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct StopTimes {
+pub(super) struct StopTimes {
     /// When the source stops reading: [`STOP_RESERVE`] before the deadline,
     /// and never before the trigger.
     reserve_at: Instant,
     /// The drain deadline: the trigger plus `checkpoint.drain_timeout`.
-    deadline: Instant,
+    pub(super) deadline: Instant,
 }
 
 impl StopTimes {
-    fn new(trigger: Instant, drain_timeout: Duration) -> StopTimes {
+    pub(super) fn new(trigger: Instant, drain_timeout: Duration) -> StopTimes {
         let deadline = trigger + drain_timeout;
         let reserve_at = deadline
             .checked_sub(STOP_RESERVE)
@@ -1116,7 +1146,7 @@ fn handle_assign<S: Source>(
     control_txs: &[crossbeam_channel::Sender<ThreadControl<S::Lane>>],
     health: &Arc<HealthState>,
     source_metrics: &SourceMetrics,
-    pipeline_metrics: &PipelineMetrics,
+    state_gauge: &StateGauge,
     checkpoint_metrics: &CheckpointMetrics,
     drain_timeout: Duration,
     watch: StopWatch<'_>,
@@ -1185,7 +1215,7 @@ fn handle_assign<S: Source>(
     health.set_assignment_received(true);
     source_metrics.rebalance_assigned();
     source_metrics.set_active_lanes(state.assignment.len());
-    pipeline_metrics.set_state(PipelineState::Running);
+    state_gauge.set(PipelineState::Running);
 }
 
 /// Merge additional lanes into the *current* assignment epoch

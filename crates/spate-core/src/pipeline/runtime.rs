@@ -1,7 +1,10 @@
 //! Process assembly: threads, runtimes, observability, and the run loop.
 
-use super::controller::{CLOSE_SHARE, ControllerContext, ControllerSignal, run_controller};
+use super::controller::{
+    CLOSE_SHARE, ControllerContext, ControllerReport, ControllerSignal, StopTimes, run_controller,
+};
 use super::driver::{DriverContext, DriverExit, DriverParams, backpressure_params, run_driver};
+use super::state_gauge::StateGauge;
 use super::{DriverEvent, ExitReport, ExitState, SinkCheck, SinkRuntime, ThreadControl};
 use crate::admin::{AdminServer, HealthState, HealthThresholds, ReadinessInput};
 use crate::backpressure::{InflightBudget, WatermarkController};
@@ -12,7 +15,7 @@ use crate::config::{
     check_duration,
 };
 use crate::error::FatalError;
-use crate::error::{ErrorClass, SinkError};
+use crate::error::{ErrorClass, SinkError, SourceError};
 use crate::feed::memory::{self, MemoryFeed};
 use crate::feed::{
     DEAD_LETTER_READ_INTERVAL, DeadLetterSampler, Feed, FeedMetricsCtx, FeedOrigin, MeteredFeed,
@@ -103,6 +106,12 @@ const CLOSE_GRACE: Duration = Duration::from_secs(3);
 /// then fires 1.5 s past that deadline, inside the controller's 2 s wait for
 /// the sink drain.
 const DRIVER_JOIN_GRACE: Duration = Duration::from_millis(500);
+
+/// How long past the drain deadline `run` waits for a controller held in a
+/// source call. No shorter than the longest single call a shipped source
+/// makes: the Kafka source's `poll_events` can spend 10 s on a lookup and then
+/// 10 s on commits.
+const CONTROLLER_GRACE: Duration = Duration::from_secs(20);
 
 /// Triggers a graceful drain from anywhere (tests, custom signal wiring).
 #[derive(Clone, Debug)]
@@ -223,6 +232,8 @@ pub(crate) enum Spawn {
     /// The pipeline thread with this index.
     Pipeline(usize),
     Controller,
+    /// The thread that runs the teardown after `run` gave up on the controller.
+    Teardown,
 }
 
 /// What [`PipelineRuntime::prepare`] resolves for the rest of `run`.
@@ -594,6 +605,14 @@ impl<S: Source + 'static> PipelineRuntime<S> {
     /// controller thread log to the `tracing` subscriber that is the default on
     /// the thread that calls `run`.
     ///
+    /// `run` waits for a source call that does not return until 20s past the
+    /// drain deadline, or past the last step the controller reported when that
+    /// is later. It then logs the source at `ERROR`, closes the feed, waiting
+    /// at most 1s for it, and returns [`ExitState::Failed`]. The controller
+    /// thread runs on, holding the source, the feed and the I/O runtime, and a
+    /// final commit it is in can still land. A run that was not asked to stop
+    /// and has not failed waits with no limit.
+    ///
     /// When the start is refused, `run` closes the source and the feed and shuts
     /// the I/O runtime down before it returns the error. It waits for that at
     /// most 3s. A close still running then is logged at `WARN` and left to
@@ -601,6 +620,8 @@ impl<S: Source + 'static> PipelineRuntime<S> {
     ///
     /// Each of these closes needs a thread of its own. If the system refuses
     /// it, `run` logs that at `WARN` and closes them itself, with no limit.
+    /// After `run` gave up on a source call it leaves them open instead, since
+    /// closing them waits for that call.
     ///
     /// The first call in a process logs the SIMD features the build compiles
     /// in and the ones the CPU reports, at `INFO` under `cpu features`.
@@ -641,6 +662,7 @@ impl<S: Source + 'static> PipelineRuntime<S> {
         let refused_spawn = self.refused_spawn;
         #[cfg(not(test))]
         let refused_spawn: Option<Spawn> = None;
+        let state_gauge = Arc::new(StateGauge::new(pipeline_metrics));
 
         self.assembled.health.arm(
             threads,
@@ -843,15 +865,15 @@ impl<S: Source + 'static> PipelineRuntime<S> {
             budget: Arc::clone(&self.budget),
             budget_metrics,
             source_metrics: controller_source_metrics,
-            pipeline_metrics,
+            state_gauge: Arc::clone(&state_gauge),
         };
         let spawned = if refused_spawn == Some(Spawn::Controller) {
             Err((std::io::Error::other("spawn refused"), controller_ctx))
         } else {
             task::spawn_thread_with("spate-controller", controller_ctx, run_controller)
         };
-        // The teardown joins this after the driver threads, and `run` waits for
-        // it until `CLOSE_GRACE` past the drain deadline.
+        // The teardown joins this after the driver threads. `run` waits for its
+        // reports until `CONTROLLER_GRACE` past the drain deadline.
         let controller_handle = match spawned {
             Ok(handle) => handle,
             Err((e, ctx)) => {
@@ -892,6 +914,8 @@ impl<S: Source + 'static> PipelineRuntime<S> {
             .dead_letter_read_interval
             .map(|interval| DeadLetterSampler::new(interval, self.clock.now()));
 
+        let mut progress = DrainProgress::default();
+        let mut gave_up = false;
         let (
             mut state,
             final_watermarks,
@@ -913,6 +937,9 @@ impl<S: Source + 'static> PipelineRuntime<S> {
                 sampler.sample(feed, self.clock.now());
             }
             match to_main_rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(ControllerSignal::Draining { deadline }) => {
+                    progress.heard(deadline, self.stop_clock.now());
+                }
                 Ok(ControllerSignal::LanesDrained { sink_deadline }) => {
                     // A thread still running holds its shard queues open; the
                     // sink drain below then has no budget left and abandons
@@ -929,6 +956,14 @@ impl<S: Source + 'static> PipelineRuntime<S> {
                         sink_drain = Some(io.block_on(drain(budget)));
                     }
                     let _ = sink_drained_tx.send(());
+                    // Read after the sink drain, which can end past its
+                    // deadline while the controller waits for it.
+                    progress.lanes_drained = true;
+                    progress.heard(sink_deadline, self.stop_clock.now());
+                }
+                Ok(ControllerSignal::Committing(report)) => {
+                    progress.heard(report.close_by, self.stop_clock.now());
+                    progress.before_commit = Some(report);
                 }
                 Ok(ControllerSignal::Finished(report)) => {
                     break (
@@ -943,7 +978,62 @@ impl<S: Source + 'static> PipelineRuntime<S> {
                 Err(crossbeam_channel::RecvTimeoutError::Timeout)
                     if !controller_handle.is_finished() =>
                 {
-                    // Controller still working; keep waiting on the 100ms tick.
+                    let stop_by = self
+                        .stop
+                        .triggered_at()
+                        .map(|at| StopTimes::new(at, drain_timeout).deadline);
+                    // Neither a stop nor a drain bounds a healthy run, and it
+                    // reads no clock here.
+                    let Some(by) = progress.give_up_at(stop_by) else {
+                        continue;
+                    };
+                    if self.stop_clock.now() < by {
+                        continue;
+                    }
+                    gave_up = true;
+                    tracing::error!(
+                        source = %source_ct,
+                        step = progress.step(),
+                        grace = ?CONTROLLER_GRACE,
+                        "the source had not returned from a call by the end of the grace after \
+                         the drain deadline; run returns while the controller thread runs on, \
+                         holding the source, the feed and the io runtime"
+                    );
+                    if !progress.lanes_drained {
+                        stop_drivers(
+                            &self.shutdown,
+                            &control_txs_for_stop,
+                            std::mem::take(&mut driver_handles),
+                            Duration::ZERO,
+                            &*self.stop_clock,
+                            &health,
+                        );
+                        if let Some(drain) = drain_fn.take() {
+                            sink_drain = Some(io.block_on(drain(Duration::ZERO)));
+                        }
+                    }
+                    let Some(report) = progress.before_commit else {
+                        break (
+                            ExitState::Failed(held_by_source("a source call")),
+                            Vec::new(),
+                            None,
+                            None,
+                            None,
+                            None,
+                        );
+                    };
+                    let held = held_by_source("the source's final commit");
+                    break (
+                        match report.state {
+                            ExitState::Completed => ExitState::Failed(held.clone()),
+                            failed @ ExitState::Failed(_) => failed,
+                        },
+                        report.final_watermarks,
+                        Some(SourceError::from_class(ErrorClass::Retryable, held.reason)),
+                        Some(report.unacknowledged_batches),
+                        report.hand_back_error,
+                        Some(report.close_by),
+                    );
                 }
                 Err(_) => {
                     // The controller thread ended without a Finished report
@@ -977,7 +1067,7 @@ impl<S: Source + 'static> PipelineRuntime<S> {
                 }
             }
         };
-        // Both arms above take the handles, so this joins none. It keeps a
+        // Every arm above takes the handles, so this joins none. It keeps a
         // handle that is left from joining with no bound when it drops.
         let failure = join_drivers(
             driver_handles,
@@ -991,14 +1081,23 @@ impl<S: Source + 'static> PipelineRuntime<S> {
         if let (ExitState::Completed, Some(report)) = (&state, driver_failure) {
             state = ExitState::Failed(report);
         }
+        if let ExitState::Failed(_) = state {
+            state_gauge.set(PipelineState::Failed);
+        }
 
-        // After the final commit. This handle keeps the feed alive for its
-        // close, whether or not the source has dropped its own.
-        if let (Some(feed), Some(close_by)) = (&kept_feed, close_by) {
+        // After the final commit, or after `run` gave up on the controller,
+        // which then keeps the feed from dropping. This handle keeps the feed
+        // alive for its close, whether or not the source has dropped its own.
+        let close_within = if gave_up {
+            Some(CLOSE_SHARE)
+        } else {
+            close_by.map(|by| by.saturating_duration_since(self.stop_clock.now()))
+        };
+        if let (Some(feed), Some(within)) = (&kept_feed, close_within) {
             close_feed(
                 &io,
                 feed.as_ref(),
-                close_by.saturating_duration_since(self.stop_clock.now()),
+                within,
                 SyncClock::new(Arc::clone(&self.stop_clock)),
             );
         }
@@ -1022,7 +1121,24 @@ impl<S: Source + 'static> PipelineRuntime<S> {
                 io,
             );
         };
-        if !tear_down_by(teardown, give_up_at, &*self.stop_clock) {
+        if gave_up {
+            let spawned = if refused_spawn == Some(Spawn::Teardown) {
+                Err((std::io::Error::other("spawn refused"), teardown))
+            } else {
+                task::spawn_thread_with("spate-close", teardown, |teardown| teardown())
+            };
+            match spawned {
+                Ok(thread) => thread.detach(),
+                Err((e, teardown)) => {
+                    tracing::warn!(
+                        error = %e,
+                        "could not start the teardown thread; the feed and the io runtime stay open"
+                    );
+                    // Running or dropping it here waits for the held controller.
+                    std::mem::forget(teardown);
+                }
+            }
+        } else if !tear_down_by(teardown, give_up_at, &*self.stop_clock) {
             warn_close_left_running(&source_ct, feed_backend.as_deref());
         }
 
@@ -1079,6 +1195,52 @@ pub(super) fn sample_io_busy(
             "the I/O runtime's workers have been saturated for five minutes; if the \
              sink queues are filling, raise `pipeline.io_threads`"
         );
+    }
+}
+
+/// What `run` has heard from the controller about the drain.
+#[derive(Default)]
+struct DrainProgress {
+    /// The later of the last report's deadline and the instant it was handled.
+    from: Option<Instant>,
+    /// Whether `run` has joined the pipeline threads and drained the sink.
+    lanes_drained: bool,
+    /// The run as it stood when the final commit started.
+    before_commit: Option<ControllerReport>,
+}
+
+impl DrainProgress {
+    /// Record a report that carries `deadline` and was handled at `now`.
+    fn heard(&mut self, deadline: Instant, now: Instant) {
+        self.from = Some(deadline.max(now));
+    }
+
+    /// When `run` gives up on the controller: [`CONTROLLER_GRACE`] after the
+    /// last report counts from, or after `stop_by`, a stop's drain deadline,
+    /// when there is no report yet. `None` when nothing asked the run to end.
+    fn give_up_at(&self, stop_by: Option<Instant>) -> Option<Instant> {
+        self.from
+            .or(stop_by)
+            .map(|from| deadline_after(from, CONTROLLER_GRACE))
+    }
+
+    /// Where the controller is held, for the log.
+    fn step(&self) -> &'static str {
+        if self.before_commit.is_some() {
+            "final commit"
+        } else {
+            "before the drain"
+        }
+    }
+}
+
+/// The failure of a run that gave up on `call`.
+fn held_by_source(call: &str) -> FatalError {
+    FatalError {
+        component: "source".into(),
+        reason: format!(
+            "{call} did not return within {CONTROLLER_GRACE:?} after the drain deadline"
+        ),
     }
 }
 
@@ -1167,8 +1329,8 @@ fn close_feed(io: &tokio::runtime::Runtime, feed: &dyn Feed, within: Duration, c
         Err(BoundError::Elapsed) => tracing::warn!(
             feed = feed.component_type(),
             ?within,
-            "the feed did not close before the drain deadline; the units it still held return \
-             through redelivery"
+            "the feed did not close in the time it had; the units it still held return through \
+             redelivery"
         ),
         Err(e) => tracing::warn!(
             feed = feed.component_type(),
@@ -1775,5 +1937,20 @@ mod tests {
         assert_eq!(runtime.io_busy_interval, Duration::from_secs(5));
         assert_eq!(runtime.io_busy_window, IoBusySampler::WINDOW);
         assert_eq!(IoBusySampler::WINDOW, Duration::from_secs(300));
+    }
+
+    /// `run` gives up on the controller only once a stop or a drain has begun,
+    /// and counts from the last report over the stop's deadline.
+    #[test]
+    fn a_run_nothing_asked_to_end_is_not_bounded() {
+        let start = SystemClock.now();
+        let at = |secs| start + Duration::from_secs(secs);
+        let mut progress = DrainProgress::default();
+        assert_eq!(progress.give_up_at(None), None);
+        assert_eq!(progress.give_up_at(Some(at(3))), Some(at(23)));
+        progress.heard(at(5), at(1));
+        assert_eq!(progress.give_up_at(None), Some(at(25)));
+        progress.heard(at(5), at(40));
+        assert_eq!(progress.give_up_at(Some(at(3))), Some(at(60)));
     }
 }

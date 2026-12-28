@@ -5104,6 +5104,15 @@ fn start_stuck(
 ) -> StuckRun {
     let mut cfg = stop_config(drain_timeout);
     cfg.pipeline.threads = Some(threads);
+    start_stuck_with(cfg, held, mode_factory)
+}
+
+/// [`start_stuck`] on `cfg`, with its pipeline threads and drain timeout.
+fn start_stuck_with(
+    cfg: PipelineConfig,
+    held: u32,
+    mode_factory: fn(Arc<ChainShared>, Arc<Mutex<SourceLog>>) -> FakeChain,
+) -> StuckRun {
     let clock = Arc::new(RunClock {
         clock: crate::clock::TestClock::frozen(),
         reader: Mutex::new(None),
@@ -5203,7 +5212,11 @@ impl StuckRun {
 /// no budget left, and fails the run on the first. Regression for #2399.
 #[test]
 fn a_thread_that_never_stops_does_not_hold_run() {
-    let run = start_stuck(3, 2, Duration::from_millis(100), ok_chain);
+    let mut cfg = stop_config(Duration::from_millis(100));
+    cfg.pipeline.threads = Some(3);
+    let name = cfg.pipeline.name.clone();
+    let metrics = install_prometheus(&cfg);
+    let run = start_stuck_with(cfg, 2, ok_chain);
     run.h.shutdown.trigger();
     run.wait_for_shutdown();
     run.clock.advance(Duration::from_millis(600));
@@ -5233,6 +5246,7 @@ fn a_thread_that_never_stops_does_not_hold_run() {
         );
     }
     assert_eq!(budgets, vec![Duration::ZERO]);
+    assert_eq!(state_gauge(&metrics, &name, "failed"), Some(1.0));
 }
 
 /// A pipeline thread that ends before the grace past its deadline runs out is
@@ -5244,8 +5258,11 @@ fn a_thread_that_stops_within_the_grace_is_joined() {
     run.wait_for_shutdown();
     run.clock.advance(Duration::from_millis(599));
     // Past the drivers' deadline, so the controller stops waiting for the
-    // thread and `run` starts its join. Between the stop and the join, `run`
-    // reads the stop clock nowhere else.
+    // thread and hands over to `run`, which starts its join.
+    let _ = run
+        .h
+        .logs
+        .wait_for_line(HANG, "drivers did not finish draining");
     run.clock.wait_for_reads();
     let abandoned = run.abandon_lines();
     let report = run.release_polls_and_join().expect("the run starts");
@@ -5687,7 +5704,7 @@ fn a_close_that_never_settles_ends_at_the_deadline() {
     assert!(
         warnings
             .iter()
-            .any(|line| line.contains("did not close before the drain deadline")),
+            .any(|line| line.contains("did not close in the time it had")),
         "{warnings:#?}"
     );
 }
@@ -5733,7 +5750,7 @@ fn the_wait_for_the_close_ends_on_the_stop_clock() {
         assert_eq!(h.join.join().unwrap().unwrap().state, ExitState::Completed);
         let gave_up = warn_lines(h.logs.lines())
             .iter()
-            .any(|line| line.contains("did not close before the drain deadline"));
+            .any(|line| line.contains("did not close in the time it had"));
         assert_eq!(gave_up, !settles, "settled a millisecond short: {settles}");
     }
 }
@@ -8860,13 +8877,20 @@ impl Drop for SendOnDrop {
     }
 }
 
-/// A source that hands its calls to a [`FakeSource`], runs `on_drop` when it
-/// drops and `on_flush` before its first commit flush, and keeps no handle to
-/// a feed, so the runtime's handle is the feed's last.
+/// Runs once, on the thread that reaches it.
+type Hook = Box<dyn FnOnce() + Send>;
+
+/// A source that hands its calls to a [`FakeSource`], runs each hook before
+/// its first call of that name, or when it drops, and keeps no handle to a
+/// feed, so the runtime's handle is the feed's last.
 struct HookedSource {
     inner: FakeSource,
-    on_drop: Option<Box<dyn FnOnce() + Send>>,
-    on_flush: Option<Box<dyn FnOnce() + Send>>,
+    on_drop: Option<Hook>,
+    on_open: Option<Hook>,
+    on_poll: Option<Hook>,
+    on_stop_reading: Option<Hook>,
+    on_commit: Option<Hook>,
+    on_flush: Option<Hook>,
     /// Claim the gauge `depth` in `attach_metrics`, as a connector would.
     claim_gauge: bool,
     claimed: Option<crate::metrics::ClaimedGauge>,
@@ -8879,11 +8903,22 @@ impl HookedSource {
         HookedSource {
             inner,
             on_drop: None,
+            on_open: None,
+            on_poll: None,
+            on_stop_reading: None,
+            on_commit: None,
             on_flush: None,
             claim_gauge: false,
             claimed: None,
             refuse_feed: false,
         }
+    }
+}
+
+/// Run the hook in `slot`, once.
+fn run_hook(slot: &mut Option<Hook>) {
+    if let Some(hook) = slot.take() {
+        hook();
     }
 }
 
@@ -8899,18 +8934,23 @@ impl Source for HookedSource {
         }
     }
     fn open(&mut self, ctx: SourceCtx) -> Result<(), SourceError> {
+        run_hook(&mut self.on_open);
         self.inner.open(ctx)
     }
     fn poll_events(&mut self, timeout: Duration) -> Result<SourceEvent<FakeLane>, SourceError> {
+        run_hook(&mut self.on_poll);
         self.inner.poll_events(timeout)
     }
+    fn stop_reading(&mut self) -> Result<(), SourceError> {
+        run_hook(&mut self.on_stop_reading);
+        self.inner.stop_reading()
+    }
     fn commit(&mut self, watermarks: &[(PartitionId, i64)]) -> Result<(), SourceError> {
+        run_hook(&mut self.on_commit);
         self.inner.commit(watermarks)
     }
     fn flush_commits(&mut self) -> Result<(), SourceError> {
-        if let Some(hold) = self.on_flush.take() {
-            hold();
-        }
+        run_hook(&mut self.on_flush);
         self.inner.flush_commits()
     }
     fn configure_feed(
@@ -8930,9 +8970,7 @@ impl Source for HookedSource {
 
 impl Drop for HookedSource {
     fn drop(&mut self) {
-        if let Some(hook) = self.on_drop.take() {
-            hook();
-        }
+        run_hook(&mut self.on_drop);
     }
 }
 
@@ -9057,6 +9095,10 @@ struct HeldRun {
     io_stopped: mpsc::Receiver<()>,
     /// Fires when `run` stops the sink probe.
     probe_stopped: mpsc::Receiver<()>,
+    /// The budget of each sink drain.
+    budgets: Arc<Mutex<Vec<Duration>>>,
+    /// How far the next sink drain moves the stop clock.
+    drain_takes: Arc<Mutex<Duration>>,
     logs: LogCapture,
 }
 
@@ -9124,12 +9166,28 @@ fn run_held_with(
     });
     let handle = io.handle().clone();
     let (queues, receivers) = shard_queues(1, 8);
-    let drain: super::SinkDrainFn = Box::new(move |_budget| {
-        Box::pin(async move {
-            let _receivers = receivers;
-            DrainReport::default()
-        })
+    let clock = Arc::new(RunClock {
+        clock: crate::clock::TestClock::frozen(),
+        reader: Mutex::new(None),
+        reads: AtomicUsize::new(0),
     });
+    let budgets: Arc<Mutex<Vec<Duration>>> = Arc::default();
+    let drain_takes: Arc<Mutex<Duration>> = Arc::default();
+    let drain: super::SinkDrainFn = {
+        let (budgets, takes, clock) = (
+            Arc::clone(&budgets),
+            Arc::clone(&drain_takes),
+            Arc::clone(&clock),
+        );
+        Box::new(move |budget| {
+            budgets.lock().unwrap().push(budget);
+            clock.advance(*takes.lock().unwrap());
+            Box::pin(async move {
+                let _receivers = receivers;
+                DrainReport::default()
+            })
+        })
+    };
     let (probe_stopped_tx, probe_stopped) = mpsc::channel();
     let probe_guard = SendOnDrop(probe_stopped_tx);
     // The task owns the closure, so the guard drops with the task even when
@@ -9152,11 +9210,6 @@ fn run_held_with(
         checks: Vec::new(),
         failures: SinkFailures::new(),
     };
-    let clock = Arc::new(RunClock {
-        clock: crate::clock::TestClock::frozen(),
-        reader: Mutex::new(None),
-        reads: AtomicUsize::new(0),
-    });
     let chain_shared = Arc::new(ChainShared::default());
     let log = Arc::new(Mutex::new(SourceLog::default()));
     let mut runtime = PipelineRuntime::new(
@@ -9189,6 +9242,8 @@ fn run_held_with(
         io: handle,
         io_stopped,
         probe_stopped,
+        budgets,
+        drain_takes,
         logs,
     }
 }
@@ -9628,6 +9683,281 @@ fn the_controller_logs_to_the_subscriber_run_was_called_under() {
         .wait_for_line(HANG, "final commit flush failed; offsets will replay");
     assert!(line.trim_start().starts_with("ERROR"), "{line}");
     joined(&h);
+}
+
+/// How long past the drain deadline `run` waits for a held controller.
+const HELD_GRACE: Duration = Duration::from_secs(20);
+
+/// The state gauge of the pipeline `name` for `state`.
+fn state_gauge(metrics: &crate::metrics::MetricsHandle, name: &str, state: &str) -> Option<f64> {
+    spate_test::metric_value(
+        &metrics.render(),
+        "spate_pipeline_state",
+        &[("pipeline", name), ("state", state)],
+    )
+}
+
+/// Picks one hook of a [`HookedSource`].
+type Slot = fn(&mut HookedSource) -> &mut Option<Hook>;
+
+/// A [`HookedSource`] that blocks in the hook `hold` picks, with the ends that
+/// see it held and release it.
+fn holding(source: FakeSource, hold: Slot) -> (HookedSource, mpsc::Receiver<()>, mpsc::Sender<()>) {
+    let mut source = HookedSource::new(source);
+    let (hook, entered, release) = blocking_hook();
+    *hold(&mut source) = Some(hook);
+    (source, entered, release)
+}
+
+// Redundant for the compiler. cargo-mutants skips an item under exactly
+// `cfg(test)`, and a mutant here only reopens the race the wait closes.
+#[cfg(test)]
+impl HeldRun {
+    /// Wait until `run` has handled every report the held controller sent. It
+    /// reads the clock at most twice for those, then once on each tick.
+    fn wait_for_the_reports(&self) {
+        self.clock.wait_for_reads();
+        self.clock.wait_for_reads();
+    }
+
+    /// Check that `run` returns once the stop clock has moved on by `after`,
+    /// and no sooner, and return the line that says it gave up.
+    fn gives_up_after(&self, after: Duration) -> String {
+        self.wait_for_the_reports();
+        self.clock.advance(after - Duration::from_millis(1));
+        self.clock.wait_for_reads();
+        assert!(!self.join.is_finished(), "run gave up too early");
+        self.clock.advance(Duration::from_millis(1));
+        wait_until(HANG, "run to return", || self.join.is_finished());
+        let line = self
+            .logs
+            .lines()
+            .into_iter()
+            .find(|line| line.contains("the source had not returned from a call"))
+            .expect("run logs the controller it left");
+        assert!(line.trim_start().starts_with("ERROR"), "{line}");
+        assert!(line.contains("source=hooked"), "{line}");
+        line
+    }
+}
+
+/// The component and reason of a failed run.
+fn failure(report: &ExitReport) -> (&str, &str) {
+    let ExitState::Failed(failure) = &report.state else {
+        panic!("expected a failed run: {:?}", report.state);
+    };
+    (&failure.component, &failure.reason)
+}
+
+/// A final `flush_commits` that never returns holds `run` until 20 s past the
+/// drain deadline. The report then fails on the source, carries an error for
+/// the final commit, and lists the position an earlier tick committed.
+#[test]
+fn a_final_flush_that_never_returns_does_not_hold_run() {
+    let (source, shared, script) = FakeSource::new();
+    let (source, entered, release) = holding(source, |s| &mut s.on_flush);
+    let cfg = test_config(1);
+    let name = cfg.pipeline.name.clone();
+    let metrics = install_prometheus(&cfg);
+    let run = run_held(cfg, source, None);
+    script
+        .lock()
+        .unwrap()
+        .push_back(Script::Assign(vec![lane(0, 0, &[0..5, 5..10])]));
+    wait_until(HANG, "a tick to commit", || {
+        shared.lock().unwrap().committed.get(&PartitionId(0)) == Some(&10)
+    });
+    run.shutdown.trigger();
+    entered.recv_timeout(HANG).expect("the final flush runs");
+    let line = run.gives_up_after(TEST_DRAIN + HELD_GRACE);
+    assert!(line.contains("step=\"final commit\""), "{line}");
+    assert_eq!(run.gave_up_line(), None);
+    assert_eq!(state_gauge(&metrics, &name, "failed"), Some(1.0));
+    drop(release);
+    run.wait_for_the_teardown();
+    let report = run.report();
+    let reason = "the source's final commit did not return within 20s after the drain deadline";
+    assert_eq!(failure(&report), ("source", reason));
+    assert_eq!(
+        report.final_commit_error.as_ref().map(SourceError::reason),
+        Some(reason)
+    );
+    assert_eq!(report.final_watermarks, vec![(PartitionId(0), 10)]);
+    assert_eq!(report.unacknowledged_batches, Some(0));
+}
+
+/// A final `commit` that never returns holds `run` for the same grace, and the
+/// position it sent is not listed. Once released it still commits, and the
+/// teardown ends.
+#[test]
+fn a_final_commit_that_never_returns_can_still_land() {
+    let (source, shared, script) = FakeSource::new();
+    let (source, entered, release) = holding(source, |s| &mut s.on_commit);
+    let mut cfg = test_config(1);
+    cfg.checkpoint.interval = Duration::from_secs(3600);
+    let run = run_held(cfg, source, None);
+    script
+        .lock()
+        .unwrap()
+        .push_back(Script::Assign(vec![lane(0, 0, &[0..5, 5..10])]));
+    wait_until(HANG, "the lane to deliver its batches", || {
+        shared.lock().unwrap().lane_polls.len() > 2
+    });
+    run.shutdown.trigger();
+    entered.recv_timeout(HANG).expect("the final commit runs");
+    let line = run.gives_up_after(TEST_DRAIN + HELD_GRACE);
+    assert!(line.contains("step=\"final commit\""), "{line}");
+    assert!(shared.lock().unwrap().committed.is_empty());
+    drop(release);
+    run.wait_for_the_teardown();
+    assert_eq!(
+        shared.lock().unwrap().committed.get(&PartitionId(0)),
+        Some(&10)
+    );
+    let report = run.report();
+    assert!(report.final_commit_error.is_some());
+    assert_eq!(report.final_watermarks, vec![]);
+}
+
+/// A `poll_events` that never returns after a stop holds `run` until 20 s past
+/// the stop's drain deadline. `run` then stops the pipeline threads and drains
+/// the sink with no budget, and the report has no positions. The state gauge
+/// still reads failed after the call returns and the controller drains.
+#[test]
+fn a_poll_that_never_returns_does_not_hold_a_stop() {
+    let (source, shared, _script) = FakeSource::new();
+    let (source, entered, release) = holding(source, |s| &mut s.on_poll);
+    let cfg = test_config(2);
+    let name = cfg.pipeline.name.clone();
+    let metrics = install_prometheus(&cfg);
+    let run = run_held(cfg, source, None);
+    entered.recv_timeout(HANG).expect("the source is polled");
+    run.shutdown.trigger();
+    let line = run.gives_up_after(TEST_DRAIN + HELD_GRACE);
+    assert!(line.contains("step=\"before the drain\""), "{line}");
+    assert_eq!(*run.budgets.lock().unwrap(), vec![Duration::ZERO]);
+    drop(release);
+    run.wait_for_the_teardown();
+    assert_eq!(shared.lock().unwrap().flush_commits_calls, 1);
+    assert_eq!(state_gauge(&metrics, &name, "failed"), Some(1.0));
+    assert_eq!(state_gauge(&metrics, &name, "draining"), Some(0.0));
+    let report = run.report();
+    assert_eq!(
+        failure(&report),
+        (
+            "source",
+            "a source call did not return within 20s after the drain deadline"
+        )
+    );
+    assert!(report.final_commit_error.is_none());
+    assert_eq!(report.final_watermarks, vec![]);
+    assert_eq!(report.unacknowledged_batches, None);
+}
+
+/// An `open` that never returns after a stop ends at the same bound.
+#[test]
+fn an_open_that_never_returns_does_not_hold_a_stop() {
+    let (source, entered, release) = holding(FakeSource::new().0, |s| &mut s.on_open);
+    let run = run_held(test_config(1), source, None);
+    entered.recv_timeout(HANG).expect("the source opens");
+    run.shutdown.trigger();
+    run.gives_up_after(TEST_DRAIN + HELD_GRACE);
+    drop(release);
+    run.wait_for_the_teardown();
+    assert_eq!(failure(&run.report()).0, "source");
+}
+
+/// A run that fails with no stop asked for bounds the calls of its drain too:
+/// the hand-back, before any thread drains, and the final flush. A run that
+/// failed before the final flush keeps that failure.
+#[test]
+fn a_failed_run_gives_up_on_a_source_call_in_its_drain() {
+    let stop_reading: Slot = |s| &mut s.on_stop_reading;
+    let flush: Slot = |s| &mut s.on_flush;
+    for (slot, step, reason) in [
+        (
+            stop_reading,
+            "before the drain",
+            "a source call did not return",
+        ),
+        (flush, "final commit", "the broker went away"),
+    ] {
+        let (source, _shared, script) = FakeSource::new();
+        let (source, entered, release) = holding(source, slot);
+        let run = run_held(test_config(1), source, None);
+        script
+            .lock()
+            .unwrap()
+            .push_back(Script::PollError(SourceError::fatal(
+                "the broker went away",
+            )));
+        entered.recv_timeout(HANG).expect("the drain reaches it");
+        let line = run.gives_up_after(TEST_DRAIN + HELD_GRACE);
+        assert!(line.contains(step), "{line}");
+        drop(release);
+        run.wait_for_the_teardown();
+        let report = run.report();
+        let (component, got) = failure(&report);
+        assert_eq!(component, "source", "{step}");
+        assert!(got.contains(reason), "{step}: {got}");
+    }
+}
+
+/// A sink drain that ends past the drain deadline gives the final commit the
+/// whole grace from the drain's end.
+#[test]
+fn the_grace_of_the_final_commit_counts_from_a_late_sink_drain() {
+    let (source, entered, release) = holding(FakeSource::new().0, |s| &mut s.on_flush);
+    let run = run_held(test_config(1), source, None);
+    *run.drain_takes.lock().unwrap() = TEST_DRAIN + Duration::from_secs(30);
+    run.shutdown.trigger();
+    entered.recv_timeout(HANG).expect("the final flush runs");
+    run.gives_up_after(HELD_GRACE);
+    drop(release);
+    run.wait_for_the_teardown();
+}
+
+/// A run that gives up on its source closes the feed once, with 1 s, and
+/// returns when that second has passed without the close settling.
+#[test]
+fn giving_up_on_the_source_closes_the_feed() {
+    let (source, entered, release) = holding(FakeSource::new().0, |s| &mut s.on_flush);
+    let feed = Arc::new(HandingBackFeed::new("memory").holding_its_close());
+    let mut cfg = test_config(1);
+    cfg.feed = feed_section("memory: {}");
+    cfg.checkpoint.drain_timeout = Duration::from_secs(60);
+    let run = run_held(cfg, source, Some(Arc::clone(&feed) as _));
+    run.shutdown.trigger();
+    entered.recv_timeout(HANG).expect("the final flush runs");
+    run.wait_for_the_reports();
+    run.clock.advance(Duration::from_secs(60) + HELD_GRACE);
+    wait_until(HANG, "the feed to close", || {
+        !feed.closes.lock().unwrap().is_empty()
+    });
+    assert!(!run.join.is_finished(), "run waits for the close");
+    // The close's bound can be read either side of one advance, so the clock
+    // moves until it is past.
+    wait_until(HANG, "run to return", || {
+        run.clock.advance(Duration::from_secs(1));
+        run.join.is_finished()
+    });
+    assert_eq!(*feed.closes.lock().unwrap(), vec![Duration::from_secs(1)]);
+    drop(release);
+    run.wait_for_the_teardown();
+}
+
+/// When the system refuses the thread for the teardown, `run` still returns
+/// with the controller held.
+#[test]
+fn a_refused_teardown_thread_does_not_hold_run() {
+    let (source, entered, release) = holding(FakeSource::new().0, |s| &mut s.on_flush);
+    let run = run_held_with(test_config(1), source, None, |runtime| {
+        runtime.refusing_spawn(Spawn::Teardown)
+    });
+    run.shutdown.trigger();
+    entered.recv_timeout(HANG).expect("the final flush runs");
+    run.gives_up_after(TEST_DRAIN + HELD_GRACE);
+    drop(release);
 }
 
 /// `StartError` and `BuildError` hand the wrapped error through whole: its

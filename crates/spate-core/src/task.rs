@@ -302,11 +302,7 @@ impl<T> ThreadHandle<T> {
     /// # Errors
     ///
     /// `Some(Err)` carries the panic payload when the thread panicked.
-    pub fn join_by(
-        mut self,
-        deadline: Instant,
-        clock: &dyn Clock,
-    ) -> Option<std::thread::Result<T>> {
+    pub fn join_by(self, deadline: Instant, clock: &dyn Clock) -> Option<std::thread::Result<T>> {
         match wait_for(
             &self.done,
             Some(deadline),
@@ -317,11 +313,16 @@ impl<T> ThreadHandle<T> {
             Waited::Done => Some(self.join()),
             Waited::Checked(never) => match never {},
             Waited::Elapsed => {
-                // A `JoinHandle` dropped unjoined detaches its thread.
-                drop(self.inner.take());
+                self.detach();
                 None
             }
         }
+    }
+
+    /// Leave the thread running with no owner, holding everything it owns.
+    pub(crate) fn detach(mut self) {
+        // A `JoinHandle` dropped unjoined detaches its thread.
+        drop(self.inner.take());
     }
 }
 

@@ -472,7 +472,8 @@ pub trait Source: Send {
     ///
     /// The last commit of a stop is this call too. It runs on the controller
     /// thread, so a source that commits to a remote store bounds the call
-    /// itself.
+    /// itself. A call still running 20s past the drain deadline fails the run,
+    /// which returns without it.
     ///
     /// # Errors
     ///
@@ -485,7 +486,8 @@ pub trait Source: Send {
     /// holds the error.
     fn commit(&mut self, watermarks: &[(PartitionId, i64)]) -> Result<(), SourceError>;
 
-    /// Synchronously flush stored positions (shutdown, revocation).
+    /// Synchronously flush stored positions (shutdown, revocation). Bound the
+    /// call as [`commit`](Self::commit) does.
     ///
     /// # Errors
     ///

@@ -177,6 +177,11 @@ them wherever your source resumes from instead.
   call in `spate_checkpoint_commit_flushes_total` by outcome. An error at a
   revocation is logged and the run goes on. An error at the end of a run is in
   `ExitReport::final_commit_error`, and fails a run that drained its input.
+- **Bound every call yourself.** The runtime cannot interrupt a call on the
+  source, so give each request to a remote service a timeout. `run` gives up on
+  a call that has not returned 20s after the drain deadline, and the run exits
+  `Failed`
+  ([Graceful shutdown](../03-guides/graceful-shutdown.mdx#a-source-call-that-does-not-return)).
 - **`Drop`** closes your client. After the final commit the runtime drops
   the source and then the feed, both while the I/O runtime still runs.
   `run` waits for them for a short grace. A `Drop` still running after it

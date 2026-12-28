@@ -69,6 +69,10 @@ revocation, one choreography tested constantly by every rebalance:
 
 `run` then returns an `ExitReport`.
 
+A source call that does not return holds the drain up at any step.
+[A source call that does not return](#a-source-call-that-does-not-return) says
+when `run` stops waiting for it.
+
 `run` waits for step 5 for a grace of 3s. The grace starts at the drain
 deadline, or when step 5 starts if that is later, as it is after a final commit
 that runs past the deadline. After a controller panic there is no drain
@@ -90,7 +94,8 @@ and the feed then close on the calling thread, and nothing limits the wait.
 
 `run` closes the source and the feed on a thread of its own. If the system
 refuses that thread, `run` logs it at `WARN` and closes them itself, with no
-limit on the wait.
+limit on the wait. After it gave up on a source call it leaves them open
+instead.
 
 ## Sizing `drain_timeout` for Kubernetes
 
@@ -161,6 +166,7 @@ batch acknowledged and the final commit persisted, or the run exits `Failed`.
 A pipeline thread that does not stop also fails the run, with the component
 `driver-N` for the first such thread, unless the run has already failed for
 another reason.
+So does a source call that does not return, with the component `source`.
 `ExitState::Failed` carries the failing component and reason; Kubernetes
 restarts the pod and the data replays.
 
@@ -173,7 +179,7 @@ Two more fields say what a stop left behind. Neither changes the exit code.
   value above `0` is no fault by itself. It covers records a pipeline thread
   could not flush before the deadline, which `sink_drain` does not count.
   Partitions revoked before the final commit are left out. It is `None` after a
-  controller panic.
+  controller panic, and when `run` gives up on a source call before the drain.
 
   At `0`, acknowledged records can still replay:
 
@@ -250,12 +256,46 @@ The drivers' deadline depends on how the drain started:
   cannot give up in time comes back after the feed's redelivery delay.
 - **After a controller panic**, there is no drain deadline. `run` tells the
   threads to stop within `drain_timeout` and gives up 500ms after that.
+- **After `run` gives up on a source call before the drain**, it is that moment.
 
 A thread held in a call takes its shutdown message and ends once that call
 returns. A thread that loops without taking its message runs until the process
 exits. Building another pipeline with the same name in the same
 process fails until the old thread ends, because that thread still holds the
 pipeline's shard-queue metrics.
+
+### A source call that does not return
+
+The controller thread makes every call on the source, such as `poll_events` and
+the final `commit`. It sees a stop only once the call it is in returns. `run`
+waits for the controller until 20s past the drain deadline. If the sink drain
+or an earlier step ended after that deadline, the 20s count from the end of
+that step. `run` then logs the source at `ERROR` and returns. The run exits
+`Failed` with the component `source`, unless it had already failed for another
+reason. A run that nothing has asked to stop has no such limit.
+
+What the report holds depends on the `step` in the log line:
+
+- **`final commit`**: the final `commit` or `flush_commits` did not return.
+  `final_watermarks` lists the positions committed before it, and
+  `final_commit_error` holds an error that says the call did not return.
+- **`before the drain`**: an earlier call did not return, such as `open`,
+  `poll_events` or `stop_reading`. `run` stops the pipeline threads and drains
+  the sink with no time left, so the sink abandons what it holds and that data
+  replays. `final_watermarks` is empty, because the report of the committed
+  positions never came.
+
+In both cases `run` closes the feed and waits at most 1s for it, so another
+worker can take the units.
+
+The controller thread runs on with the source and the I/O runtime. If the call
+returns, the controller still makes the final commit, which covers only
+acknowledged batches. If another worker has taken a unit by then, the unit is
+read twice.
+
+At the defaults, Kubernetes sends SIGKILL 5s after the drain deadline, before
+`run` gives up. The 20s matter to a process that nothing else stops, such as one
+on a bare host or an application that embeds Spate.
 
 ### Leaked queues {#leaked-queues-bounded-loud-contained}
 

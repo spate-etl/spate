@@ -55,7 +55,7 @@ const UNTESTED_BROKERS =
 
 export const CONNECTORS: Connector[] = [
   {name: 'Kafka', role: 'source', summary: 'Topics, through a consumer group. Supports Apache Kafka and Redpanda.', note: UNTESTED_BROKERS, crate: 'spate-kafka', docs: `${DOCS}/sources/kafka`, since: '0.1.0'},
-  {name: 'S3', role: 'source', summary: 'Backfills and new-object notifications. Supports AWS S3, RustFS, Ceph RGW and Garage, which sends no notifications.', also: 'Amazon', crate: 'spate-object-store', docs: `${DOCS}/sources/s3`, since: '0.1.0'},
+  {name: 'S3', role: 'source', summary: 'Backfills and new-object notifications. Supports AWS S3, RustFS, Ceph RGW and Garage, which sends no notifications.', also: 'Amazon, gzip, zstd, Zstandard', crate: 'spate-object-store', docs: `${DOCS}/sources/s3`, since: '0.1.0'},
   {name: 'Datagen', role: 'source', summary: 'Generated storefront events for demos and tests.', crate: 'spate-datagen', docs: `${DOCS}/sources/datagen`, since: '0.2.0'},
   {name: 'Google Cloud Storage', role: 'source', summary: 'Backfills and new-object notifications from GCS.', issue: 751},
   {name: 'Azure Blob Storage', role: 'source', summary: 'Backfills and new-object notifications.', issue: 752},
@@ -105,8 +105,8 @@ export const CONNECTORS: Connector[] = [
   {name: 'Amazon Kinesis', role: 'sink', summary: 'Records to a data stream.', also: 'AWS'},
   {name: 'Google Pub/Sub', role: 'sink', summary: 'Messages to a topic.'},
   {name: 'Blackhole and stdout', role: 'sink', summary: 'Measures a pipeline with no store behind it.'},
-  {name: 'Pulsar, RabbitMQ, Redis, MQTT and SQS', role: 'sink', summary: 'Records handed to another broker.'},
-  {name: 'MongoDB, Cassandra, ScyllaDB, DynamoDB and MySQL', role: 'sink', summary: 'Rows to an operational store.'},
+  {name: 'Pulsar, RabbitMQ, Redis, MQTT and SQS', role: 'sink', summary: 'Records handed to another broker.', also: 'Amazon, AWS'},
+  {name: 'MongoDB, Cassandra, ScyllaDB, DynamoDB and MySQL', role: 'sink', summary: 'Rows to an operational store.', also: 'Amazon, AWS'},
   {name: 'DuckDB', role: 'sink', summary: 'An embedded analytical file.'},
 
   {name: 'Amazon SQS', role: 'work queue', summary: 'A standard queue shared by every worker.', also: 'AWS', crate: 'spate-sqs', docs: `${DOCS}/feeds/sqs`, since: '0.4.0'},
@@ -129,7 +129,7 @@ export const CONNECTORS: Connector[] = [
   {name: 'Debezium', role: 'format', summary: 'Change events already in Kafka.', also: CDC},
   {name: 'Avro files', role: 'format', summary: 'Avro objects in storage.'},
   {name: 'Length-delimited records', role: 'format', summary: 'Protobuf and other binary records in objects.'},
-  {name: 'OTLP payloads', role: 'format', summary: 'Telemetry already in Kafka.'},
+  {name: 'OTLP payloads', role: 'format', summary: 'Telemetry already in Kafka.', also: 'OTel, OpenTelemetry'},
   {name: 'NetFlow, IPFIX and sFlow', role: 'format', summary: 'Network flow records.'},
   {name: 'Syslog', role: 'format', summary: 'Lines from hosts and network devices.'},
   {name: 'dnstap', role: 'format', summary: 'DNS query logs.'},
@@ -137,7 +137,7 @@ export const CONNECTORS: Connector[] = [
   {name: 'MessagePack', role: 'format', summary: 'Decode and encode.'},
   {name: 'JSON Schema', role: 'format', summary: 'JSON written through a schema registry.'},
   {name: 'AWS Glue Schema Registry', role: 'format', summary: 'Avro and Protobuf topics on Amazon MSK.'},
-  {name: 'Snappy, LZ4, bzip2 and xz', role: 'format', summary: 'Compressed objects. Gzip and Zstandard are ready in the S3 source.'},
+  {name: 'Snappy, LZ4, bzip2 and xz', role: 'format', summary: 'Compressed objects. Gzip and Zstandard are ready in the S3 source.', also: 'zstd'},
   {name: 'Arrow IPC', role: 'format', summary: 'Columnar batches between processes.'},
   {name: 'ORC', role: 'format', summary: 'Older Hadoop data.'},
   {name: 'CBOR and BSON', role: 'format', summary: 'Decode.'},

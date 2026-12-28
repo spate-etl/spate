@@ -54,7 +54,7 @@ for (const width of WIDTHS) {
     assert.equal(big.again!.rect.y, big.whole.y);
     assert.equal(big.again!.label.text, '100,000 written twice');
     assert.equal(small.again, undefined);
-    assert.ok(l.bars.every((b, i) => i === 0 || b.whole.x >= l.bars[i - 1].whole.x + b.whole.w), 'bars stand apart');
+    assert.ok(l.bars.every((b, i) => i === 0 || b.whole.x >= l.bars[i - 1].whole.x + b.whole.w + 2), 'bars stand apart');
   });
 
   test(`an event's line stands at its time at ${width} units`, () => {

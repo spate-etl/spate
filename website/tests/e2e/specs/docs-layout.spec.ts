@@ -169,13 +169,39 @@ test.describe('header with the wordmark', () => {
   });
 });
 
+/** Doubles the root size, with transitions off so the search box has its new width at once. */
+const doubleText = (page: Page) =>
+  page.addStyleTag({content: 'html { font-size: 200% !important; } * { transition: none !important; }'});
+
 /** WCAG 2.2 SC 1.4.4, with the root size doubled the way a browser's text size setting does. */
 for (const route of ['deliveryGuarantees', 'metrics', 'sqsFeed', 'kafkaFeed', 'shutdown', 'home', 'connectors'] as const) {
   test(`${route} at 200% text leaves no horizontal page scroll`, async ({page, colorMode}) => {
     await page.setViewportSize({width: 1280, height: 900});
     await gotoRoute(page, route, colorMode);
-    await page.addStyleTag({content: 'html { font-size: 200% !important; }'});
+    await doubleText(page);
     expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+  });
+}
+
+for (const width of [997, 1280]) {
+  test(`the header's parts stay apart at 200% text and ${width}px`, async ({page, colorMode}) => {
+    await page.setViewportSize({width, height: 900});
+    await gotoRoute(page, 'connectors', colorMode);
+    await doubleText(page);
+    const header = page.locator('.navbar__inner');
+    const parts = [
+      await box(header.locator('.navbar__logo')),
+      await box(header.locator('.site-nav__links')),
+      await box(header.locator('.navbar__search-input')),
+      await box(header.locator('.site-nav__mode')),
+    ];
+    for (const [i, part] of parts.slice(1).entries()) {
+      expect(part.x).toBeGreaterThanOrEqual(parts[i].x + parts[i].width);
+    }
+    const last = parts[parts.length - 1];
+    expect(last.x + last.width).toBeLessThanOrEqual(width);
+    const bar = await box(page.locator('.navbar'));
+    expect(parts[1].y + parts[1].height).toBeLessThanOrEqual(bar.y + bar.height);
   });
 }
 

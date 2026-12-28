@@ -39,6 +39,8 @@ html.docs-wrapper .main-wrapper > div {
  * inside it. Its inner width is the site frame, so the wordmark sits in the
  * same place on the homepage and on a docs page at any viewport. */
 .navbar {
+  height: auto;
+  min-height: var(--ifm-navbar-height);
   padding: 0;
   border-bottom: 1px solid var(--spate-border);
   box-shadow: none;
@@ -64,7 +66,9 @@ html.docs-wrapper .main-wrapper > div {
 
 .site-nav__links {
   display: flex;
-  gap: clamp(1rem, 2vw, 1.75rem);
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0 clamp(1rem, 2vw, 1.75rem);
   margin: 0;
   padding: 0;
   list-style: none;
@@ -72,7 +76,7 @@ html.docs-wrapper .main-wrapper > div {
 
 .site-nav__link {
   display: block;
-  padding: 0.6rem 0;
+  padding: 0.35rem 0;
   color: var(--spate-ink);
   font-weight: 600;
   font-size: 1.0625rem;
@@ -127,6 +131,27 @@ html.docs-wrapper .main-wrapper > div {
 .navbar-sidebar__back {
   background: var(--spate-surface-2);
   color: var(--spate-ink);
+}
+
+/* With large text the links wrap beside the wordmark, and the search box holds
+ * to a share of the window. At the default size neither rule changes a width. */
+@media (min-width: 997px) {
+  .navbar__inner {
+    flex-wrap: nowrap;
+  }
+
+  .navbar__inner > .navbar__items:first-child {
+    flex: none;
+  }
+
+  .navbar__items--right {
+    flex: 0 1 auto;
+    margin-left: auto;
+  }
+
+  .navbar__search-input {
+    width: min(12.5rem, 25vw);
+  }
 }
 
 /* The theme's own mobile sidebar carries the links under 997px. */

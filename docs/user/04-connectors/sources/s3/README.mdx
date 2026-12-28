@@ -67,7 +67,7 @@ pipeline with this source must have.
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `url` | string | `required` | The bucket and prefix, such as `s3://bucket/prefix/`. The source reads every object under it. `s3a://`, and `https://` on an AWS or Cloudflare R2 host, are also accepted. For another store, use `s3://` and set `endpoint` in the store. `file://` reads local files. Write `#` as `%23` and `?` as `%3F`. |
+| `url` | string | `required` | The bucket and prefix, such as `s3://bucket/prefix/`. The source reads every object under it. `s3a://` is also accepted, and `https://` with one of these hosts: `s3.<region>.amazonaws.com/<bucket>`, `<bucket>.s3.amazonaws.com`, `<bucket>.s3.<region>.amazonaws.com`, their `dualstack` forms, `<account>.r2.cloudflarestorage.com/<bucket>` and `<account>.<jurisdiction>.r2.cloudflarestorage.com/<bucket>`. For another store, use `s3://` and set `endpoint` in the store. `file://` reads local files. Write `#` as `%23` and `?` as `%3F`. |
 | `compression` | `auto` \| `none` \| `gzip` \| `zstd` | `auto` | The compression of the objects. `auto` uses the extension of the key: `.gz`, `.gzip`, `.zst` or `.zstd`. |
 | `split_target_bytes` | bytes | `64MiB` | The size of one unit of work. Larger objects are [cut into ranges](#large-objects), and smaller objects are read together, up to 16 in one unit. The minimum is `1MiB`. |
 | `prefetch_bytes` | bytes | `8MiB` | The size of one read from the store. It must be at least `chunk_bytes`. See [Tuning](#tuning). |
@@ -144,6 +144,10 @@ first:
 eval "$(aws configure export-credentials --profile my-profile --format env)"
 ```
 
+These credentials are often temporary, and Spate does not renew them. Make sure
+that they stay valid for longer than the job. After they expire, reads fail,
+and the units can go to the dead-letter destination.
+
 A role can be assumed only with a web identity token.
 
 ### Certificates
@@ -205,6 +209,8 @@ the in-process feed, fix the cause and run the job again.
 
 ### Records that are not read
 
+The source does not read some or all of an object in these cases:
+
 :::danger
 - **An object is overwritten.** Do not change objects while a job reads them.
   The source never mixes two versions, but it does not read the rest of the old
@@ -220,6 +226,11 @@ the in-process feed, fix the cause and run the job again.
 - **An object arrives after the listing.** Use
   [bucket notifications](bucket-notifications.mdx) for objects that arrive
   later.
+- **A bounded backfill is run or continued in the wrong way.** Two listers at
+  one location, a unit that is copied too late, or a checkpoint from an earlier
+  run can leave objects unread. See
+  [Keys can be left unread](bounded-backfill.mdx#run-the-job) and
+  [The checkpoint makes a new run skip keys](bounded-backfill.mdx#start-again-from-the-beginning).
 :::
 
 `Completed` means that the source read every unit, and that the sink wrote every
@@ -342,8 +353,8 @@ The store or the network is slow, or the store limits requests.
 ## Metrics
 
 [Metrics](../../../07-reference/metrics.md) describes the metrics that all
-sources and feeds have. The S3 source adds these. An object that is cut counts
-once for each range.
+sources and feeds have. The S3 source adds these. In the counts of completed,
+remaining and failed objects, an object that is cut counts once for each range.
 
 | Metric | Type | Extra labels | Description |
 |---|---|---|---|
@@ -371,7 +382,7 @@ When an object fails, the log has a `WARN` line with its key and the `reason`:
 | `not_found` | The object was deleted, or the source [cannot read its key](#limits). | If the object was deleted, nothing is left to read. If not, give it another key. |
 | `etag_drift` | The object was overwritten. | Read it with a new job. |
 | `undecodable` | The object is damaged or incomplete, has the wrong extension, or needs a zstd window larger than 128 MiB. The framer can also have refused it, or the store sent the wrong number of bytes. | Read the message, which has the cause. Set `compression` if the extension is wrong. If not, write the object again. |
-| `retries_exhausted` | The store did not answer correctly eight times. | Make sure that the store is healthy, and then deliver the unit again. |
+| `retries_exhausted` | The store did not answer correctly eight times, or a session token expired (`ExpiredToken` in the message). | Make sure that the store is healthy and that the credentials are valid, and then deliver the unit again. |
 
 Of these, only `retries_exhausted` usually passes when the unit is delivered
 again without another change.
@@ -386,7 +397,7 @@ Other errors:
 | A redirect, or a listing that fails after eight attempts | The bucket is in another region. | Set `region` in the store. |
 | `starts with http://, and neither …` | The endpoint is `http://`. | Set `allow_http: "true"`. |
 | `is not an object_store S3 option` | The option has a spelling error. | Correct the name. |
-| `cannot be overridden: owned by the url` | The store sets a bucket. | Put the bucket in the source's `url`. |
+| ``cannot be overridden: owned by the `url` `` | The store sets a bucket. | Put the bucket in the source's `url`. |
 | `is on a host form the store does not read` | The `https://` URL is not in a form that the source knows. | Use `s3://<bucket>/<prefix>`, and set `region` or `endpoint` in the store. |
 | A TLS error, with a hint to add the issuing CA | The client does not trust the store's certificate. | Set `tls.root_ca`. |
 | `failed to parse header value` | A credential has a character that is not permitted, often a line break at the end. | Remove it from the secret. |

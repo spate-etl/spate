@@ -63,6 +63,9 @@ prefix.
 
 ## Set up the store
 
+The store must send a notification for each new object. Follow the steps for
+your store and feed.
+
 :::danger Objects that the store does not announce are never read
 Spate does not list the bucket to find a missing notification. An object that
 was written before the notification rule took effect has none. On AWS S3, the

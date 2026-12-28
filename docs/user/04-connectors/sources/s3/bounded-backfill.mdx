@@ -64,10 +64,11 @@ is on one host.
 | Role | On the source's prefix | On the job location | On the feed |
 |---|---|---|---|
 | Lister | `s3:ListBucket` | Read, write and delete, and `s3:ListBucket` on the bucket | Send, and what the feed's startup check reads |
-| Worker | `s3:GetObject` | Read, and `s3:ListBucket` on the bucket | Receive, acknowledge and send, and what the feed's startup check reads |
+| Worker | `s3:GetObject`, and `s3:ListBucket` on the bucket | Read, and `s3:ListBucket` on the bucket | Receive, acknowledge and send, and what the feed's startup check reads |
 
-Without `s3:ListBucket` on the location's bucket, AWS S3 answers `403` for an
-object that does not exist yet, and the process fails.
+Without `s3:ListBucket` on a bucket, AWS S3 answers `403` for an object that
+does not exist. The process then fails when a listed object was deleted before
+its read, or when an object at the location does not exist yet.
 
 The
 [SQS feed](../../feeds/sqs/README.mdx#security-credentials-permissions-and-tls)

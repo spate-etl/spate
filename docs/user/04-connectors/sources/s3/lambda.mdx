@@ -83,7 +83,9 @@ a slow sink delays the start of the pipeline.
   plus the batching window. Set `maxReceiveCount` to at least 5.
 
 The role of the function needs the
-[permissions of a worker](bucket-notifications.mdx#permissions).
+[S3 permissions of a worker](bucket-notifications.mdx#permissions), and the
+permissions that the event source mapping uses on the queue. It does not send to
+the queue.
 
 ## Metrics
 

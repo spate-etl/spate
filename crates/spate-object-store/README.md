@@ -61,11 +61,8 @@ their defaults.
   its endpoint in the store's `object_store`. A URL carrying userinfo, a query or a
   fragment fails at load,
   and so do `memory://` and an S3 or R2 host in a form the client does not
-  parse, such as `s3.amazonaws.com`. The forms it parses are
-  `s3.<region>.amazonaws.com/<bucket>`, `<bucket>.s3.amazonaws.com`,
-  `<bucket>.s3.<region>.amazonaws.com`, their `dualstack` forms, and
-  `<account>.r2.cloudflarestorage.com/<bucket>`, with a jurisdiction after the
-  account if it has one.
+  parse, such as `s3.amazonaws.com`. The `url` row of the page linked below
+  lists the forms it parses.
 - `compression: auto` decides per object by extension. `.gz` and `.gzip` are
   gzip, `.zst` and `.zstd` are zstd, and any other key is read uncompressed.
 - A source over an S3 `url` that names no store fails at load, and so does one

@@ -11,7 +11,7 @@ use super::{DriverEvent, PauseCause, ThreadControl};
 use crate::admin::HealthState;
 use crate::backoff::Backoff;
 use crate::backpressure::{BackpressureParams, InflightBudget, Transition, WatermarkController};
-use crate::checkpoint::{AckRef, AdvanceCounter};
+use crate::checkpoint::{AckRef, AdvanceCounter, PendingGate};
 use crate::clock::{Clock, SharedClock, Stopwatch, SyncClock, SystemClock};
 use crate::config::{BackpressureSection, CheckpointSection};
 use crate::error::{ErrorClass, FatalError};
@@ -20,8 +20,9 @@ use crate::metrics::{BackpressureMetrics, SourceMetrics, SourceOp};
 use crate::ops::{BlockReason, PushOutcome, RunnableChain};
 use crate::record::{PartitionId, RawPayload};
 use crate::sink::ShardQueues;
-use crate::source::{LaneId, PayloadBatch, SourceLane};
+use crate::source::{DrainBarrier, LaneId, PayloadBatch, SourceLane};
 use crate::telemetry::RateLimit;
+use std::any::Any;
 use std::collections::VecDeque;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
@@ -119,7 +120,8 @@ pub(crate) struct DriverContext<L> {
     /// The drain's flag, set once the drain begins: checked inside
     /// long-running inner loops (blocked-batch retries) so a wedged batch
     /// cannot defer shutdown to the barrier timeout. A revocation sets no
-    /// flag: a batch held as not ready reads it from `control`.
+    /// flag: a thread that holds a batch as not ready serves it from
+    /// `control`.
     pub shutdown: Arc<AtomicBool>,
     /// Drives the idle flush and, through `bp`, the minimum pause.
     pub clock: SharedClock,
@@ -204,8 +206,7 @@ pub(crate) fn run_driver<L: SourceLane>(ctx: DriverContext<L>) -> DriverExit {
         stop_clock,
     } = ctx;
 
-    let mut lanes: Vec<L> = Vec::new();
-    let mut next_lane = 0usize;
+    let mut lanes: Lanes<L> = Lanes::new();
     let mut last_data = clock.now();
     let mut flushed_since_data = false;
     let mut pause_started: Option<Stopwatch> = None;
@@ -213,127 +214,47 @@ pub(crate) fn run_driver<L: SourceLane>(ctx: DriverContext<L>) -> DriverExit {
     // lane does not count.
     let mut empty_polls: usize = 0;
     // Control messages received outside the drain at the top of the loop: by a
-    // park with nothing to poll, or by a batch held as not ready. They are
-    // older than any message still in the channel, so they are served first.
+    // park with nothing to poll, or by a hold that could not serve them. They
+    // are older than any message still in the channel, so they are served
+    // first.
     let mut parked: VecDeque<ThreadControl<L>> = VecDeque::new();
-    // The pending-ceiling gate per owned partition: `issued` counts the
-    // batches this thread registered, `advanced` is the controller's
-    // retirement counter. A lane is skipped while the difference is at
-    // `checkpoint.max_pending_batches`.
-    let mut gates: FastMap<PartitionId, GateState> = FastMap::default();
-    // Consecutive lanes skipped as gated or finished; a full skipped pass
-    // parks on the control channel.
-    let mut skipped_streak = 0usize;
 
     loop {
         health.heartbeat(params.thread);
 
         // 1. Control messages (never block).
         while let Some(msg) = parked.pop_front().or_else(|| control.try_recv().ok()) {
-            match msg {
-                ThreadControl::AddLane { lane, gate } => {
-                    if let Some(gate) = gate {
-                        match gates.get(&lane.partition()) {
-                            // A later epoch replaces the gate wholesale;
-                            // the issued count restarts with the sequence.
-                            Some(g) if g.epoch >= gate.epoch => {}
-                            _ => {
-                                gates.insert(
-                                    lane.partition(),
-                                    GateState {
-                                        epoch: gate.epoch,
-                                        advanced: gate.advanced,
-                                        issued: 0,
-                                        gated: false,
-                                        closed_at: None,
-                                        paused: false,
-                                    },
-                                );
-                            }
-                        }
-                    }
-                    lanes.push(lane);
-                }
-                ThreadControl::StopLanes {
-                    lanes: stop,
-                    barrier,
+            let shutdown = serve(
+                msg,
+                &mut lanes,
+                chain.as_mut(),
+                &mut flushed_since_data,
+                &mut bp,
+                &budget,
+                &events,
+                &health,
+                &params,
+                &*stop_clock,
+            );
+            if let Some((barrier, deadline)) = shutdown {
+                flush_until(
+                    chain.as_mut(),
                     deadline,
-                } => {
-                    let mut stopped = 0usize;
-                    lanes.retain(|l| {
-                        let goes = stop.contains(&l.id());
-                        stopped += usize::from(goes);
-                        !goes
-                    });
-                    prune_gates(&mut gates, &lanes);
-                    // A streak counted against the old rotation would park
-                    // the smaller one before it has seen every lane.
-                    skipped_streak = 0;
-                    if stopped > 0 {
-                        flush_until(
-                            chain.as_mut(),
-                            deadline,
-                            &*stop_clock,
-                            &mut bp,
-                            &budget,
-                            &events,
-                            &health,
-                            params.thread,
-                            params.blocked_retry,
-                        );
-                    }
-                    // One arrival per stopped lane; the source sized the
-                    // barrier by lane count.
-                    for _ in 0..stopped {
-                        barrier.arrive();
-                    }
-                }
-                ThreadControl::FlushNow => {
-                    // Push the tail out now so the acks it holds can resolve
-                    // instead of waiting out a full `idle_flush` lull. Held
-                    // acks pin partition watermarks under sustained load.
-                    match chain.flush() {
-                        PushOutcome::Done => {
-                            flushed_since_data = true;
-                            bp.on_push_done();
-                        }
-                        PushOutcome::Blocked { .. } => bp.on_queue_rejected(&budget),
-                        PushOutcome::Fatal(error) => {
-                            let _ = events.send(DriverEvent::Fatal {
-                                thread: params.thread,
-                                error,
-                            });
-                        }
-                    }
-                }
-                ThreadControl::DropLanes { lanes: drop } => {
-                    // Committed-and-complete lanes are dropped without a flush;
-                    // their records are already sink-durable, and flushing here
-                    // emits a partial chunk once per completed unit.
-                    lanes.retain(|l| !drop.contains(&l.id()));
-                    prune_gates(&mut gates, &lanes);
-                    skipped_streak = 0;
-                }
-                ThreadControl::Shutdown { barrier, deadline } => {
-                    flush_until(
-                        chain.as_mut(),
-                        deadline,
-                        &*stop_clock,
-                        &mut bp,
-                        &budget,
-                        &events,
-                        &health,
-                        params.thread,
-                        params.blocked_retry,
-                    );
-                    lanes.clear();
-                    // Dropping the chain closes this thread's shard-queue
-                    // senders; the terminal stage fails the acks of any records
-                    // it still parks (its documented Drop contract).
-                    drop(chain);
-                    barrier.arrive();
-                    return DriverExit::Completed;
-                }
+                    &*stop_clock,
+                    &mut bp,
+                    &budget,
+                    &events,
+                    &health,
+                    params.thread,
+                    params.blocked_retry,
+                );
+                drop(lanes);
+                // Dropping the chain closes this thread's shard-queue
+                // senders; the terminal stage fails the acks of any records
+                // it still parks (its documented Drop contract).
+                drop(chain);
+                barrier.arrive();
+                return DriverExit::Completed;
             }
         }
 
@@ -341,8 +262,7 @@ pub(crate) fn run_driver<L: SourceLane>(ctx: DriverContext<L>) -> DriverExit {
         // the controller thread touches the Source.
         let queues_low = || queues_below_low(&queues, params.queue_low_ratio);
         if let Some(t) = bp.tick(&budget, queues_low) {
-            let owned = lanes.iter().map(SourceLane::id).collect();
-            apply_transition(t, owned, &events, &bp_metrics, &mut pause_started);
+            apply_transition(t, lanes.ids(), &events, &bp_metrics, &mut pause_started);
         }
         if bp.is_paused() {
             std::thread::sleep(params.poll_timeout);
@@ -350,7 +270,7 @@ pub(crate) fn run_driver<L: SourceLane>(ctx: DriverContext<L>) -> DriverExit {
         }
 
         // 3. Poll one lane (round-robin), or idle.
-        if lanes.is_empty() {
+        if lanes.queue.is_empty() {
             // Wait on the control channel, not the clock. Sleeping out the full
             // poll timeout delays every control message by up to that long,
             // including `Shutdown` and the `AddLane` handing over the next unit.
@@ -367,15 +287,13 @@ pub(crate) fn run_driver<L: SourceLane>(ctx: DriverContext<L>) -> DriverExit {
             );
             continue;
         }
-        next_lane %= lanes.len();
-        let lane_idx = next_lane;
-        next_lane += 1;
+        let lane_count = lanes.queue.len();
 
         // Head-of-line guard: while any lane in the rotation is producing, poll
         // with a zero timeout so one empty lane (a fetcher cold start, a
         // starved partition queue) never parks the thread while sibling lanes
         // hold ready data. Only a full empty pass blocks for the real timeout.
-        let lane_timeout = if empty_polls >= lanes.len() {
+        let lane_timeout = if empty_polls >= lane_count {
             params.poll_timeout
         } else {
             Duration::ZERO
@@ -387,9 +305,9 @@ pub(crate) fn run_driver<L: SourceLane>(ctx: DriverContext<L>) -> DriverExit {
         // ceiling. A pass in which every lane is gated or finished parks on the
         // control channel, where the controller's next harvest reopens the
         // gates. A finished lane is never polled again, so its gate is not read.
-        let finished = lanes[lane_idx].finished();
-        let partition = lanes[lane_idx].partition();
-        let at_ceiling = match gates.get_mut(&partition) {
+        let finished = lanes.queue[0].finished();
+        let partition = lanes.queue[0].partition();
+        let at_ceiling = match lanes.gates.get_mut(&partition) {
             Some(g) if !finished => {
                 let pending = g.issued.saturating_sub(g.advanced.get());
                 let at = pending >= params.max_pending_batches as u64;
@@ -416,16 +334,17 @@ pub(crate) fn run_driver<L: SourceLane>(ctx: DriverContext<L>) -> DriverExit {
                     && let Some(transition) =
                         g.source_request(at, &*clock, params.ceiling_pause_after)
                 {
-                    request_for_partition(transition, g.epoch, partition, &lanes, &events);
+                    request_for_partition(transition, g.epoch, partition, &lanes.queue, &events);
                 }
                 at
             }
             _ => false,
         };
         if finished || at_ceiling {
-            skipped_streak += 1;
-            if skipped_streak >= lanes.len() {
-                skipped_streak = 0;
+            lanes.queue.rotate_left(1);
+            lanes.skipped_streak += 1;
+            if lanes.skipped_streak >= lane_count {
+                lanes.skipped_streak = 0;
                 park_on_control(&control, &mut parked, params.poll_timeout);
                 idle_flush(
                     chain.as_mut(),
@@ -440,12 +359,12 @@ pub(crate) fn run_driver<L: SourceLane>(ctx: DriverContext<L>) -> DriverExit {
             }
             continue;
         }
-        skipped_streak = 0;
+        lanes.skipped_streak = 0;
+        let mut lane = lanes.take_next();
 
         // The poll result borrows the lane's buffers, so the fatal is latched
         // here and acted on once this block ends.
         let (fatal_reported, polled_batch) = {
-            let (lane, rotation) = split_for_poll(&mut lanes, lane_idx);
             let poll_started = Stopwatch::start(&SystemClock);
             let polled = lane
                 .poll(params.max_records, lane_timeout)
@@ -457,7 +376,7 @@ pub(crate) fn run_driver<L: SourceLane>(ctx: DriverContext<L>) -> DriverExit {
             match polled {
                 Ok(Some(mut batch)) => {
                     empty_polls = 0;
-                    if let Some(g) = gates.get_mut(&partition) {
+                    if let Some(g) = lanes.gates.get_mut(&partition) {
                         let id = batch.ack().batch_id();
                         // A batch stamped with another epoch has its
                         // registration discarded; nothing retires it from the
@@ -475,19 +394,15 @@ pub(crate) fn run_driver<L: SourceLane>(ctx: DriverContext<L>) -> DriverExit {
                         &queues,
                         &params,
                         &events,
-                        &|| rotation.ids(),
+                        &mut lanes,
                         &health,
                         &bp_metrics,
                         &mut pause_started,
                         &shutdown,
-                        &mut || {
-                            let seen = parked.len();
-                            parked.extend(control.try_iter());
-                            parked
-                                .range(seen..)
-                                .any(|msg| matches!(msg, ThreadControl::StopLanes { .. }))
-                                && rotation.loses_polled_partition(&parked)
-                        },
+                        &control,
+                        &mut parked,
+                        &mut flushed_since_data,
+                        &*stop_clock,
                     );
                     source_metrics.batch(counting.records, counting.bytes);
                     // A batch with no payloads gives the chain nothing to hold,
@@ -546,8 +461,9 @@ pub(crate) fn run_driver<L: SourceLane>(ctx: DriverContext<L>) -> DriverExit {
         if polled_batch {
             // The batch is finished, and the lane's next poll may be a long
             // way off behind a gate or a pause.
-            lanes[lane_idx].release_batch();
+            lane.release_batch();
         }
+        lanes.put_back(lane);
         if fatal_reported {
             // Dropping the chain closes this thread's shard-queue senders and
             // fails any parked acks (the terminal's Drop contract).
@@ -617,13 +533,13 @@ fn request_for_partition<L: SourceLane>(
     transition: Transition,
     epoch: u32,
     partition: PartitionId,
-    lanes: &[L],
+    lanes: &VecDeque<Box<L>>,
     events: &crossbeam_channel::Sender<DriverEvent>,
 ) {
     let lanes: Vec<LaneId> = lanes
         .iter()
         .filter(|l| l.partition() == partition)
-        .map(SourceLane::id)
+        .map(|l| l.id())
         .collect();
     let cause = PauseCause::Ceiling { epoch };
     let _ = events.send(match transition {
@@ -659,9 +575,213 @@ fn park_on_control<L>(
     }
 }
 
-/// Drop gates for partitions that no longer have a lane on this thread.
-fn prune_gates<L: SourceLane>(gates: &mut FastMap<PartitionId, GateState>, lanes: &[L]) {
-    gates.retain(|p, _| lanes.iter().any(|l| l.partition() == *p));
+/// The lanes a thread owns, and what it tracks for their partitions.
+struct Lanes<L> {
+    /// In poll order. The lane being polled is out of the queue, so the others
+    /// can come and go while its batch borrows it. Boxed because every poll
+    /// moves a lane out and back.
+    queue: VecDeque<Box<L>>,
+    /// The lane out for its poll.
+    polled: Option<(LaneId, PartitionId)>,
+    /// The pending-ceiling gate per owned partition: `issued` counts the
+    /// batches this thread registered, `advanced` is the controller's
+    /// retirement counter. A lane is skipped while the difference is at
+    /// `checkpoint.max_pending_batches`.
+    gates: FastMap<PartitionId, GateState>,
+    /// Consecutive lanes skipped as gated or finished; a full skipped pass
+    /// parks on the control channel.
+    skipped_streak: usize,
+}
+
+impl<L: SourceLane> Lanes<L> {
+    fn new() -> Self {
+        Lanes {
+            queue: VecDeque::new(),
+            polled: None,
+            gates: FastMap::default(),
+            skipped_streak: 0,
+        }
+    }
+
+    /// Take the front lane out for its poll.
+    ///
+    /// # Panics
+    ///
+    /// When the queue is empty.
+    fn take_next(&mut self) -> Box<L> {
+        let lane = self.queue.pop_front().expect("the queue holds a lane");
+        self.polled = Some((lane.id(), lane.partition()));
+        lane
+    }
+
+    /// Return the lane [`take_next`](Self::take_next) took, behind the others.
+    fn put_back(&mut self, lane: Box<L>) {
+        self.polled = None;
+        self.queue.push_back(lane);
+    }
+
+    /// Every lane's ID, the polled one included.
+    fn ids(&self) -> Vec<LaneId> {
+        self.polled
+            .iter()
+            .map(|&(id, _)| id)
+            .chain(self.queue.iter().map(|l| l.id()))
+            .collect()
+    }
+
+    fn add(&mut self, lane: L, gate: Option<PendingGate>) {
+        if let Some(gate) = gate {
+            match self.gates.get(&lane.partition()) {
+                // A later epoch replaces the gate wholesale; the issued count
+                // restarts with the sequence.
+                Some(g) if g.epoch >= gate.epoch => {}
+                _ => {
+                    self.gates.insert(
+                        lane.partition(),
+                        GateState {
+                            epoch: gate.epoch,
+                            advanced: gate.advanced,
+                            issued: 0,
+                            gated: false,
+                            closed_at: None,
+                            paused: false,
+                        },
+                    );
+                }
+            }
+        }
+        self.queue.push_back(Box::new(lane));
+    }
+
+    /// Drop the queued lanes in `named`, with the gates of partitions left
+    /// with no lane, and return how many lanes went. The polled lane and its
+    /// gate stay.
+    fn remove(&mut self, named: &[LaneId]) -> usize {
+        let before = self.queue.len();
+        self.queue.retain(|l| !named.contains(&l.id()));
+        let (queue, polled) = (&self.queue, self.polled);
+        self.gates.retain(|p, _| {
+            polled.is_some_and(|(_, held)| held == *p) || queue.iter().any(|l| l.partition() == *p)
+        });
+        // A streak counted against the old rotation would park the smaller one
+        // before it has seen every lane.
+        self.skipped_streak = 0;
+        before - self.queue.len()
+    }
+
+    /// Whether `named` has the polled lane.
+    fn names_polled(&self, named: &[LaneId]) -> bool {
+        self.polled.is_some_and(|(id, _)| named.contains(&id))
+    }
+
+    /// Whether a stop in `queued` leaves this thread no lane on the polled
+    /// lane's partition, once the messages before it are served.
+    ///
+    /// Failing a batch stalls its partition for as long as the partition stays
+    /// assigned, so a revocation that leaves a lane on it does not count.
+    fn loses_polled_partition(&self, queued: &VecDeque<ThreadControl<L>>) -> bool {
+        let Some((polled, partition)) = self.polled else {
+            return false;
+        };
+        let mut left: Vec<LaneId> = self
+            .queue
+            .iter()
+            .filter(|l| l.partition() == partition)
+            .map(|l| l.id())
+            .chain(std::iter::once(polled))
+            .collect();
+        for msg in queued {
+            match msg {
+                ThreadControl::AddLane { lane, .. } if lane.partition() == partition => {
+                    left.push(lane.id());
+                }
+                ThreadControl::DropLanes { lanes } => left.retain(|id| !lanes.contains(id)),
+                ThreadControl::StopLanes { lanes, .. } => {
+                    left.retain(|id| !lanes.contains(id));
+                    if left.is_empty() {
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+}
+
+/// Serve one control message. A `Shutdown` is handed back as its barrier and
+/// deadline, because the caller owns the chain it drops.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "free function over disjoint driver-state borrows"
+)]
+#[must_use]
+fn serve<L: SourceLane>(
+    msg: ThreadControl<L>,
+    lanes: &mut Lanes<L>,
+    chain: &mut dyn RunnableChain,
+    flushed_since_data: &mut bool,
+    bp: &mut WatermarkController<SyncClock>,
+    budget: &InflightBudget,
+    events: &crossbeam_channel::Sender<DriverEvent>,
+    health: &HealthState,
+    params: &DriverParams,
+    stop_clock: &dyn Clock,
+) -> Option<(DrainBarrier, Instant)> {
+    match msg {
+        ThreadControl::AddLane { lane, gate } => lanes.add(lane, gate),
+        ThreadControl::StopLanes {
+            lanes: stop,
+            barrier,
+            deadline,
+        } => {
+            let stopped = lanes.remove(&stop);
+            if stopped > 0 {
+                flush_until(
+                    chain,
+                    deadline,
+                    stop_clock,
+                    bp,
+                    budget,
+                    events,
+                    health,
+                    params.thread,
+                    params.blocked_retry,
+                );
+            }
+            // One arrival per stopped lane; the source sized the barrier by
+            // lane count.
+            for _ in 0..stopped {
+                barrier.arrive();
+            }
+        }
+        ThreadControl::FlushNow => {
+            // Push the tail out now so the acks it holds can resolve instead
+            // of waiting out a full `idle_flush` lull. Held acks pin partition
+            // watermarks under sustained load.
+            match chain.flush() {
+                PushOutcome::Done => {
+                    *flushed_since_data = true;
+                    bp.on_push_done();
+                }
+                PushOutcome::Blocked { .. } => bp.on_queue_rejected(budget),
+                PushOutcome::Fatal(error) => {
+                    let _ = events.send(DriverEvent::Fatal {
+                        thread: params.thread,
+                        error,
+                    });
+                }
+            }
+        }
+        ThreadControl::DropLanes { lanes: drop } => {
+            // Committed-and-complete lanes are dropped without a flush; their
+            // records are already sink-durable, and flushing here emits a
+            // partial chunk once per completed unit.
+            lanes.remove(&drop);
+        }
+        ThreadControl::Shutdown { barrier, deadline } => return Some((barrier, deadline)),
+    }
+    None
 }
 
 /// A fatal thread must not vanish before the drain choreography. The
@@ -674,7 +794,7 @@ fn prune_gates<L: SourceLane>(gates: &mut FastMap<PartitionId, GateState>, lanes
 fn park_until_shutdown<L: SourceLane>(
     control: &crossbeam_channel::Receiver<ThreadControl<L>>,
     mut parked: VecDeque<ThreadControl<L>>,
-    mut lanes: Vec<L>,
+    mut lanes: Lanes<L>,
     health: &HealthState,
     thread: usize,
 ) -> DriverExit {
@@ -692,23 +812,18 @@ fn park_until_shutdown<L: SourceLane>(
                 barrier,
                 ..
             }) => {
-                let mut stopped = 0usize;
-                lanes.retain(|l| {
-                    let goes = stop.contains(&l.id());
-                    stopped += usize::from(goes);
-                    !goes
-                });
+                let stopped = lanes.remove(&stop);
                 for _ in 0..stopped {
                     barrier.arrive();
                 }
             }
             Ok(ThreadControl::DropLanes { lanes: drop }) => {
-                lanes.retain(|l| !drop.contains(&l.id()));
+                lanes.remove(&drop);
             }
             // Chain already dropped here; nothing to flush.
             Ok(ThreadControl::FlushNow) => {}
             Ok(ThreadControl::Shutdown { barrier, .. }) => {
-                lanes.clear();
+                drop(lanes);
                 barrier.arrive();
                 return DriverExit::Failed;
             }
@@ -718,13 +833,74 @@ fn park_until_shutdown<L: SourceLane>(
     }
 }
 
+/// Serve control messages while the polled lane's batch is held as not ready.
+/// Returns whether a revocation takes the batch's partition, which ends the
+/// hold.
+///
+/// A message that names the polled lane stays in `parked` for the top of the
+/// loop, and so does a shutdown, which drops the chain. Every message behind
+/// one of them stays too, because messages are served in the order they were
+/// sent.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "free function over disjoint driver-state borrows"
+)]
+fn serve_during_hold<L: SourceLane>(
+    control: &crossbeam_channel::Receiver<ThreadControl<L>>,
+    parked: &mut VecDeque<ThreadControl<L>>,
+    lanes: &mut Lanes<L>,
+    chain: &mut dyn RunnableChain,
+    flushed_since_data: &mut bool,
+    bp: &mut WatermarkController<SyncClock>,
+    budget: &InflightBudget,
+    events: &crossbeam_channel::Sender<DriverEvent>,
+    health: &HealthState,
+    params: &DriverParams,
+    stop_clock: &dyn Clock,
+) -> bool {
+    parked.extend(control.try_iter());
+    while let Some(msg) = parked.pop_front_if(|msg| match msg {
+        ThreadControl::StopLanes { lanes: named, .. }
+        | ThreadControl::DropLanes { lanes: named } => !lanes.names_polled(named),
+        ThreadControl::Shutdown { .. } => false,
+        ThreadControl::AddLane { .. } | ThreadControl::FlushNow => true,
+    }) {
+        let shutdown = serve(
+            msg,
+            lanes,
+            chain,
+            flushed_since_data,
+            bp,
+            budget,
+            events,
+            health,
+            params,
+            stop_clock,
+        );
+        debug_assert!(shutdown.is_none(), "a shutdown stays parked");
+    }
+    lanes.loses_polled_partition(parked)
+}
+
+/// The error a thread stops with when its chain panics.
+fn chain_panicked(thread: usize, panic: &(dyn Any + Send)) -> FatalError {
+    FatalError {
+        component: format!("driver-{thread}"),
+        reason: format!(
+            "operator chain panicked: {}",
+            crate::task::panic_text(panic)
+        ),
+    }
+}
+
 /// Push one batch through the chain, retrying blocked pushes with the
 /// resume cursor until the batch completes or is abandoned for replay.
 ///
 /// A blocked batch is abandoned once `shutdown` is set. A batch held as not
-/// ready is also abandoned once `revoked` reports that a revocation takes its
-/// partition. A batch blocked on capacity is not, because the drain's flush
-/// waits on the same full queue.
+/// ready is also abandoned once a revocation takes its partition, and the
+/// thread serves its other control messages during the hold. A batch blocked
+/// on capacity does neither, because the drain's flush waits on the same full
+/// queue.
 ///
 /// The batch borrows the lane's buffers, so the retry loop must hold it.
 /// While blocked, the loop records each rejection with the backpressure
@@ -737,7 +913,7 @@ fn park_until_shutdown<L: SourceLane>(
     clippy::too_many_arguments,
     reason = "free function over disjoint driver-state borrows"
 )]
-fn drive_batch(
+fn drive_batch<L: SourceLane>(
     chain: &mut dyn RunnableChain,
     batch: &mut dyn PayloadBatch<'_>,
     bp: &mut WatermarkController<SyncClock>,
@@ -745,12 +921,15 @@ fn drive_batch(
     queues: &[ShardQueues],
     params: &DriverParams,
     events: &crossbeam_channel::Sender<DriverEvent>,
-    owned: &dyn Fn() -> Vec<LaneId>,
+    lanes: &mut Lanes<L>,
     health: &HealthState,
     bp_metrics: &BackpressureMetrics,
     pause_started: &mut Option<Stopwatch>,
     shutdown: &AtomicBool,
-    revoked: &mut dyn FnMut() -> bool,
+    control: &crossbeam_channel::Receiver<ThreadControl<L>>,
+    parked: &mut VecDeque<ThreadControl<L>>,
+    flushed_since_data: &mut bool,
+    stop_clock: &dyn Clock,
 ) -> Result<(), FatalError> {
     // Cloned before the first push. If the chain panics the batch may be
     // in an arbitrary state, but this handle can still fail it.
@@ -772,8 +951,31 @@ fn drive_batch(
                 // shutdown or a revocation to its deadline.
                 let cause = if shutdown.load(Ordering::Relaxed) {
                     Some("shutdown")
-                } else if reason == BlockReason::NotReady && revoked() {
-                    Some("revocation")
+                } else if reason == BlockReason::NotReady {
+                    // Serving a message can flush the chain, and that runs
+                    // the encoder.
+                    let served = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                        serve_during_hold(
+                            control,
+                            parked,
+                            lanes,
+                            chain,
+                            flushed_since_data,
+                            bp,
+                            budget,
+                            events,
+                            health,
+                            params,
+                            stop_clock,
+                        )
+                    }));
+                    match served {
+                        Ok(revoked) => revoked.then_some("revocation"),
+                        Err(panic) => {
+                            ack.fail();
+                            return Err(chain_panicked(params.thread, panic.as_ref()));
+                        }
+                    }
                 } else {
                     None
                 };
@@ -797,7 +999,7 @@ fn drive_batch(
                     bp.on_queue_rejected(budget);
                     let queues_low = || queues_below_low(queues, params.queue_low_ratio);
                     if let Some(t) = bp.tick(budget, queues_low) {
-                        apply_transition(t, owned(), events, bp_metrics, pause_started);
+                        apply_transition(t, lanes.ids(), events, bp_metrics, pause_started);
                     }
                 }
                 std::thread::sleep(retry_wait(reason, &mut capacity, params.blocked_retry));
@@ -808,13 +1010,7 @@ fn drive_batch(
             }
             Err(panic) => {
                 ack.fail();
-                return Err(FatalError {
-                    component: format!("driver-{}", params.thread),
-                    reason: format!(
-                        "operator chain panicked: {}",
-                        crate::task::panic_text(panic.as_ref())
-                    ),
-                });
+                return Err(chain_panicked(params.thread, panic.as_ref()));
             }
         }
     }
@@ -973,77 +1169,6 @@ fn idle_flush(
     }
 }
 
-/// A thread's lanes in rotation order while one of them is polled.
-///
-/// The poll's batch holds its lane mutably, so code that runs while the batch
-/// is pushed reads the lanes through this split.
-struct Rotation<'a, L> {
-    before: &'a [L],
-    polled: (LaneId, PartitionId),
-    after: &'a [L],
-}
-
-impl<L: SourceLane> Rotation<'_, L> {
-    /// Every lane's ID.
-    fn ids(&self) -> Vec<LaneId> {
-        self.before
-            .iter()
-            .map(SourceLane::id)
-            .chain(std::iter::once(self.polled.0))
-            .chain(self.after.iter().map(SourceLane::id))
-            .collect()
-    }
-
-    /// Whether a stop in `queued` leaves this thread no lane on the polled
-    /// lane's partition, once the messages before it are served.
-    ///
-    /// Failing a batch stalls its partition for as long as the partition stays
-    /// assigned, so a revocation that leaves a lane on it does not count.
-    fn loses_polled_partition(&self, queued: &VecDeque<ThreadControl<L>>) -> bool {
-        let (polled, partition) = self.polled;
-        let mut left: Vec<LaneId> = self
-            .before
-            .iter()
-            .chain(self.after)
-            .filter(|l| l.partition() == partition)
-            .map(SourceLane::id)
-            .chain(std::iter::once(polled))
-            .collect();
-        for msg in queued {
-            match msg {
-                ThreadControl::AddLane { lane, .. } if lane.partition() == partition => {
-                    left.push(lane.id());
-                }
-                ThreadControl::DropLanes { lanes } => left.retain(|id| !lanes.contains(id)),
-                ThreadControl::StopLanes { lanes, .. } => {
-                    left.retain(|id| !lanes.contains(id));
-                    if left.is_empty() {
-                        return true;
-                    }
-                }
-                _ => {}
-            }
-        }
-        false
-    }
-}
-
-/// The lane at `idx`, borrowed for its poll, and the rotation it is part of.
-///
-/// # Panics
-///
-/// When `idx` is not below `lanes.len()`.
-fn split_for_poll<L: SourceLane>(lanes: &mut [L], idx: usize) -> (&mut L, Rotation<'_, L>) {
-    let (before, rest) = lanes.split_at_mut(idx);
-    let (lane, after) = rest.split_first_mut().expect("idx is below lanes.len()");
-    let rotation = Rotation {
-        before,
-        polled: (lane.id(), lane.partition()),
-        after,
-    };
-    (lane, rotation)
-}
-
 /// Whether every shard queue of every installed sink is at or below `ratio`
 /// of its capacity, the reading the backpressure controller takes before a
 /// resume.
@@ -1087,14 +1212,82 @@ mod tests {
     use crate::admin::HealthThresholds;
     use crate::clock::TestClock;
     use crate::metrics::ComponentLabels;
-    use crate::pipeline::fakes::{ChainMode, ChainShared, FakeChain, SourceLog};
-    use crate::source::{DefaultLane, DrainBarrier};
+    use crate::pipeline::fakes::{ChainMode, ChainShared, FakeChain, HoldEnd, SourceLog};
+    use crate::source::DefaultLane;
     use bytesize::ByteSize;
     use spate_test::{HANG, wait_until};
     use std::sync::Mutex;
+    use std::sync::atomic::AtomicUsize;
 
-    fn lanes(ids: &[u32]) -> Vec<DefaultLane> {
-        ids.iter().map(|&id| DefaultLane(LaneId(id))).collect()
+    /// A thread's lanes, each on the partition of its own number and with a
+    /// gate for it.
+    fn lanes(ids: &[u32]) -> Lanes<PartitionLane> {
+        let mut lanes = Lanes::new();
+        for &id in ids {
+            let gate = PendingGate {
+                epoch: 1,
+                advanced: AdvanceCounter::new(),
+            };
+            lanes.add(PartitionLane(LaneId(id), PartitionId(id)), Some(gate));
+        }
+        lanes
+    }
+
+    /// The partitions `lanes` keeps a gate for, sorted.
+    fn gated(lanes: &Lanes<PartitionLane>) -> Vec<PartitionId> {
+        let mut partitions: Vec<PartitionId> = lanes.gates.keys().copied().collect();
+        partitions.sort_unstable_by_key(|p| p.0);
+        partitions
+    }
+
+    /// Each lane is lent in turn, and the IDs name it while it is out.
+    #[test]
+    fn a_lane_out_for_its_poll_is_still_listed() {
+        let mut held = lanes(&[0, 1, 2]);
+        for turn in [0, 1, 2, 0] {
+            let lane = held.take_next();
+            assert_eq!(lane.id(), LaneId(turn));
+            let mut ids = held.ids();
+            ids.sort_unstable();
+            assert_eq!(ids, [LaneId(0), LaneId(1), LaneId(2)], "lane {turn} out");
+            held.put_back(lane);
+        }
+    }
+
+    /// Lanes removed while another is out for its poll take their gates with
+    /// them. The polled lane is not removed, and its gate stays.
+    #[test]
+    fn removing_lanes_keeps_the_polled_lanes_gate() {
+        let mut held = lanes(&[0, 1, 2]);
+        let lane = held.take_next();
+        assert_eq!(held.remove(&[LaneId(0), LaneId(1)]), 1);
+        assert_eq!(gated(&held), [PartitionId(0), PartitionId(2)]);
+        held.put_back(lane);
+        assert_eq!(held.remove(&[LaneId(0)]), 1);
+        assert_eq!(gated(&held), [PartitionId(2)]);
+    }
+
+    /// A lane added under the gate's own epoch or an earlier one keeps the
+    /// partition's issued count. A later epoch starts it again.
+    #[test]
+    fn only_a_later_epoch_replaces_a_gate() {
+        let partition = PartitionId(0);
+        let mut held = Lanes::new();
+        let mut add = |id, epoch| {
+            let gate = PendingGate {
+                epoch,
+                advanced: AdvanceCounter::new(),
+            };
+            held.add(PartitionLane(LaneId(id), partition), Some(gate));
+            let gate = held.gates.get_mut(&partition).unwrap();
+            let before = (gate.epoch, gate.issued);
+            gate.issued = 5;
+            before
+        };
+        assert_eq!(add(0, 2), (2, 0));
+        assert_eq!(add(1, 2), (2, 5));
+        assert_eq!(add(2, 1), (2, 5));
+        assert_eq!(add(3, 3), (3, 0));
     }
 
     /// A paused thread stays paused while a sink queue is above the low ratio,
@@ -1417,14 +1610,119 @@ mod tests {
             let _ = thread.join_by(clock.now(), &*clock);
             std::panic::resume_unwind(panic);
         }
-        driver
-            .control
-            .send(ThreadControl::Shutdown {
-                barrier: DrainBarrier::new(1),
-                deadline: clock.now(),
-            })
-            .unwrap();
+        // The send fails when `check` has shut the thread down itself.
+        let _ = driver.control.send(ThreadControl::Shutdown {
+            barrier: DrainBarrier::new(1),
+            deadline: clock.now(),
+        });
         assert_eq!(thread.join().unwrap(), DriverExit::Completed);
+    }
+
+    /// A batch held as not ready, for a check that sends control messages.
+    struct Hold<'a> {
+        driving: &'a Driving<'a>,
+        answers: &'a AtomicUsize,
+        end: &'a Mutex<Option<HoldEnd>>,
+    }
+
+    impl Hold<'_> {
+        fn send(&self, msg: ThreadControl<BatchLane>) {
+            self.driving.driver.control.send(msg).unwrap();
+        }
+
+        /// Return once the thread has read every message sent before this
+        /// call, and still holds its batch.
+        fn wait_for_a_read(&self) {
+            // The thread reads its messages after each answer, so the second
+            // answer from here follows a read of all of them.
+            let target = self.answers.load(Ordering::Relaxed) + 2;
+            wait_until(HANG, "two more not-ready answers", || {
+                self.answers.load(Ordering::Relaxed) >= target
+            });
+        }
+
+        fn release(&self) {
+            *self.end.lock().unwrap() = Some(HoldEnd::Take);
+        }
+    }
+
+    /// Run `check` while a driver thread holds its one lane's batch as not
+    /// ready. The thread flushes only when a message asks it to.
+    fn with_hold(check: impl FnOnce(&Hold<'_>)) {
+        let answers = Arc::new(AtomicUsize::new(0));
+        let end = Arc::new(Mutex::new(None));
+        let mode = ChainMode::NotReady {
+            answers: Arc::clone(&answers),
+            end: Arc::clone(&end),
+        };
+        with_driver(mode, AN_HOUR, AN_HOUR, Some(1), false, |driving| {
+            let hold = Hold {
+                driving,
+                answers: &answers,
+                end: &end,
+            };
+            hold.wait_for_a_read();
+            check(&hold);
+            hold.release();
+        });
+    }
+
+    /// A flush asked for during a not-ready hold runs during the hold, so the
+    /// records the thread read earlier do not wait for it to end.
+    #[test]
+    fn a_hold_serves_a_flush() {
+        with_hold(|hold| {
+            hold.send(ThreadControl::FlushNow);
+            hold.driving.wait_for_flushes(1);
+        });
+    }
+
+    /// A revocation of lanes the thread does not have flushes nothing.
+    #[test]
+    fn a_revocation_of_no_lane_here_does_not_flush() {
+        with_hold(|hold| {
+            hold.send(ThreadControl::StopLanes {
+                lanes: vec![LaneId(7)],
+                barrier: DrainBarrier::new(1),
+                deadline: hold.driving.clock.now(),
+            });
+            hold.wait_for_a_read();
+            assert_eq!(hold.driving.flush_calls(), 0);
+        });
+    }
+
+    /// A shutdown read during a hold waits for the hold to end, and is then
+    /// served. The thread's shutdown flag is unset, as it is when the thread
+    /// reads the flag just before the controller sets it.
+    #[test]
+    fn a_shutdown_read_during_a_hold_is_served_after_it() {
+        with_hold(|hold| {
+            let barrier = DrainBarrier::new(1);
+            hold.send(ThreadControl::Shutdown {
+                barrier: barrier.clone(),
+                deadline: hold.driving.clock.now(),
+            });
+            hold.wait_for_a_read();
+            assert_eq!(barrier.remaining(), 1);
+            hold.release();
+            assert!(barrier.wait(HANG), "the thread never served its shutdown");
+        });
+    }
+
+    /// A message that names the held lane waits for the hold to end, and the
+    /// messages sent after it wait behind it.
+    #[test]
+    fn a_message_for_the_held_lane_keeps_its_place() {
+        with_hold(|hold| {
+            hold.send(ThreadControl::DropLanes {
+                lanes: vec![LaneId(0)],
+            });
+            hold.send(ThreadControl::FlushNow);
+            hold.wait_for_a_read();
+            assert_eq!(hold.driving.flush_calls(), 0);
+            hold.release();
+            hold.driving.wait_for_flushes(1);
+        });
     }
 
     const AN_HOUR: Duration = Duration::from_secs(3600);
@@ -1821,22 +2119,6 @@ mod tests {
         assert!(!queues_below_low(&both, 0.5), "the second is full");
     }
 
-    /// Wherever the split falls, it lends the lane at that index and lists
-    /// every lane's ID in rotation order.
-    #[test]
-    fn split_for_poll_lists_every_lane_at_every_split() {
-        let mut held = lanes(&[0, 1, 2]);
-        for idx in 0..held.len() {
-            let (lane, rotation) = split_for_poll(&mut held, idx);
-            assert_eq!(lane.id(), LaneId(u32::try_from(idx).unwrap()));
-            assert_eq!(
-                rotation.ids(),
-                vec![LaneId(0), LaneId(1), LaneId(2)],
-                "split at {idx}"
-            );
-        }
-    }
-
     /// Queued messages lose the polled partition when a stop among them leaves
     /// the thread no lane on it. Lane 0 on partition 0 is polled.
     #[test]
@@ -1884,13 +2166,10 @@ mod tests {
             ("no stop", vec![add(1, 0), ThreadControl::FlushNow], false),
         ];
         for (name, queued, lost) in cases {
-            let mut held = [
-                PartitionLane(LaneId(0), PartitionId(0)),
-                PartitionLane(LaneId(9), PartitionId(9)),
-            ];
-            let (_, rotation) = split_for_poll(&mut held, 0);
+            let mut held = lanes(&[0, 9]);
+            let _polled = held.take_next();
             assert_eq!(
-                rotation.loses_polled_partition(&VecDeque::from(queued)),
+                held.loses_polled_partition(&VecDeque::from(queued)),
                 lost,
                 "{name}"
             );
@@ -2003,11 +2282,11 @@ mod tests {
     /// other lane, with the gate's epoch.
     #[test]
     fn a_ceiling_request_names_only_the_partitions_lanes() {
-        let lanes = [
-            PartitionLane(LaneId(0), PartitionId(7)),
-            PartitionLane(LaneId(1), PartitionId(8)),
-            PartitionLane(LaneId(2), PartitionId(7)),
-        ];
+        let lanes = VecDeque::from([
+            Box::new(PartitionLane(LaneId(0), PartitionId(7))),
+            Box::new(PartitionLane(LaneId(1), PartitionId(8))),
+            Box::new(PartitionLane(LaneId(2), PartitionId(7))),
+        ]);
         let (tx, rx) = crossbeam_channel::unbounded();
         request_for_partition(Transition::Pause, 4, PartitionId(7), &lanes, &tx);
         request_for_partition(Transition::Resume, 4, PartitionId(7), &lanes, &tx);

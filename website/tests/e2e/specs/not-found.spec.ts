@@ -6,6 +6,13 @@ import {MISSING_ROUTE as MISSING, VIEWPORTS} from '../helpers/routes';
 
 const MODES: ColorMode[] = ['light', 'dark'];
 
+/** The page's three drawings, each with the file it takes on each ground. */
+const DRAWINGS = [
+  {holder: '.navbar .navbar__logo', light: 'wordmark.svg', dark: 'wordmark-dark.svg'},
+  {holder: '.site-footer__wordmark', light: 'wordmark.svg', dark: 'wordmark-dark.svg'},
+  {holder: '.not-found__art', light: 'salmon.svg', dark: 'salmon-dark.svg'},
+];
+
 for (const colorMode of MODES) {
   test.describe(`404 page: ${colorMode}`, () => {
     test.use({colorMode, viewport: VIEWPORTS.desktop});
@@ -24,8 +31,8 @@ for (const colorMode of MODES) {
     test('the header, the footer and the art load their drawings', async ({page}) => {
       await page.goto(MISSING);
       await settleColorMode(page, colorMode);
-      for (const name of ['.navbar .navbar__logo img:visible', '.site-footer__wordmark img', '.not-found__art img']) {
-        const image = page.locator(name).first();
+      for (const {holder: name} of DRAWINGS) {
+        const image = page.locator(`${name} img:visible`);
         await expect.poll(() => image.evaluate((el) => (el as HTMLImageElement).naturalWidth), {message: name}).toBeGreaterThan(0);
         const skew = await image.evaluate((el) => {
           const img = el as HTMLImageElement;
@@ -40,30 +47,34 @@ for (const colorMode of MODES) {
       expect(logo.y + logo.height).toBeLessThanOrEqual(header.y + header.height);
     });
 
-    // Ink on the block is under 4.5:1 in the light theme. The block has two
-    // parts, the art and the strip that runs from it to the right edge.
+    test('the header, the footer and the art take the drawing for the ground', async ({page, request}) => {
+      await page.goto(MISSING);
+      await settleColorMode(page, colorMode);
+      const [accent, ink] = await page.evaluate(() => {
+        const style = getComputedStyle(document.documentElement);
+        return ['--spate-accent', '--spate-ink'].map((name) => style.getPropertyValue(name).trim());
+      });
+      for (const {holder, ...file} of DRAWINGS) {
+        const image = page.locator(`${holder} img:visible`);
+        await expect(image).toHaveAttribute('src', `/img/brand/${file[colorMode]}`);
+        const drawing = await (await request.get(`/img/brand/${file[colorMode]}`)).text();
+        expect(drawing, `${holder}: the salmon`).toContain(`fill="${accent}"`);
+        if (holder !== '.not-found__art') expect(drawing, `${holder}: the letters`).toContain(`fill="${ink}"`);
+      }
+    });
+
     for (const width of [320, 390, 900, 901, 1505]) {
-      test(`the message stays off the block at ${width}px`, async ({page}) => {
+      test(`the message stays clear of the salmon at ${width}px`, async ({page}) => {
         await page.setViewportSize({width, height: 800});
         await page.goto(MISSING);
         await settleColorMode(page, colorMode);
-        const {parts, art, strip} = await page.evaluate(() => {
-          const rect = (el: Element) => {
-            const {left, top, bottom} = el.getBoundingClientRect();
-            return {left, top, bottom, right: el.getBoundingClientRect().right};
-          };
-          const main = document.querySelector('.not-found')!;
-          return {
-            parts: Array.from(main.querySelectorAll('.not-found__copy > :not(div), .not-found__actions > a')).map(rect),
-            art: rect(main.querySelector('.not-found__art')!),
-            strip: rect(main).bottom - Number.parseFloat(getComputedStyle(main, '::after').height),
-          };
-        });
+        const art = (await page.locator('.not-found__art img:visible').boundingBox())!;
+        const parts = await page.locator('.not-found__copy > :not(div), .not-found__actions > a').all();
         expect(parts).toHaveLength(4);
         for (const part of parts) {
-          expect(part.bottom, 'above the strip').toBeLessThanOrEqual(strip);
-          if (width <= 900) expect(part.bottom, 'above the art').toBeLessThanOrEqual(art.top);
-          else expect(part.left, 'right of the art').toBeGreaterThanOrEqual(art.right);
+          const {x, y, height} = (await part.boundingBox())!;
+          if (width <= 900) expect(y + height, 'above the salmon').toBeLessThanOrEqual(art.y);
+          else expect(x, 'right of the salmon').toBeGreaterThanOrEqual(art.x + art.width);
         }
       });
     }
@@ -75,3 +86,16 @@ for (const colorMode of MODES) {
     });
   });
 }
+
+/** The built page holds both grounds' drawings, and the theme's stylesheet hides one until the scripts run. */
+test.describe('404 page without scripts', () => {
+  test.use({javaScriptEnabled: false});
+
+  test('each drawing shows once', async ({page}) => {
+    await page.goto(MISSING);
+    for (const {holder} of DRAWINGS) {
+      await expect(page.locator(`${holder} img`)).toHaveCount(2);
+      await expect(page.locator(`${holder} img:visible`)).toHaveCount(1);
+    }
+  });
+});

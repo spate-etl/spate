@@ -7,19 +7,14 @@
  */
 
 :root {
-  --bench-bar: #2a78d6; /* headline-eligible mark */
+  --bench-bar: var(--spate-accent); /* headline-eligible mark */
   --bench-context: #8a8781; /* shown-but-not-ranked mark; >= 3:1, mark-only */
-  --bench-muted: #787670; /* muted ink; >= 4.5:1, carries body text */
+  --bench-muted: var(--spate-muted);
   --bench-grid: #e1e0d9;
   --bench-rule: var(--ifm-color-emphasis-300);
 }
 
 [data-theme='dark'] {
-  /* Selected, not flipped: a mark colour that only works in one theme is a
-   * bug in the other. */
-  --bench-bar: #3987e5;
-  --bench-context: #8a8781;
-  --bench-muted: #8a8781;
   --bench-grid: #2c2c2a;
 }
 
@@ -129,3 +124,400 @@
   margin-bottom: 0.5rem;
 }
 
+/* The benchmarks page ------------------------------------------------------ */
+
+.bench-eyebrow {
+  display: block;
+  font-family: var(--ifm-font-family-monospace);
+  font-size: 0.8rem;
+  letter-spacing: 0.03em;
+  color: var(--spate-muted);
+}
+
+.bench-h2 {
+  margin: 0;
+  font-size: clamp(1.75rem, 3vw, 2.75rem);
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  line-height: 1.1;
+}
+
+.bench-h2--small {
+  font-size: clamp(1.4rem, 2.2vw, 1.9rem);
+}
+
+.bench-mono {
+  font-family: var(--ifm-font-family-monospace);
+  font-size: 0.8rem;
+}
+
+.bench-muted {
+  color: var(--spate-muted);
+}
+
+.bench-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.15rem 0.55rem;
+  border: 1px solid var(--spate-border);
+  border-radius: 999px;
+  font-family: var(--ifm-font-family-monospace);
+  font-size: 0.75rem;
+  color: var(--spate-ink);
+  text-decoration: none;
+}
+
+.bench-ctas {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+
+.bench-panel {
+  padding: 1.5rem 1.75rem;
+  border: 1px solid var(--spate-border);
+  border-radius: 12px;
+  background: var(--spate-surface);
+}
+
+.bench-proof__tiles {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border: 1px solid var(--spate-border);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--spate-surface);
+}
+
+.bench-proof__tile {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  padding: 1.25rem 1.5rem;
+}
+
+.bench-proof__tile + .bench-proof__tile {
+  border-left: 1px solid var(--spate-border);
+}
+
+.bench-proof__value {
+  font-size: 2.1rem;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+
+.bench-proof__label {
+  font-size: 0.875rem;
+  color: var(--spate-muted);
+}
+
+.bench-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-bottom: 1rem;
+}
+
+.bench-tab {
+  padding: 0.45rem 0.9rem;
+  border: 1px solid var(--spate-border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--spate-muted);
+  font: inherit;
+  font-size: 0.875rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.bench-tab--on {
+  border-color: var(--spate-ink);
+  background: var(--spate-ink);
+  color: var(--spate-bg);
+}
+
+.bench-hero {
+  padding: 4.5rem 0 2rem;
+}
+
+.bench-hero .site-container {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.bench-hero__number {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0.75rem 1rem;
+  margin: 0;
+}
+
+.bench-hero__value {
+  font-size: clamp(4rem, 11vw, 9rem);
+  font-weight: 600;
+  letter-spacing: -0.045em;
+  line-height: 0.95;
+  font-variant-numeric: tabular-nums;
+}
+
+.bench-hero__unit {
+  font-size: clamp(1.25rem, 2.4vw, 1.75rem);
+  font-weight: 500;
+  color: var(--spate-accent);
+}
+
+.bench-hero__prov {
+  line-height: 1.8;
+}
+
+.bench-hero__lead {
+  max-width: 46rem;
+  color: var(--spate-ink);
+}
+
+.bench-hero__tiles {
+  margin-top: 0.5rem;
+}
+
+.bench-hero__coi {
+  margin: 0.5rem 0 0;
+  padding: 1rem 1.2rem;
+  border: 1px solid var(--spate-border);
+  border-left: 3px solid var(--spate-accent);
+  border-radius: 8px;
+  font-size: 0.925rem;
+  line-height: 1.55;
+  color: var(--spate-muted);
+}
+
+.bench-field {
+  padding: 2rem 0 5rem;
+}
+
+.bench-field__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 1rem;
+}
+
+.bench-field__head .bench-tabs {
+  margin: 0;
+}
+
+.bench-field__more {
+  margin-top: 1.25rem;
+  font-size: 0.95rem;
+}
+
+/* The field chart --------------------------------------------------------- */
+
+/* The one row gap between the label and the scale, at every width. It clears
+   the 0.5rem below the scale, so the endpoints sit nearer the bars they
+   measure than the heading over them. */
+.field__axis {
+  display: grid;
+  grid-template-columns: 2rem minmax(10rem, 18rem) 1fr 7rem;
+  row-gap: 0.6rem;
+  column-gap: 1rem;
+  padding-bottom: 0.5rem;
+  font-family: var(--ifm-font-family-monospace);
+  font-size: 0.75rem;
+  color: var(--spate-muted);
+}
+
+/* What the axis measures, then the bounds it measures between, in the track
+   column so both endpoints sit over the bars they scale. */
+.field__axis-label {
+  grid-column: 3;
+  grid-row: 1;
+  justify-self: center;
+}
+
+.field__axis-zero,
+.field__axis-end {
+  grid-column: 3;
+  grid-row: 2;
+}
+
+.field__axis-end {
+  justify-self: end;
+}
+
+.field__lanes {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.field__lane {
+  display: grid;
+  grid-template-columns: 2rem minmax(10rem, 18rem) 1fr 7rem;
+  gap: 1rem;
+  align-items: center;
+  padding: 0.6rem 0;
+  border-top: 1px solid var(--spate-border);
+}
+
+.field__rank {
+  font-family: var(--ifm-font-family-monospace);
+  font-size: 0.85rem;
+  color: var(--spate-muted);
+}
+
+.field__who {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  min-width: 0;
+}
+
+.field__name {
+  color: var(--spate-ink);
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.field__name:hover {
+  color: var(--spate-ink);
+  text-decoration: underline;
+}
+
+.field__vendor {
+  color: var(--spate-accent);
+}
+
+.field__meta {
+  font-family: var(--ifm-font-family-monospace);
+  font-size: 0.72rem;
+  color: var(--spate-muted);
+  overflow-wrap: anywhere;
+}
+
+.field__track {
+  position: relative;
+  height: 22px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--spate-ink) 6%, transparent);
+  overflow: hidden;
+}
+
+.field__bar {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--bench-bar);
+  transition: width 0.9s cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+.field__lane--context .field__bar {
+  background: var(--bench-context);
+  opacity: 0.55;
+}
+
+.field__capsule {
+  position: absolute;
+  top: 6px;
+  bottom: 6px;
+  border: 1px solid var(--spate-ink);
+  border-radius: 2px;
+  background: var(--spate-bg);
+}
+
+.field__notch {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--spate-ink);
+}
+
+.field__empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  padding-left: 0.6rem;
+  font-family: var(--ifm-font-family-monospace);
+  font-size: 0.72rem;
+  color: var(--spate-muted);
+}
+
+.field__value {
+  font-family: var(--ifm-font-family-monospace);
+  font-size: 0.9rem;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.field__spread {
+  font-size: 0.72rem;
+  color: var(--spate-muted);
+}
+
+.field__legend {
+  margin: 0.9rem 0 0;
+  font-family: var(--ifm-font-family-monospace);
+  font-size: 0.72rem;
+  line-height: 1.6;
+  color: var(--spate-muted);
+}
+
+.field--compact .field__lane {
+  padding: 0.45rem 0;
+}
+
+@media (max-width: 900px) {
+  .bench-proof__tiles {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .bench-proof__tile:nth-child(2) {
+    border-left: 1px solid var(--spate-border);
+  }
+
+  .bench-proof__tile:nth-child(3) {
+    border-left: 0;
+    border-top: 1px solid var(--spate-border);
+  }
+
+  .bench-proof__tile:nth-child(4) {
+    border-top: 1px solid var(--spate-border);
+  }
+
+  .field__axis,
+  .field__lane {
+    grid-template-columns: 1.5rem minmax(7rem, 10rem) 1fr 5rem;
+    column-gap: 0.5rem;
+  }
+}
+
+@media (max-width: 560px) {
+  .field__axis,
+  .field__lane {
+    grid-template-columns: 1.5rem 1fr auto;
+  }
+
+  .field__axis-label {
+    justify-self: start;
+  }
+
+  .field__value {
+    white-space: nowrap;
+  }
+
+  .field__track {
+    grid-column: 2 / span 2;
+  }
+
+  .field__axis-zero,
+  .field__axis-label,
+  .field__axis-end {
+    grid-column: 2 / span 2;
+  }
+}

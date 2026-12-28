@@ -1,6 +1,6 @@
 // Row selection for the benchmarks page, kept free of `@docusaurus/*` so `node --test` can load it.
 import {type Entrant, type Row} from '../Results/data.ts';
-import {headlineLanes, vendorLane} from '../home/benchmark.ts';
+import {headlineLanes, vendorLane} from './headline.ts';
 
 /** The comparability group with the most rows, the first one seen on a tie. `null` when there are no rows. */
 export function richestGroupKey(rows: Row[]): string | null {

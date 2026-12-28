@@ -6,7 +6,7 @@ import {isoDate, useRichestGroup} from '../benchmarks/vendorArm';
 import {PRIMARY, type Entrant, type Env, type Row} from '../Results/data';
 import {specOf} from '../Results/columns';
 import {fmt, unitLabel} from '../Results/format';
-import {headlineLanes, vendorLane} from './benchmark';
+import {headlineLanes, vendorLane} from '../benchmarks/headline';
 
 type Props = {rows: Row[]; entrants: Entrant[]; environments: Env[]; basePath: string};
 

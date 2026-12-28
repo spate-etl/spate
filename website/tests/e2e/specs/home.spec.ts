@@ -105,6 +105,24 @@ for (const [width, textSize, over] of [[390, 100, false], [1100, 100, false], [1
   });
 }
 
+test('the kill and the stop, side by side, line up', async ({page, colorMode}) => {
+  await page.setViewportSize(VIEWPORTS.desktop);
+  await gotoRoute(page, 'home', colorMode);
+  const charts = page.locator('#failures figure').getByRole('img');
+  await expect(charts).toHaveCount(2);
+  // The heights a reader compares: the drawing, its scale and times, its first two events, and the caption.
+  const heights = await charts.evaluateAll((all) =>
+    all.map((chart) => {
+      const top = (el: Element) => Math.round(el.getBoundingClientRect().top * 10) / 10;
+      const events = Array.from(chart.querySelectorAll('[data-event]'));
+      const others = Array.from(chart.querySelectorAll('text')).filter((t) => !t.closest('[data-event]') && !/twice/.test(t.textContent!));
+      return [chart, ...others, ...events.slice(0, 2).map((e) => e.querySelector('text')!), chart.closest('figure')!.querySelector('figcaption')!].map(top);
+    }),
+  );
+  expect(heights[0].length).toBeGreaterThan(8);
+  expect(heights[1]).toEqual(heights[0]);
+});
+
 /** The colour a focus ring has to stand out from: the nearest painted ground, or the hero's own. */
 function ring(el: Element): {ring: string; ground: string; drawn: boolean} {
   let at: Element | null = el.parentElement;

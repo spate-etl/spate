@@ -1,7 +1,7 @@
 /**
  * One recorded run over time: the records waiting at the source through an outage, or each batch at
  * the moment it reached the destination around a kill or a stop. The kill and the stop share a
- * scale, so their bars compare. The caption states every figure, read from the recording.
+ * scale and their label rows, so they compare side by side. The caption states every figure, read from the recording.
  */
 import React, {useId} from 'react';
 
@@ -28,12 +28,14 @@ function runOf(r: Recording): Run {
   const shared = {length: r.length_ms, events: r.events.map((e) => ({at: e.at_ms, what: e.what}))};
   if (r.waiting) {
     const line = r.waiting.map(([at, value]) => ({at, value}));
-    return {...shared, max: Math.max(...line.map((p) => p.value)), line};
+    return {...shared, max: Math.max(...line.map((p) => p.value)), labelRows: r.events.length, line};
   }
-  const drawn = [RECORDINGS.kill, RECORDINGS.stop].flatMap((o) => o.batches.filter(([at]) => at >= 0 && at <= o.length_ms));
+  const compared = [RECORDINGS.kill, RECORDINGS.stop];
+  const drawn = compared.flatMap((o) => o.batches.filter(([at]) => at >= 0 && at <= o.length_ms));
   return {
     ...shared,
     max: Math.max(...drawn.map(([, rows]) => rows)),
+    labelRows: Math.max(...compared.map((o) => o.events.length)),
     batches: r.batches.map(([at, rows, repeated]) => ({at, rows, repeated})),
   };
 }

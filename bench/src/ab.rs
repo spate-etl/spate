@@ -12,22 +12,28 @@
 //!
 //! 1. **Resolve the reference**, on the commit axis. A mistyped one costs
 //!    nothing if it is caught here, and ten minutes of building if it is not.
-//! 2. **Build both legs, completely, before measuring anything.** A build
+//! 2. **Keep the targets both trees declare.** A target on one side only is
+//!    reported as not comparable and not built. Built, it could turn on a
+//!    feature in a package the shared targets link, on that leg alone.
+//! 3. **Build both legs, completely, before measuring anything.** A build
 //!    interleaved with measurement would put a compile on one leg's replicate
 //!    and not the other's, and the machine is never quieter than while it is
 //!    not compiling.
-//! 3. **List both legs and intersect.** A case that exists on one side only is
+//! 4. **Leave out the targets whose features differ**, on the commit axis. The
+//!    two legs compiled different code for a package such a target links. When
+//!    every target differs the run is refused.
+//! 5. **List both legs and intersect.** A case that exists on one side only is
 //!    reported as not comparable rather than silently skipped.
-//! 4. **Calibrate once, on the base leg, and pin the count for both.** A
+//! 6. **Calibrate once, on the base leg, and pin the count for both.** A
 //!    self-calibrating head leg would answer a slowdown by running fewer
 //!    iterations, which hides it, and would make the resident-set and
 //!    allocation totals incomparable, since those are per-region rather than
 //!    per-iteration.
-//! 5. **Prime each (leg, case) once and mark the record `priming: true`.** The
+//! 7. **Prime each (leg, case) once and mark the record `priming: true`.** The
 //!    first execution of a freshly written binary pays for page faults and, on
 //!    macOS, a first-run security scan. Unprimed, that cost lands entirely on
 //!    whichever leg happens to run replicate 0 first.
-//! 6. **Interleave, flipping the leg order on replicate parity.** Replicate *k*
+//! 8. **Interleave, flipping the leg order on replicate parity.** Replicate *k*
 //!    of both legs runs adjacent in time, so whatever the machine was doing at
 //!    that moment is common to the pair and cancels when the pair is
 //!    differenced. Flipping the order stops a systematic "second one is
@@ -59,10 +65,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use crate::cargo::{self, BenchTarget, Selection};
-use crate::compare::{Cause, Comparison, Leg, NotComparable, guard_fingerprints, load_leg};
-use crate::fingerprint::BuildFingerprint;
+use crate::cargo::{self, BenchTarget, Built, Discovery, Selection};
+use crate::compare::{
+    Cause, Comparison, Leg, LegFeatures, LinkedFeatures, NotComparable, guard_fingerprints,
+    linked_features, load_leg,
+};
 pub use crate::fingerprint::{Axis, BASE_LEG, HEAD_LEG};
+use crate::fingerprint::{BuildFingerprint, FIELD_FEATURES};
 use crate::note;
 use crate::protocol::Listing;
 use crate::record::{CaseId, Record};
@@ -118,8 +127,8 @@ struct Prepared {
     fingerprint: BuildFingerprint,
 }
 
-/// Builds a leg and asks it what it can measure.
-fn prepare(plan: &Plan, git_describe: Option<String>, dirty: bool) -> Result<Prepared, String> {
+/// The selected targets of a leg's tree.
+fn find(plan: &Plan) -> Result<Discovery, String> {
     let mut discovery = cargo::discover(&plan.dir, &plan.feature_args)?;
     if discovery.targets.is_empty() {
         return Err(format!(
@@ -133,15 +142,170 @@ fn prepare(plan: &Plan, git_describe: Option<String>, dirty: bool) -> Result<Pre
         &plan.selection,
         &format!("the {} leg at {}", plan.leg, plan.dir.display()),
     )?;
+    Ok(discovery)
+}
 
+/// Builds the targets `discovery` holds.
+fn compile(plan: &Plan, discovery: &Discovery) -> Result<Built, String> {
     note(&format!(
         "building {} target(s) for the {} leg in {}",
         discovery.targets.len(),
         plan.leg,
         plan.dir.display()
     ));
-    let binaries = cargo::build(&plan.dir, &plan.target_dir, &discovery, &plan.feature_args)?;
+    cargo::build(&plan.dir, &plan.target_dir, discovery, &plan.feature_args)
+}
 
+/// Builds a leg that has no partner and asks it what it can measure.
+fn prepare(plan: &Plan, git_describe: Option<String>, dirty: bool) -> Result<Prepared, String> {
+    let discovery = find(plan)?;
+    let built = compile(plan, &discovery)?;
+    let features = own_features(&discovery, &built);
+    open(plan, &discovery, &built, features, git_describe, dirty)
+}
+
+/// What a leg's tree declares and its build compiled.
+fn features_of<'a>(discovery: &'a Discovery, built: &'a Built) -> LegFeatures<'a> {
+    LegFeatures {
+        declared: &discovery.declared,
+        compiled: &built.features,
+        links: &discovery.links,
+    }
+}
+
+/// The packages that own `targets`.
+fn owners(targets: &[BenchTarget]) -> BTreeSet<&str> {
+    targets.iter().map(|t| t.package.as_str()).collect()
+}
+
+/// Every feature a leg compiled for its targets, with no other leg to judge it
+/// against.
+fn own_features(discovery: &Discovery, built: &Built) -> LinkedFeatures {
+    let leg = features_of(discovery, built);
+    features_against(leg, leg, &owners(&discovery.targets))
+}
+
+/// The features `leg` compiled for the targets of `owners`, judged against the
+/// other leg.
+fn features_against(
+    leg: LegFeatures<'_>,
+    against: LegFeatures<'_>,
+    owners: &BTreeSet<&str>,
+) -> LinkedFeatures {
+    let mut out = LinkedFeatures::default();
+    for owner in owners {
+        out.merge(linked_features(leg, against, owner));
+    }
+    out
+}
+
+/// Drops the targets only one tree declares, and says which they were.
+///
+/// # Errors
+///
+/// When the two trees share no target.
+fn keep_shared_targets(
+    base: &mut Discovery,
+    head: &mut Discovery,
+    chosen: &Selection,
+) -> Result<Vec<NotComparable>, String> {
+    let shared: BTreeSet<BenchTarget> = base
+        .targets
+        .iter()
+        .filter(|target| head.targets.contains(target))
+        .cloned()
+        .collect();
+    if shared.is_empty() {
+        return Err(format!(
+            "the two legs share no wall-clock target{}. base has {}, head has {}.",
+            selection(chosen),
+            base.targets.len(),
+            head.targets.len()
+        ));
+    }
+    let mut dropped = Vec::new();
+    for (side, discovery) in [(BASE_LEG, base), (HEAD_LEG, head)] {
+        discovery.targets.retain(|target| {
+            let keep = shared.contains(target);
+            if !keep {
+                note(&format!(
+                    "'{target}' exists on the {side} leg only; it will be listed as not comparable"
+                ));
+                dropped.push(NotComparable {
+                    what: target.to_string(),
+                    why: format!("present only in the {side} leg, so it was not built on either"),
+                    cause: Cause::Other,
+                });
+            }
+            keep
+        });
+    }
+    Ok(dropped)
+}
+
+/// Drops the shared targets whose features differ between the legs, and says
+/// which they were.
+///
+/// Drops nothing when every target differs. The fingerprints then disagree, and
+/// [`guard_fingerprints`] refuses the run.
+fn leave_out_differing_targets(
+    base: (&mut Discovery, &Built),
+    head: (&mut Discovery, &Built),
+) -> Vec<NotComparable> {
+    let mut differing: BTreeMap<String, String> = BTreeMap::new();
+    let (base_leg, head_leg) = (features_of(base.0, base.1), features_of(head.0, head.1));
+    let owners = owners(&base.0.targets);
+    for owner in &owners {
+        let ours = linked_features(base_leg, head_leg, owner).guarded;
+        let theirs = linked_features(head_leg, base_leg, owner).guarded;
+        if ours != theirs {
+            let on = |only: Vec<&String>| crate::quoted(only.into_iter().map(String::as_str));
+            let mut sides = Vec::new();
+            for (side, only) in [
+                (BASE_LEG, ours.difference(&theirs).collect::<Vec<_>>()),
+                (HEAD_LEG, theirs.difference(&ours).collect()),
+            ] {
+                if !only.is_empty() {
+                    sides.push(format!("{} on the {side} leg only", on(only)));
+                }
+            }
+            differing.insert((*owner).to_owned(), sides.join(", "));
+        }
+    }
+    if differing.len() == owners.len() {
+        return Vec::new();
+    }
+    let mut dropped = Vec::new();
+    for target in &base.0.targets {
+        if let Some(sides) = differing.get(&target.package) {
+            note(&format!("'{target}' is left out: it links {sides}"));
+            dropped.push(NotComparable {
+                what: target.to_string(),
+                why: format!(
+                    "the legs compiled different features for a package it links: {sides}. \
+                     `--allow {FIELD_FEATURES}` measures it anyway"
+                ),
+                cause: Cause::FeaturesLeftOut,
+            });
+        }
+    }
+    for discovery in [base.0, head.0] {
+        discovery
+            .targets
+            .retain(|target| !differing.contains_key(&target.package));
+    }
+    dropped
+}
+
+/// Asks each built target of a leg what it can measure.
+fn open(
+    plan: &Plan,
+    discovery: &Discovery,
+    built: &Built,
+    features: LinkedFeatures,
+    git_describe: Option<String>,
+    dirty: bool,
+) -> Result<Prepared, String> {
     let (rustc, host_triple) = cargo::toolchain(&plan.dir)?;
     let fingerprint = BuildFingerprint {
         protocol: crate::protocol::PROTOCOL_VERSION,
@@ -151,7 +315,8 @@ fn prepare(plan: &Plan, git_describe: Option<String>, dirty: bool) -> Result<Pre
         host_triple: Some(host_triple),
         profile: Some("bench".to_owned()),
         codegen: Some(cargo::codegen_digest(&plan.dir)),
-        features: discovery.features.clone(),
+        features: features.guarded.into_iter().collect(),
+        undeclared_features: features.undeclared.into_iter().collect(),
         feature_args: plan.feature_args.clone(),
         git_describe,
         dirty,
@@ -164,7 +329,8 @@ fn prepare(plan: &Plan, git_describe: Option<String>, dirty: bool) -> Result<Pre
     // the plan does not change while the leg is measured.
     let period = slow_period(plan.target_ms, plan.warmup_ms);
     for target in &discovery.targets {
-        let binary = binaries
+        let binary = built
+            .executables
             .get(target)
             .ok_or_else(|| format!("no binary for '{target}'"))?;
         let runner = Runner::open(binary, target, &plan.dir, &fingerprint, period)?;
@@ -354,9 +520,10 @@ fn guard_out(base_plan: &Plan, head_plan: &Plan) -> Result<(), String> {
 /// Builds two legs and measures them against each other.
 ///
 /// What both [`ab`] and [`arms`] are, once each has decided what its two legs
-/// *are*. The five properties that make the result a comparison (build both
-/// before measuring, intersect, calibrate once and pin, prime, interleave) live
-/// here and are therefore the same on both axes by construction.
+/// *are*. The properties that make the result a comparison (build the shared
+/// targets, build both legs before measuring, intersect the cases, calibrate
+/// once and pin, prime, interleave) live here and are therefore the same on
+/// both axes by construction.
 fn two_legs(base_plan: &Plan, head_plan: &Plan, allow: &[String]) -> Result<AbOutcome, String> {
     // Both callers guard this, each before the setup a bad count should not
     // cost. Asserted again here, beside the interleave the guard exists for.
@@ -376,21 +543,62 @@ fn two_legs(base_plan: &Plan, head_plan: &Plan, allow: &[String]) -> Result<AbOu
     // commit, produce two fingerprints that differ in nothing but `leg`, which
     // is what makes an empty significant table mean something.
     let (base_describe, base_dirty) = worktree::describe(&base_plan.dir);
-    let base = prepare(base_plan, base_describe, base_dirty)?;
-    let head = prepare(head_plan, head_describe, head_dirty)?;
+    let mut base_found = find(base_plan)?;
+    let mut head_found = find(head_plan)?;
+    let mut left_out = keep_shared_targets(&mut base_found, &mut head_found, &base_plan.selection)?;
+    let base_built = compile(base_plan, &base_found)?;
+    let head_built = compile(head_plan, &head_found)?;
+
+    let (base_features, head_features) = match head_plan.axis {
+        Axis::Commit => {
+            if !allow.iter().any(|field| field == FIELD_FEATURES) {
+                left_out.extend(leave_out_differing_targets(
+                    (&mut base_found, &base_built),
+                    (&mut head_found, &head_built),
+                ));
+            }
+            let base_leg = features_of(&base_found, &base_built);
+            let head_leg = features_of(&head_found, &head_built);
+            let owners = owners(&base_found.targets);
+            (
+                features_against(base_leg, head_leg, &owners),
+                features_against(head_leg, base_leg, &owners),
+            )
+        }
+        Axis::Arm => (
+            own_features(&base_found, &base_built),
+            own_features(&head_found, &head_built),
+        ),
+    };
+    let base = open(
+        base_plan,
+        &base_found,
+        &base_built,
+        base_features,
+        base_describe,
+        base_dirty,
+    )?;
+    let head = open(
+        head_plan,
+        &head_found,
+        &head_built,
+        head_features,
+        head_describe,
+        head_dirty,
+    )?;
 
     // The comparability guard runs here, before a single replicate, rather than
     // on the records afterwards. Both fingerprints exist the moment both legs
-    // are built, and a feature-resolution difference that will refuse the
-    // comparison should not first cost the whole measurement.
+    // are built, and a difference that will refuse the comparison should not
+    // first cost the whole measurement.
     guard_fingerprints(&base.fingerprint, &head.fingerprint, allow)?;
 
     let shared: Vec<CaseId> = base.cases.intersection(&head.cases).cloned().collect();
     if shared.is_empty() {
         return Err(format!(
             "the two legs share no case{}. base has {}, head has {}. \
-             A filter that matches nothing, or a target added on one side only, \
-             both look like this.",
+             A filter that matches nothing and a case renamed on one side both \
+             look like this.",
             selection(&base_plan.selection),
             base.cases.len(),
             head.cases.len()
@@ -494,6 +702,7 @@ fn two_legs(base_plan: &Plan, head_plan: &Plan, allow: &[String]) -> Result<AbOu
     let base_leg: Leg = load_leg(&base.out)?;
     let head_leg: Leg = load_leg(&head.out)?;
     let mut comparison = crate::compare::compare(base_leg, head_leg, allow)?;
+    comparison.not_comparable.extend(left_out);
     comparison.not_comparable.extend(one_sided);
     comparison.not_comparable.sort();
     comparison.not_comparable.dedup();

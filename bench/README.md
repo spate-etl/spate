@@ -28,10 +28,19 @@ cargo xtask bench compare <base-dir> <head-dir> --format markdown
 `--package` narrows the *build*, by exact crate name and repeatable;
 `--exclude` drops one crate's targets from it the same way, and cannot be given
 with `--package`; `--filter` narrows the case list within whatever was built.
-Narrowing never narrows the resolved features the two legs are guarded on, so a
-narrowed run can be refused over a feature neither leg built; `--allow features`
-waives that, and the report's header says it was waived. `--allow` takes any
-guard's name and repeats.
+
+`bench ab` builds the targets both trees declare, and its report names the ones
+only one tree has. It then compares the features cargo compiled for the
+workspace packages each target links:
+
+- When both trees declare a feature and only one leg compiled it, the targets
+  that link its package are left out and named. When that is every target, the
+  run is refused. `--allow features` measures them anyway, and the report's
+  header says the guard was waived.
+- When only one tree declares a feature, the targets are compared and the
+  header names the feature.
+
+`--allow` takes any guard's name and repeats.
 
 `bench ab` builds the reference in a detached worktree, builds this tree, and
 interleaves the two — expect two full bench-profile builds before the first

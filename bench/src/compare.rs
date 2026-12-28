@@ -6,8 +6,9 @@
 //! hazards, each of which has a guard below:
 //!
 //! - **The builds must be the same build.** Two legs from different toolchains,
-//!   targets, profiles or resolved feature sets are not a comparison, whatever
-//!   the numbers look like. That is a hard error before any pairing, with an
+//!   targets, profiles or compiled features are not a comparison, whatever
+//!   the numbers look like. An `ab` first leaves out each target whose features
+//!   differ. What still differs is a hard error before any pairing, with an
 //!   `--allow` escape hatch that is printed in the report header, along with
 //!   what the two legs disagreed about, so a reader is never shown a bypassed
 //!   guard silently.
@@ -27,8 +28,8 @@
 //!   it; two feature arms have to *disagree*, since agreement there means the
 //!   feature never reached the case and the two columns are one measurement
 //!   twice. This is the guard the `features` fingerprint cannot be: `features`
-//!   records what was passed to cargo, and a feature that became a default
-//!   agrees there while compiling something else. Demoted per case, systemic
+//!   leaves out a feature only one tree declares, and every crate outside the
+//!   workspace. Demoted per case, systemic
 //!   when every judged case answers the same way, and asserting nothing for a
 //!   case that declares nothing.
 //! - **A metric can exist on one side only.** `peak_rss_bytes` is conditional
@@ -66,6 +67,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use crate::cargo::Features;
 use crate::fingerprint::{Axis, BASE_LEG, BuildFingerprint, FIELD_FEATURES, HEAD_LEG, Host};
 use crate::record::{CaseId, Record};
 use crate::stats::{Analysis, analyse, seed_for};
@@ -284,7 +286,10 @@ pub enum Cause {
     /// The two arms declared the same compiled subject and were compared anyway,
     /// under [`ALLOW_BUILD`].
     BuildSameCompared,
-    /// Anything else: a one-sided case, mismatched iteration counts, an
+    /// The two legs compiled different features for a package the target links,
+    /// and the target was left out.
+    FeaturesLeftOut,
+    /// Anything else: a one-sided target or case, mismatched iteration counts, an
     /// unpaired replicate, a metric that could not be analyzed.
     Other,
 }
@@ -305,6 +310,7 @@ impl Cause {
             Self::BuildCompared => "build_compared",
             Self::BuildSameLeftOut => "build_same_left_out",
             Self::BuildSameCompared => "build_same_compared",
+            Self::FeaturesLeftOut => "features_left_out",
             Self::Other => "other",
         }
     }
@@ -411,14 +417,79 @@ impl Comparison {
     ///
     /// On the commit axis, empty for any comparison [`compare`] produced without
     /// `--allow`: a difference that was not waived is a refusal rather than a
-    /// report. On the arm axis the resolved feature set differs by construction
-    /// and appears here with nothing waived, which is how a report names both
+    /// report. On the arm axis the compiled features differ by construction
+    /// and appear here with nothing waived, which is how a report names both
     /// arms. Not filtered by what was waived, because this states what is true
     /// of the two legs rather than what the run was told to permit.
     #[must_use]
     pub fn divergences(&self) -> Vec<Divergence> {
         divergences(&guarded(&self.base), &guarded(&self.head))
     }
+}
+
+/// What one leg's tree declares, and what its build compiled.
+#[derive(Debug, Clone, Copy)]
+pub struct LegFeatures<'a> {
+    /// The features each workspace member declares.
+    pub declared: &'a Features,
+    /// The features each compiled workspace member was built with.
+    pub compiled: &'a Features,
+    /// The workspace members each target owner links.
+    pub links: &'a BTreeMap<String, BTreeSet<String>>,
+}
+
+/// One leg's compiled features, split by whether the other leg can be held to
+/// them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LinkedFeatures {
+    /// `package/feature` where both legs link the package and both trees
+    /// declare the feature. Two legs that differ here compiled different code.
+    pub guarded: BTreeSet<String>,
+    /// `package/feature` where the other tree does not declare the feature.
+    pub undeclared: BTreeSet<String>,
+}
+
+impl LinkedFeatures {
+    /// Adds another owner's features to these.
+    pub fn merge(&mut self, other: Self) {
+        self.guarded.extend(other.guarded);
+        self.undeclared.extend(other.undeclared);
+    }
+}
+
+/// The features `leg` compiled for the targets of `owner`, judged against the
+/// leg it is compared with.
+///
+/// A feature both trees declare, on a package only `leg` links, is in neither
+/// set: the dependency is new to the target, so the other leg compiled nothing
+/// to compare it with.
+#[must_use]
+pub fn linked_features(
+    leg: LegFeatures<'_>,
+    against: LegFeatures<'_>,
+    owner: &str,
+) -> LinkedFeatures {
+    let mut out = LinkedFeatures::default();
+    for package in leg.links.get(owner).into_iter().flatten() {
+        let both_link = against
+            .links
+            .get(owner)
+            .is_some_and(|linked| linked.contains(package))
+            && against.compiled.contains_key(package);
+        for feature in leg.compiled.get(package).into_iter().flatten() {
+            let both_declare = against
+                .declared
+                .get(package)
+                .is_some_and(|declared| declared.contains(feature));
+            let name = format!("{package}/{feature}");
+            if !both_declare {
+                out.undeclared.insert(name);
+            } else if both_link {
+                out.guarded.insert(name);
+            }
+        }
+    }
+    out
 }
 
 /// Compares two legs.
@@ -1022,7 +1093,7 @@ fn guard(base: &Leg, head: &Leg, waived: &BTreeSet<&str>) -> Result<(), String> 
 /// # Errors
 ///
 /// When a guarded field differs and was not waived. On the arm axis the
-/// resolved feature set is the subject rather than a guard, so it differs
+/// compiled feature set is the subject rather than a guard, so it differs
 /// without erroring and without a waiver.
 pub fn guard_fingerprints(
     base: &BuildFingerprint,
@@ -1050,7 +1121,7 @@ fn guard_fields(
         // excuse. Stepping aside here rather than making the caller pass
         // `--allow features` keeps the waiver list meaning "a guard was
         // bypassed": an arm run bypasses nothing, and the header still names
-        // both arms' resolved sets because `divergences` is computed
+        // both arms' compiled sets because `divergences` is computed
         // separately.
         .filter(|d| !(axis == Axis::Arm && d.field == FIELD_FEATURES))
         .filter(|d| !waived.contains(d.field))
@@ -1074,8 +1145,10 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::{
-        ALLOW_BUILD, ALLOW_DIGEST, Cause, FIELD_FEATURES, Leg, allowable, compare, load_leg,
+        ALLOW_BUILD, ALLOW_DIGEST, Cause, FIELD_FEATURES, Leg, LegFeatures, allowable, compare,
+        linked_features, load_leg,
     };
+    use crate::cargo::Features;
     use crate::fingerprint::{Axis, BuildFingerprint, Host};
     use crate::record::{
         BYTES_PER_S, CaseId, Metric, RECORDS_PER_S, Record, SCHEMA_VERSION, WALL_NS_PER_ITER,
@@ -1102,6 +1175,7 @@ mod tests {
             profile: Some("bench".to_owned()),
             codegen: Some("cafecafecafecafe".to_owned()),
             features: vec!["spate-bench/default".to_owned()],
+            undeclared_features: Vec::new(),
             feature_args: Vec::new(),
             git_describe: Some(leg.to_owned()),
             dirty: false,
@@ -1945,7 +2019,7 @@ mod tests {
     }
 
     /// The feature set steps aside on the arm axis and nowhere else. Two
-    /// commits that resolved features differently are still not one comparison.
+    /// commits that compiled features differently are still not one comparison.
     #[test]
     fn differing_features_are_the_subject_on_one_axis_and_a_refusal_on_the_other() {
         let mut base = Builder::new("base").series("a", &ten(1000.0)).build();
@@ -2360,5 +2434,114 @@ mod tests {
                 "{token}"
             );
         }
+    }
+
+    /// One leg's side of [`linked_features`], for one owner, `aa`.
+    struct Side {
+        declared: Features,
+        compiled: Features,
+        links: Features,
+    }
+
+    fn table(entries: &[(&str, &[&str])]) -> Features {
+        entries
+            .iter()
+            .map(|(name, values)| {
+                (
+                    (*name).to_owned(),
+                    values.iter().map(|v| (*v).to_owned()).collect(),
+                )
+            })
+            .collect()
+    }
+
+    impl Side {
+        /// `aa` links itself and each package compiled here.
+        fn new(declared: &[(&str, &[&str])], compiled: &[(&str, &[&str])]) -> Self {
+            let linked: Vec<&str> = compiled.iter().map(|(name, _)| *name).collect();
+            Self {
+                declared: table(declared),
+                compiled: table(compiled),
+                links: table(&[("aa", &linked)]),
+            }
+        }
+
+        fn view(&self) -> LegFeatures<'_> {
+            LegFeatures {
+                declared: &self.declared,
+                compiled: &self.compiled,
+                links: &self.links,
+            }
+        }
+    }
+
+    fn judged(leg: &Side, against: &Side) -> (Vec<String>, Vec<String>) {
+        let out = linked_features(leg.view(), against.view(), "aa");
+        (
+            out.guarded.into_iter().collect(),
+            out.undeclared.into_iter().collect(),
+        )
+    }
+
+    /// A feature both trees declare is held against the other leg whether or
+    /// not that leg turned it on.
+    #[test]
+    fn a_feature_both_trees_declare_is_guarded() {
+        let base = Side::new(&[("s", &["x", "y"])], &[("s", &["x"])]);
+        let head = Side::new(&[("s", &["x", "y"])], &[("s", &["x", "y"])]);
+        assert_eq!(judged(&base, &head), (vec!["s/x".to_owned()], vec![]));
+        assert_eq!(
+            judged(&head, &base),
+            (vec!["s/x".to_owned(), "s/y".to_owned()], vec![])
+        );
+    }
+
+    /// A feature the other tree lacks is named and not guarded, for a package
+    /// both trees have and for one only this tree has.
+    #[test]
+    fn a_feature_only_one_tree_declares_is_undeclared() {
+        let base = Side::new(&[("s", &["x"])], &[("s", &["x"])]);
+        let head = Side::new(
+            &[("s", &["x", "y"]), ("new", &["z"])],
+            &[("s", &["x", "y"]), ("new", &["z"])],
+        );
+        assert_eq!(
+            judged(&head, &base),
+            (
+                vec!["s/x".to_owned()],
+                vec!["new/z".to_owned(), "s/y".to_owned()]
+            )
+        );
+    }
+
+    /// A package the target links on one leg only has nothing to be held
+    /// against, whether the other leg lacks the edge or left it out of the
+    /// build.
+    #[test]
+    fn a_package_one_leg_links_is_not_guarded() {
+        let declared: &[(&str, &[&str])] = &[("s", &["x"])];
+        let head = Side::new(declared, &[("s", &["x"])]);
+
+        let mut no_edge = Side::new(declared, &[("s", &["x"])]);
+        no_edge.links = table(&[("aa", &["aa"])]);
+        assert_eq!(judged(&head, &no_edge), (vec![], vec![]));
+
+        let mut not_compiled = Side::new(declared, &[("s", &["x"])]);
+        not_compiled.compiled = Features::new();
+        assert_eq!(judged(&head, &not_compiled), (vec![], vec![]));
+    }
+
+    /// Another owner's packages say nothing about this one's targets.
+    #[test]
+    fn a_package_the_owner_does_not_link_is_ignored() {
+        let mut leg = Side::new(&[("s", &["x"])], &[("s", &["x"])]);
+        leg.links = table(&[("aa", &["aa"]), ("bb", &["s"])]);
+        assert_eq!(judged(&leg, &leg), (vec![], vec![]));
+    }
+
+    /// The token a script matches a left-out target on.
+    #[test]
+    fn a_target_left_out_over_its_features_has_its_own_token() {
+        assert_eq!(Cause::FeaturesLeftOut.token(), "features_left_out");
     }
 }

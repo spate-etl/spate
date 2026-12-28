@@ -41,6 +41,10 @@ name = "bench"
 required-features = ["driver"]
 
 [[test]]
+name = "ab_cli"
+required-features = ["driver"]
+
+[[test]]
 name = "threads_cli"
 required-features = ["driver"]
 

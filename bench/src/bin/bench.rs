@@ -70,11 +70,12 @@
 //! selection is checked against the working tree before anything is built, so a
 //! misspelling costs no compilation, an excluded name included.
 //!
-//! A selection narrows the build, never the resolved features the two legs are
-//! guarded on: a bench binary links what its package depends on, so a set
-//! narrowed to the selection would stop guarding packages the leg compiled.
-//! A narrowed run can therefore be refused over a feature neither leg built,
-//! which `--allow features` waives.
+//! `ab` builds the selected targets both trees declare, and names the others in
+//! its report. It guards on the features cargo compiled for the workspace
+//! packages those targets link. A target linking a package whose features differ
+//! is left out, and the run is refused when that is every target.
+//! `--allow features` measures them. A feature only one tree declares is named
+//! in the header and guards nothing.
 //!
 //! `--filter` and the feature flags also apply to `list --cases`: a filter is a
 //! filter on case ids, so it needs the case list to filter. `--package` and
@@ -97,7 +98,7 @@
 //! `compare`, `ab` and `arms` take `--format` (`table`, `markdown` or `json`)
 //! and `--allow`, whose values are the guarded field names plus `digest` and
 //! `build`, which waive the two per-case guards. On the arm axis the
-//! resolved feature set is the subject rather than a guard, so an `arms` run
+//! compiled feature set is the subject rather than a guard, so an `arms` run
 //! needs no waiver for it and the header names both arms' sets instead of
 //! announcing a bypass.
 //!
@@ -829,7 +830,8 @@ fn threads_run(args: &ArgMatches) -> Result<(), Failure> {
             code: EXIT_NOT_FOUND,
         });
     }
-    let built = cargo::build(&repo, &head_target_dir(&repo), &discovery, &feature_args)?;
+    let built =
+        cargo::build(&repo, &head_target_dir(&repo), &discovery, &feature_args)?.executables;
 
     let defaults = Bounds::default();
     let bounds = Bounds {

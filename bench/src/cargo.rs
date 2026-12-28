@@ -3,7 +3,7 @@
 //!
 //! Everything here runs cargo as a subprocess in a named directory, because the
 //! two legs of an A/B run are two different checkouts. A leg's targets, its
-//! resolved features and its toolchain are all properties of *its* tree, and a
+//! compiled features and its toolchain are all properties of *its* tree, and a
 //! `rust-toolchain.toml` can differ between them, so nothing is read from this
 //! process's own environment.
 //!
@@ -20,7 +20,8 @@
 //! `harness = false` is invisible to this
 //! module, since `cargo metadata` reports no harness setting, and is refused later,
 //! at the runner protocol's handshake, with an error naming the stanza to add.
-//! Both legs are built by the time it arrives.
+//! The handshake follows the build, and an `ab` builds only the targets both
+//! trees declare, so a target new in one tree is not asked there.
 //!
 //! # Why not the `cargo_metadata` crate
 //!
@@ -33,6 +34,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use serde::Deserialize;
+use serde::de::IgnoredAny;
 
 use crate::record::CaseId;
 
@@ -90,6 +92,9 @@ impl Selection {
     }
 }
 
+/// Feature names by the workspace package they belong to.
+pub type Features = BTreeMap<String, BTreeSet<String>>;
+
 /// What one tree offers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Discovery {
@@ -98,14 +103,16 @@ pub struct Discovery {
     /// The suffix the targets were found by: [`WALL_SUFFIX`] or
     /// [`THREADS_SUFFIX`].
     pub suffix: &'static str,
-    /// `package/feature` for every feature cargo resolved for a package that
-    /// owns one, sorted.
+    /// The features each workspace member declares.
+    pub declared: Features,
+    /// The workspace members a target of each owning package can link, the
+    /// owner included.
     ///
-    /// Part of the build fingerprint: two legs whose manifests differ can
-    /// resolve differently from identical flags, and that makes them
-    /// incomparable however the flags read.
-    pub features: Vec<String>,
-    /// Each owning package's cargo package id, by package name.
+    /// Read from the graph cargo resolves for the whole workspace, which can
+    /// hold an edge a build of one package leaves out. A member listed here
+    /// and absent from [`Built::features`] was not compiled.
+    pub links: BTreeMap<String, BTreeSet<String>>,
+    /// Each workspace member's cargo package id, by package name.
     ///
     /// A build message names its package by id only, and the id leaves the
     /// name out when the package's directory carries it, so the name is
@@ -119,12 +126,6 @@ impl Discovery {
     /// Names are exact, and an empty selection keeps everything. `whose` names
     /// the tree the names were looked for in, since the two legs of a
     /// comparison are two trees and only one of them may be missing a package.
-    ///
-    /// [`features`](Discovery::features) is left whole. A selected package's
-    /// bench binary links whatever it depends on, `spate-bench` among them, so
-    /// a set narrowed to the selection would stop guarding packages the leg
-    /// compiled. Held whole it can refuse a narrowed run over a feature neither
-    /// leg built, which `--allow features` waives and the report's header names.
     ///
     /// An excluded name this tree does not declare drops nothing. A base leg
     /// can predate a package the working tree has, and [`check`](Self::check)
@@ -189,7 +190,7 @@ impl Discovery {
     }
 }
 
-// --- the four fields read out of `cargo metadata` ---------------------------
+// --- the fields read out of `cargo metadata` ---------------------------------
 
 #[derive(Debug, Deserialize)]
 struct Metadata {
@@ -211,6 +212,8 @@ struct MetaPackage {
     id: String,
     name: String,
     targets: Vec<MetaTarget>,
+    #[serde(default)]
+    features: BTreeMap<String, IgnoredAny>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -228,10 +231,22 @@ struct MetaResolve {
 struct MetaNode {
     id: String,
     #[serde(default)]
-    features: Vec<String>,
+    deps: Vec<MetaDep>,
 }
 
-/// Reads a tree's wall-clock targets and resolved features.
+#[derive(Debug, Deserialize)]
+struct MetaDep {
+    pkg: String,
+    dep_kinds: Vec<MetaDepKind>,
+}
+
+#[derive(Debug, Deserialize)]
+struct MetaDepKind {
+    /// `None` for a normal dependency, `dev` or `build` otherwise.
+    kind: Option<String>,
+}
+
+/// Reads a tree's wall-clock targets, and the features its members declare.
 ///
 /// # Errors
 ///
@@ -241,8 +256,8 @@ pub fn discover(dir: &Path, feature_args: &[String]) -> Result<Discovery, String
     discover_suffix(dir, feature_args, WALL_SUFFIX)
 }
 
-/// Reads a tree's bench targets whose names end in `suffix`, and its resolved
-/// features.
+/// Reads a tree's bench targets whose names end in `suffix`, and the features
+/// its members declare.
 ///
 /// # Errors
 ///
@@ -281,6 +296,7 @@ pub fn discover_suffix(
 fn discovery_from(metadata: &Metadata, suffix: &'static str) -> Result<Discovery, String> {
     let mut targets = Vec::new();
     let mut package_ids = BTreeMap::new();
+    let mut declared = Features::new();
 
     let members: BTreeSet<&str> = metadata
         .workspace_members
@@ -292,6 +308,11 @@ fn discovery_from(metadata: &Metadata, suffix: &'static str) -> Result<Discovery
         if !members.contains(package.id.as_str()) {
             continue;
         }
+        package_ids.insert(package.name.clone(), package.id.clone());
+        declared.insert(
+            package.name.clone(),
+            package.features.keys().cloned().collect(),
+        );
         for target in &package.targets {
             if !target.kind.iter().any(|k| k == "bench") || !target.name.ends_with(suffix) {
                 continue;
@@ -309,7 +330,6 @@ fn discovery_from(metadata: &Metadata, suffix: &'static str) -> Result<Discovery
                     package.name, target.name
                 ));
             }
-            package_ids.insert(package.name.clone(), package.id.clone());
             targets.push(BenchTarget {
                 package: package.name.clone(),
                 target: target.name.clone(),
@@ -318,38 +338,62 @@ fn discovery_from(metadata: &Metadata, suffix: &'static str) -> Result<Discovery
     }
     targets.sort();
 
-    let by_id: BTreeMap<&str, &str> = metadata
-        .packages
-        .iter()
-        .map(|p| (p.id.as_str(), p.name.as_str()))
-        .collect();
-    // Absent `resolve` is an error, not an empty feature set. Empty on both
-    // legs compares equal, so the resolved-feature guard would silently stop
-    // guarding while the header still reported that every guard passed.
+    // Absent `resolve` is an error, not an empty graph. A target that links
+    // nothing has no feature to disagree about, so the feature guard would pass
+    // every comparison.
     let resolve = metadata.resolve.as_ref().ok_or_else(|| {
-        "cargo metadata carried no `resolve` section, so the resolved features cannot be \
-         read — and a comparison that cannot read them cannot claim the two legs \
+        "cargo metadata carried no `resolve` section, so what each target links cannot be \
+         read — and a comparison that cannot read it cannot claim the two legs \
          compiled the same code"
             .to_owned()
     })?;
-    let mut features = BTreeSet::new();
-    let owning_ids: BTreeSet<&str> = package_ids.values().map(String::as_str).collect();
-    for node in &resolve.nodes {
-        if !owning_ids.contains(node.id.as_str()) {
-            continue;
-        }
-        let name = by_id.get(node.id.as_str()).copied().unwrap_or("?");
-        for feature in &node.features {
-            features.insert(format!("{name}/{feature}"));
-        }
-    }
+    let owners: BTreeSet<&str> = targets.iter().map(|t| t.package.as_str()).collect();
+    let links = owners
+        .into_iter()
+        .map(|owner| (owner.to_owned(), linked(resolve, &package_ids, owner)))
+        .collect();
 
     Ok(Discovery {
         targets,
         suffix,
-        features: features.into_iter().collect(),
+        declared,
+        links,
         package_ids,
     })
+}
+
+/// The workspace members a bench target of `owner` links, `owner` included.
+///
+/// A bench target links its own package's dev-dependencies. A dependency's
+/// dev-dependencies are not built for it.
+fn linked(
+    resolve: &MetaResolve,
+    package_ids: &BTreeMap<String, String>,
+    owner: &str,
+) -> BTreeSet<String> {
+    let nodes: BTreeMap<&str, &MetaNode> =
+        resolve.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+    let owner_id = package_ids[owner].as_str();
+    let mut seen = BTreeSet::from([owner_id]);
+    let mut queue = vec![owner_id];
+    while let Some(id) = queue.pop() {
+        let Some(node) = nodes.get(id) else { continue };
+        for dep in &node.deps {
+            let built = id == owner_id
+                || dep
+                    .dep_kinds
+                    .iter()
+                    .any(|k| k.kind.as_deref() != Some("dev"));
+            if built && seen.insert(dep.pkg.as_str()) {
+                queue.push(dep.pkg.as_str());
+            }
+        }
+    }
+    package_ids
+        .iter()
+        .filter(|(_, id)| seen.contains(id.as_str()))
+        .map(|(name, _)| name.clone())
+        .collect()
 }
 
 // --- the fields read out of `cargo bench --message-format=json` --------------
@@ -362,11 +406,27 @@ struct Artifact {
     #[serde(default)]
     target: Option<MetaTarget>,
     #[serde(default)]
+    features: Vec<String>,
+    #[serde(default)]
     executable: Option<PathBuf>,
 }
 
+/// What building a leg's targets produced.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Built {
+    /// Each target's executable.
+    pub executables: BTreeMap<BenchTarget, PathBuf>,
+    /// The features each workspace member was compiled with, a member compiled
+    /// with none included.
+    pub features: Features,
+}
+
 /// Builds every target `discovery` holds and returns the executable each
-/// produced.
+/// produced, with the features cargo compiled.
+///
+/// Cargo unifies features over the packages one command names, so the same
+/// package can compile differently when another target is built beside it. The
+/// features therefore come from this build's own messages.
 ///
 /// The **bench** profile, not release: `[profile.bench] debug = true` in this
 /// workspace makes them different profiles, and a comparison across two
@@ -380,10 +440,10 @@ pub fn build(
     target_dir: &Path,
     discovery: &Discovery,
     feature_args: &[String],
-) -> Result<BTreeMap<BenchTarget, PathBuf>, String> {
+) -> Result<Built, String> {
     let targets = &discovery.targets;
     if targets.is_empty() {
-        return Ok(BTreeMap::new());
+        return Ok(Built::default());
     }
 
     let mut args = vec![
@@ -413,34 +473,37 @@ pub fn build(
     )?;
 
     let wanted: BTreeSet<&BenchTarget> = targets.iter().collect();
-    let built = executables_in(&stdout, &wanted, &discovery.package_ids);
+    let built = built_in(&stdout, &wanted, &discovery.package_ids);
 
     for target in targets {
-        if !built.contains_key(target) {
+        if !built.executables.contains_key(target) {
             return Err(format!("cargo built no executable for '{target}'"));
         }
     }
     Ok(built)
 }
 
-/// The bench executables cargo reported for the wanted targets.
+/// The wanted targets' executables, and the features of every workspace member,
+/// as cargo reported them.
 ///
 /// An artifact is matched on its package and its target name together, so two
-/// packages' targets of one name each get their own executable.
+/// packages' targets of one name each get their own executable. A member
+/// compiled more than once has its features merged. Cargo reports a package it
+/// found already built like one it compiled.
 ///
 /// Split from the subprocess so a test can drive it with a fixture of the lines
 /// cargo emits, including the ones this crate does not model, which a
 /// future cargo will add and which must be skipped rather than fatal.
-fn executables_in(
+fn built_in(
     stdout: &str,
     wanted: &BTreeSet<&BenchTarget>,
     package_ids: &BTreeMap<String, String>,
-) -> BTreeMap<BenchTarget, PathBuf> {
+) -> Built {
     let names: BTreeMap<&str, &str> = package_ids
         .iter()
         .map(|(name, id)| (id.as_str(), name.as_str()))
         .collect();
-    let mut built = BTreeMap::new();
+    let mut built = Built::default();
     for line in stdout.lines() {
         let Ok(artifact) = serde_json::from_str::<Artifact>(line) else {
             continue;
@@ -448,12 +511,18 @@ fn executables_in(
         if artifact.reason != "compiler-artifact" {
             continue;
         }
-        let (Some(id), Some(target), Some(executable)) =
-            (artifact.package_id, artifact.target, artifact.executable)
-        else {
+        let (Some(id), Some(target)) = (artifact.package_id, artifact.target) else {
             continue;
         };
         let Some(&package) = names.get(id.as_str()) else {
+            continue;
+        };
+        built
+            .features
+            .entry(package.to_owned())
+            .or_default()
+            .extend(artifact.features);
+        let Some(executable) = artifact.executable else {
             continue;
         };
         let key = BenchTarget {
@@ -461,7 +530,7 @@ fn executables_in(
             target: target.name,
         };
         if target.kind.iter().any(|k| k == "bench") && wanted.contains(&key) {
-            built.insert(key, executable);
+            built.executables.insert(key, executable);
         }
     }
     built
@@ -673,6 +742,7 @@ mod tests {
             {
                 "id": "path+file:///w/crates/spate-json#spate-json@0.1.0",
                 "name": "spate-json",
+                "features": {"default": [], "simd": ["dep:simd-json"], "off": []},
                 "targets": [
                     {"name": "spate-json", "kind": ["lib"]},
                     {"name": "decode_wall", "kind": ["bench"]},
@@ -688,8 +758,7 @@ mod tests {
             }
         ],
         "resolve": {"nodes": [{
-            "id": "path+file:///w/crates/spate-json#spate-json@0.1.0",
-            "features": ["simd", "default"]
+            "id": "path+file:///w/crates/spate-json#spate-json@0.1.0"
         }]}
     }"#;
 
@@ -711,7 +780,11 @@ mod tests {
                 target: "decode_wall".to_owned(),
             }]
         );
-        assert_eq!(found.features, ["spate-json/default", "spate-json/simd"]);
+        assert_eq!(
+            found.declared,
+            names(&[("spate-json", &["default", "off", "simd"])])
+        );
+        assert_eq!(found.links, names(&[("spate-json", &["spate-json"])]));
     }
 
     /// The thread check's suffix finds its own targets and none of the
@@ -744,6 +817,62 @@ mod tests {
                 .expect("parses");
         let err = super::discovery_from(&metadata, super::WALL_SUFFIX).expect_err("refused");
         assert!(err.contains("valid Rust identifier"), "{err}");
+    }
+
+    fn names(entries: &[(&str, &[&str])]) -> super::Features {
+        entries
+            .iter()
+            .map(|(name, values)| {
+                (
+                    (*name).to_owned(),
+                    values.iter().map(|&v| v.to_owned()).collect(),
+                )
+            })
+            .collect()
+    }
+
+    /// A target links its package's dependencies of every kind, and then only
+    /// what those dependencies build with. `far` is a dev-dependency of a
+    /// dependency, so nothing builds it, and `mid` is reached through a package
+    /// outside the workspace.
+    #[test]
+    fn a_target_links_its_own_dev_dependencies_and_no_dependencys() {
+        const GRAPH: &str = r#"{
+            "workspace_members": ["own", "dev", "mid", "far", "alone"],
+            "packages": [
+                {"id": "own", "name": "own", "targets": [{"name": "a_wall", "kind": ["bench"]}]},
+                {"id": "dev", "name": "dev", "targets": []},
+                {"id": "mid", "name": "mid", "targets": []},
+                {"id": "far", "name": "far", "targets": []},
+                {"id": "alone", "name": "alone", "targets": []},
+                {"id": "registry", "name": "registry", "targets": []}
+            ],
+            "resolve": {"nodes": [
+                {"id": "own", "deps": [
+                    {"pkg": "own", "dep_kinds": [{"kind": "dev"}]},
+                    {"pkg": "dev", "dep_kinds": [{"kind": "dev"}]}
+                ]},
+                {"id": "dev", "deps": [
+                    {"pkg": "registry", "dep_kinds": [{"kind": "dev"}, {"kind": null}]},
+                    {"pkg": "far", "dep_kinds": [{"kind": "dev"}]}
+                ]},
+                {"id": "registry", "deps": [{"pkg": "mid", "dep_kinds": [{"kind": "build"}]}]},
+                {"id": "alone", "deps": []}
+            ]}
+        }"#;
+        let metadata: Metadata = serde_json::from_str(GRAPH).expect("parses");
+        let found = super::discovery_from(&metadata, super::WALL_SUFFIX).expect("discovers");
+        assert_eq!(found.links, names(&[("own", &["dev", "mid", "own"])]));
+    }
+
+    /// Without the graph no target links anything, and the feature guard would
+    /// have nothing to compare.
+    #[test]
+    fn metadata_without_a_resolve_section_is_refused() {
+        let bare = FIXTURE.replace("\"resolve\"", "\"something_else\"");
+        let metadata: Metadata = serde_json::from_str(&bare).expect("parses");
+        let err = super::discovery_from(&metadata, super::WALL_SUFFIX).expect_err("refused");
+        assert!(err.contains("no `resolve` section"), "{err}");
     }
 
     const JSON_ID: &str = "path+file:///w/crates/spate-json#spate-json@0.1.0";
@@ -835,17 +964,15 @@ mod tests {
             )
             .replace(
                 r#""resolve": {"nodes": [{"#,
-                r#""resolve": {"nodes": [{"id": "registry+https://github.com/rust-lang/crates.io-index#other@1.0.0", "features": ["std"]}, {"#,
+                r#""resolve": {"nodes": [{"id": "registry+https://github.com/rust-lang/crates.io-index#other@1.0.0"}, {"#,
             );
         let metadata: Metadata = serde_json::from_str(&both).expect("parses");
         super::discovery_from(&metadata, super::WALL_SUFFIX).expect("discovers")
     }
 
-    /// A selection narrows the targets and leaves the resolved features whole.
-    /// `other/std` surviving is the guard staying in force over a package the
-    /// selected one links but does not name.
+    /// A selection narrows the targets and nothing else.
     #[test]
-    fn a_selection_narrows_the_targets_and_leaves_the_features_whole() {
+    fn a_selection_narrows_the_targets() {
         let mut found = two_owners();
         found
             .select(&keep(&["spate-json"]), "the tree")
@@ -858,10 +985,8 @@ mod tests {
                 target: "decode_wall".to_owned(),
             }]
         );
-        assert_eq!(
-            found.features,
-            ["other/std", "spate-json/default", "spate-json/simd"]
-        );
+        found.targets = two_owners().targets;
+        assert_eq!(found, two_owners());
     }
 
     /// A name that owns no target is a typo or a crate with no wall target, and
@@ -901,8 +1026,7 @@ mod tests {
         );
     }
 
-    /// An exclusion drops that package's targets and keeps every other one,
-    /// with the resolved features whole as for a narrowing.
+    /// An exclusion drops that package's targets and keeps every other one.
     #[test]
     fn an_exclusion_drops_that_packages_targets_and_keeps_the_rest() {
         let mut found = two_owners();
@@ -917,7 +1041,6 @@ mod tests {
                 target: "someone_elses_wall".to_owned(),
             }]
         );
-        assert_eq!(found.features, two_owners().features);
     }
 
     /// An exclusion that matches nothing would measure the package it meant to
@@ -960,7 +1083,7 @@ mod tests {
         assert_eq!(found, two_owners());
     }
 
-    /// `executables_in` itself, over the lines cargo emits, including a
+    /// `built_in` itself, over the lines cargo emits, including a
     /// `reason` this crate does not model, which a future cargo will add and
     /// which must be skipped rather than fatal.
     #[test]
@@ -978,10 +1101,36 @@ mod tests {
         );
 
         let wanted = target("spate-json", "decode_wall");
-        let built = super::executables_in(LINES, &BTreeSet::from([&wanted]), &both_ids());
+        let built = super::built_in(LINES, &BTreeSet::from([&wanted]), &both_ids()).executables;
         assert_eq!(
             built,
             BTreeMap::from([(wanted, std::path::PathBuf::from("/t/decode_wall-abc"))])
+        );
+    }
+
+    /// Every workspace member's features are taken, from an artifact with no
+    /// executable and from one cargo did not rebuild. A member compiled twice
+    /// has both sets, one compiled with none is listed, and a package outside
+    /// the workspace is not.
+    #[test]
+    fn the_compiled_features_come_from_every_members_artifacts() {
+        let line = |id: &str, features: &str, fresh: bool| {
+            format!(
+                r#"{{"reason":"compiler-artifact","package_id":"{id}","target":{{"name":"x","kind":["lib"]}},"features":{features},"fresh":{fresh},"executable":null}}"#
+            )
+        };
+        let lines = [
+            line(JSON_ID, r#"["simd"]"#, false),
+            line(JSON_ID, r#"["default"]"#, true),
+            line(OTHER_ID, "[]", true),
+            line("registry+elsewhere#serde@1.0.0", r#"["std"]"#, false),
+        ]
+        .join("\n");
+        let built = super::built_in(&lines, &BTreeSet::new(), &both_ids());
+        assert_eq!(built.executables, BTreeMap::new());
+        assert_eq!(
+            built.features,
+            names(&[("other", &[]), ("spate-json", &["default", "simd"])])
         );
     }
 
@@ -996,7 +1145,8 @@ mod tests {
         let json = target("spate-json", "decode_wall");
         let other = target("other", "decode_wall");
 
-        let built = super::executables_in(&lines, &BTreeSet::from([&json, &other]), &both_ids());
+        let built =
+            super::built_in(&lines, &BTreeSet::from([&json, &other]), &both_ids()).executables;
 
         assert_eq!(
             built,
@@ -1018,7 +1168,7 @@ mod tests {
         );
         let wanted = target("spate-json", "decode_wall");
 
-        let built = super::executables_in(&lines, &BTreeSet::from([&wanted]), &both_ids());
+        let built = super::built_in(&lines, &BTreeSet::from([&wanted]), &both_ids()).executables;
 
         assert_eq!(built, BTreeMap::new());
     }
@@ -1035,7 +1185,8 @@ mod tests {
         let json = target("spate-json", "x_wall");
         let other = target("other", "y_wall");
 
-        let built = super::executables_in(&lines, &BTreeSet::from([&json, &other]), &both_ids());
+        let built =
+            super::built_in(&lines, &BTreeSet::from([&json, &other]), &both_ids()).executables;
 
         assert_eq!(built, BTreeMap::new());
     }

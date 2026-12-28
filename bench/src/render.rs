@@ -395,7 +395,7 @@ fn header_lines(comparison: &Comparison) -> Vec<String> {
                 .unwrap_or("triple unknown"),
             head.build.profile.as_deref().unwrap_or("profile unknown"),
             if head.build.features.is_empty() {
-                "default features".to_owned()
+                "no features".to_owned()
             } else {
                 head.build.features.join(",")
             },
@@ -413,6 +413,15 @@ fn header_lines(comparison: &Comparison) -> Vec<String> {
             },
         ),
     ];
+
+    for (side, leg) in [("base", base), ("head", head)] {
+        if !leg.build.undeclared_features.is_empty() {
+            lines.push(format!(
+                "features only the {side} tree declares: {}",
+                leg.build.undeclared_features.join(",")
+            ));
+        }
+    }
 
     // Classified by `Cause`, never by matching the prose the comparator also
     // writes: this is the most-read line of the report, and a reworded sentence
@@ -743,6 +752,7 @@ mod tests {
                 profile: Some("bench".to_owned()),
                 codegen: Some("cafecafecafecafe".to_owned()),
                 features: Vec::new(),
+                undeclared_features: Vec::new(),
                 feature_args: Vec::new(),
                 git_describe: Some(describe.to_owned()),
                 dirty,
@@ -814,7 +824,7 @@ mod tests {
 - base v0.1.0-2-gaaaaaaa · /legs/base
 - head v0.1.0-3-gbbbbbbb (dirty) · /legs/head
 - 10 replicate(s)
-- head rustc 1.94.0 · aarch64-apple-darwin · bench · default features
+- head rustc 1.94.0 · aarch64-apple-darwin · bench · no features
 - head host macos/aarch64 · Apple M5 Max · 16 core(s) · label local · simd neon,crc
 - corpus digests: every compared case matched
 
@@ -1215,6 +1225,21 @@ mod tests {
         // A waiver is permission for a difference, not a difference. These legs
         // agree about `rustc`, so there is nothing to name.
         assert!(!markdown(&cmp).contains("differ on these guarded fields"));
+    }
+
+    #[test]
+    fn a_feature_one_tree_declares_is_named_in_the_header() {
+        let mut cmp = comparison(vec![row("a", Verdict::NoChange, false)], Vec::new());
+        assert!(!markdown(&cmp).contains("tree declares"));
+
+        cmp.head.build.undeclared_features = vec!["a/x".to_owned(), "b/y".to_owned()];
+        for text in [markdown(&cmp), table(&cmp)] {
+            assert!(
+                text.contains("features only the head tree declares: a/x,b/y"),
+                "{text}"
+            );
+            assert!(!text.contains("the base tree declares"), "{text}");
+        }
     }
 
     /// `codegen` appears in no other header line, so a header that annotated the

@@ -8,7 +8,7 @@
 //! per-record half.
 //!
 //! Two subjects in one target rather than two binaries. Every `_wall` target
-//! is compiled on both legs of every comparison whatever `--filter` selects,
+//! both trees declare is compiled on both legs whatever `--filter` selects,
 //! so a binary is a permanent cost on every future run; the reason the
 //! guidance gives for splitting subjects (the metrics recorder is
 //! process-global) does not apply to either rig here, because neither

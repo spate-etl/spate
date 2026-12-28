@@ -705,8 +705,7 @@ impl Pipeline {
     /// A handle to the I/O runtime, for connector edge work that must
     /// start before the chain exists (schema-registry fetchers, ...).
     /// Valid until the I/O runtime shuts down, which `run` does after the
-    /// source's and the feed's `Drop` once the pipeline has started, even when
-    /// they outlast `run`.
+    /// source's and the feed's `Drop`, even when they outlast `run`.
     #[must_use]
     pub fn io_handle(&self) -> tokio::runtime::Handle {
         self.io.handle().clone()

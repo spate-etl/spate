@@ -91,10 +91,11 @@ const IO_BUSY_INTERVAL: Duration = Duration::from_secs(5);
 /// How long `run` waits for the source and the feed to close and the io
 /// runtime to stop. The wait counts from the drain deadline, or from the
 /// teardown's start when that is later, as after a final commit past the
-/// deadline or a controller panic, which leaves no deadline. At the defaults the drain deadline leaves 5 s before an
-/// orchestrator's kill; the pool's backstop takes 1 s of it, and this leaves
-/// 1 s of the rest to the final commit. A pipeline thread given up on at
-/// [`DRIVER_JOIN_GRACE`] takes 500 ms of that second.
+/// deadline. A controller panic and a refused start leave no deadline, so the
+/// wait then counts from the teardown's start. At the defaults the drain
+/// deadline leaves 5 s before an orchestrator's kill; the pool's backstop takes
+/// 1 s of it, and this leaves 1 s of the rest to the final commit. A pipeline
+/// thread given up on at [`DRIVER_JOIN_GRACE`] takes 500 ms of that second.
 const CLOSE_GRACE: Duration = Duration::from_secs(3);
 
 /// How long past their own deadline `run` waits for the pipeline threads to
@@ -211,9 +212,29 @@ pub struct PipelineRuntime<S: Source> {
     io_busy_window: Duration,
     // What the builder started before `run`.
     assembled: Assembled,
-    // Fails the controller thread's spawn, to test the stop that follows.
+    // The thread whose spawn is refused, to test the stop that follows.
     #[cfg(test)]
-    fail_controller_spawn: bool,
+    refused_spawn: Option<Spawn>,
+}
+
+/// A thread `run` starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Spawn {
+    /// The pipeline thread with this index.
+    Pipeline(usize),
+    Controller,
+}
+
+/// What [`PipelineRuntime::prepare`] resolves for the rest of `run`.
+struct Prepared {
+    feed: Option<Arc<MeteredFeed>>,
+    chains: Vec<Box<dyn RunnableChain>>,
+    source_ct: String,
+    pipeline_metrics: PipelineMetrics,
+    checkpoint_metrics: CheckpointMetrics,
+    budget_metrics: InflightBudgetMetrics,
+    io_busy_metrics: IoRuntimeMetrics,
+    source_metrics: Arc<SourceMetrics>,
 }
 
 impl<S: Source> std::fmt::Debug for PipelineRuntime<S> {
@@ -257,7 +278,7 @@ impl<S: Source + 'static> PipelineRuntime<S> {
             io_busy_window: IoBusySampler::WINDOW,
             assembled,
             #[cfg(test)]
-            fail_controller_spawn: false,
+            refused_spawn: None,
         }
     }
 
@@ -275,12 +296,18 @@ impl<S: Source + 'static> PipelineRuntime<S> {
         self
     }
 
-    /// Fail the controller thread's spawn, so a test reaches the stop of the
+    /// The I/O runtime's handle, for a test's hook to spawn on.
+    #[cfg(test)]
+    pub(crate) fn io_handle(&self) -> tokio::runtime::Handle {
+        self.io.handle().clone()
+    }
+
+    /// Refuse the spawn of `thread`, so a test reaches the stop of the
     /// drivers already running.
     #[cfg(test)]
     #[must_use]
-    pub(crate) fn failing_controller_spawn(mut self) -> Self {
-        self.fail_controller_spawn = true;
+    pub(crate) fn refusing_spawn(mut self, thread: Spawn) -> Self {
+        self.refused_spawn = Some(thread);
         self
     }
 
@@ -375,41 +402,12 @@ impl<S: Source + 'static> PipelineRuntime<S> {
         })
     }
 
-    /// Run the pipeline to completion (blocking). Returns when the
-    /// pipeline drained after a shutdown trigger/signal or failed. Once the
-    /// drain has ended, the source and the feed close and the I/O runtime
-    /// shuts down, waiting at most 2s for its tasks.
+    /// Check the configuration, claim the metrics, hand the source its feed and
+    /// build one chain for each of `threads` pipeline threads.
     ///
-    /// `run` waits for that teardown for 3s from the drain deadline, or from
-    /// the teardown's start when that is later, as after a final commit past
-    /// the deadline or a controller panic. A teardown still running then is
-    /// logged at `WARN` and left to finish on a thread of its own, holding the
-    /// source, the feed and the I/O runtime, and `run` returns.
-    ///
-    /// `run` waits for each pipeline thread until 500ms past the deadline it
-    /// gave them to stop. A thread still running then is logged at `ERROR` and
-    /// left running, holding its lanes, its chain and the pipeline's
-    /// shard-queue metrics, and a run that had completed returns
-    /// [`ExitState::Failed`]. Building another pipeline with the same name in
-    /// the process fails until that thread ends. Pipeline threads log to the
-    /// `tracing` subscriber that is the default on the thread that calls `run`.
-    ///
-    /// The first call in a process logs the SIMD features the build compiles
-    /// in and the ones the CPU reports, at `INFO` under `cpu features`.
-    ///
-    /// # Errors
-    ///
-    /// [`StartError::Config`] before the source opens for a zero
-    /// [`RuntimeOptions::max_records`], a feed that does not match the
-    /// config's `feed:` section, a configuration the source or the feed
-    /// refuses, or a chain whose deserializer refuses the source's
-    /// [`framing_contract`](crate::source::Source::framing_contract).
-    /// A value [`Pipeline::from_config`](super::Pipeline::from_config)
-    /// refuses never reaches `run`. Each other
-    /// [`StartError`] variant for the startup step it names.
-    pub fn run(mut self) -> Result<ExitReport, StartError> {
-        cpu::log_once();
-        let threads = self.thread_count();
+    /// On an error `self` still holds the source and the feed, so neither
+    /// drops here, where nothing bounds the drop.
+    fn prepare(&mut self, threads: usize) -> Result<Prepared, StartError> {
         if self.options.max_records == 0 {
             return Err(ConfigError::Validation(
                 "`RuntimeOptions::max_records` must be at least 1".into(),
@@ -428,13 +426,14 @@ impl<S: Source + 'static> PipelineRuntime<S> {
             }
         }
         let mut resolved_feed = None;
-        match (&self.config.feed, self.feed.take()) {
+        match (&self.config.feed, self.feed.clone()) {
             (Some(section), given) => {
                 let (feed, origin) = match given {
                     Some(given) => given,
                     None if section.backend().component_type() == memory::COMPONENT_TYPE => {
-                        let feed = MemoryFeed::from_section(section)?;
-                        (Arc::new(feed) as Arc<dyn Feed>, FeedOrigin::Section)
+                        let feed: Arc<dyn Feed> = Arc::new(MemoryFeed::from_section(section)?);
+                        self.feed = Some((Arc::clone(&feed), FeedOrigin::Section));
+                        (feed, FeedOrigin::Section)
                     }
                     None => {
                         return Err(ConfigError::Validation(format!(
@@ -562,6 +561,84 @@ impl<S: Source + 'static> PipelineRuntime<S> {
             chains.push(chain);
         }
 
+        self.feed = None;
+        Ok(Prepared {
+            feed: kept_feed,
+            chains,
+            source_ct,
+            pipeline_metrics,
+            checkpoint_metrics,
+            budget_metrics,
+            io_busy_metrics,
+            source_metrics: controller_source_metrics,
+        })
+    }
+
+    /// Run the pipeline to completion (blocking). Returns when the
+    /// pipeline drained after a shutdown trigger/signal or failed. Once the
+    /// drain has ended, the source and the feed close and the I/O runtime
+    /// shuts down, waiting at most 2s for its tasks.
+    ///
+    /// `run` waits for that teardown for 3s from the drain deadline, or from
+    /// the teardown's start when that is later, as after a final commit past
+    /// the deadline or a controller panic. A teardown still running then is
+    /// logged at `WARN` and left to finish on a thread of its own, holding the
+    /// source, the feed and the I/O runtime, and `run` returns.
+    ///
+    /// `run` waits for each pipeline thread until 500ms past the deadline it
+    /// gave them to stop. A thread still running then is logged at `ERROR` and
+    /// left running, holding its lanes, its chain and the pipeline's
+    /// shard-queue metrics, and a run that had completed returns
+    /// [`ExitState::Failed`]. Building another pipeline with the same name in
+    /// the process fails until that thread ends. The pipeline threads and the
+    /// controller thread log to the `tracing` subscriber that is the default on
+    /// the thread that calls `run`.
+    ///
+    /// When the start is refused, `run` closes the source and the feed and shuts
+    /// the I/O runtime down before it returns the error. It waits for that at
+    /// most 3s. A close still running then is logged at `WARN` and left to
+    /// finish in the background.
+    ///
+    /// The first call in a process logs the SIMD features the build compiles
+    /// in and the ones the CPU reports, at `INFO` under `cpu features`.
+    ///
+    /// # Errors
+    ///
+    /// [`StartError::Config`] before the source opens for a zero
+    /// [`RuntimeOptions::max_records`], a feed that does not match the
+    /// config's `feed:` section, a configuration the source or the feed
+    /// refuses, or a chain whose deserializer refuses the source's
+    /// [`framing_contract`](crate::source::Source::framing_contract).
+    /// A value [`Pipeline::from_config`](super::Pipeline::from_config)
+    /// refuses never reaches `run`. Each other
+    /// [`StartError`] variant for the startup step it names.
+    pub fn run(mut self) -> Result<ExitReport, StartError> {
+        cpu::log_once();
+        let threads = self.thread_count();
+        let Prepared {
+            feed: kept_feed,
+            chains,
+            source_ct,
+            pipeline_metrics,
+            checkpoint_metrics,
+            budget_metrics,
+            io_busy_metrics,
+            source_metrics: controller_source_metrics,
+        } = match self.prepare(threads) {
+            Ok(prepared) => prepared,
+            Err(e) => {
+                let feed = self.feed.map(|(feed, _)| feed);
+                drop((self.assembled, self.chains, self.sink));
+                close_refused_start(self.source, feed, self.io, &*self.stop_clock);
+                return Err(e);
+            }
+        };
+        let pipeline_name = self.config.pipeline.name.clone();
+        #[cfg(test)]
+        let refused_spawn = self.refused_spawn;
+        #[cfg(not(test))]
+        let refused_spawn: Option<Spawn> = None;
+
         self.assembled.health.arm(
             threads,
             HealthThresholds::default(),
@@ -572,7 +649,7 @@ impl<S: Source + 'static> PipelineRuntime<S> {
         // I/O runtime: sink workers (spawned by the builder's SinkPool onto
         // this runtime via its own handle), admin server, upkeep, signals,
         // the feed's tasks. It shuts down after the source and the feed drop,
-        // on the teardown thread once the controller has started.
+        // on the teardown thread.
         let io = self.io;
 
         // The controller thread starts *after* the driver threads (below) so
@@ -688,14 +765,18 @@ impl<S: Source + 'static> PipelineRuntime<S> {
                 stop_clock: Arc::clone(&self.stop_clock),
             };
             let core = core_ids.get(i).copied().flatten();
-            let spawned = task::spawn_named_thread(format!("spate-pipeline-{i}"), move || {
-                if let Some(core) = core
-                    && !core_affinity::set_for_current(core)
-                {
-                    tracing::warn!(core = core.id, "failed to pin pipeline thread");
-                }
-                run_driver(ctx)
-            });
+            let spawned = if refused_spawn == Some(Spawn::Pipeline(i)) {
+                Err(std::io::Error::other("spawn refused"))
+            } else {
+                task::spawn_named_thread(format!("spate-pipeline-{i}"), move || {
+                    if let Some(core) = core
+                        && !core_affinity::set_for_current(core)
+                    {
+                        tracing::warn!(core = core.id, "failed to pin pipeline thread");
+                    }
+                    run_driver(ctx)
+                })
+            };
             match spawned {
                 Ok(handle) => driver_handles.push(handle),
                 Err(e) => {
@@ -708,6 +789,9 @@ impl<S: Source + 'static> PipelineRuntime<S> {
                         &*self.stop_clock,
                         &health,
                     );
+                    drop((signal_task, probe_task, self.assembled));
+                    drop((self.chains, self.sink));
+                    close_refused_start(self.source, kept_feed, io, &*self.stop_clock);
                     return Err(StartError::Io(e));
                 }
             }
@@ -758,29 +842,16 @@ impl<S: Source + 'static> PipelineRuntime<S> {
             source_metrics: controller_source_metrics,
             pipeline_metrics,
         };
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "the teardown joins the controller after the driver threads, and `run` waits for it until `CLOSE_GRACE` past the drain deadline"
-        )]
-        let spawn_controller = move || {
-            std::thread::Builder::new()
-                .name("spate-controller".into())
-                .spawn(move || run_controller(controller_ctx))
-        };
-        // The seam refuses before any thread starts, dropping the context as
-        // a failed spawn does.
-        #[cfg(test)]
-        let spawned = if self.fail_controller_spawn {
-            drop(spawn_controller);
-            Err(std::io::Error::other("test: controller spawn refused"))
+        let spawned = if refused_spawn == Some(Spawn::Controller) {
+            Err((std::io::Error::other("spawn refused"), controller_ctx))
         } else {
-            spawn_controller()
+            task::spawn_thread_with("spate-controller", controller_ctx, run_controller)
         };
-        #[cfg(not(test))]
-        let spawned = spawn_controller();
+        // The teardown joins this after the driver threads, and `run` waits for
+        // it until `CLOSE_GRACE` past the drain deadline.
         let controller_handle = match spawned {
             Ok(handle) => handle,
-            Err(e) => {
+            Err((e, ctx)) => {
                 stop_drivers(
                     &self.shutdown,
                     &control_txs_for_stop,
@@ -789,6 +860,8 @@ impl<S: Source + 'static> PipelineRuntime<S> {
                     &*self.stop_clock,
                     &health,
                 );
+                drop((signal_task, probe_task, admin, upkeep_task, self.sink));
+                close_refused_start(ctx.source, kept_feed, io, &*self.stop_clock);
                 return Err(StartError::Io(e));
             }
         };
@@ -947,14 +1020,7 @@ impl<S: Source + 'static> PipelineRuntime<S> {
             );
         };
         if !tear_down_by(teardown, give_up_at, &*self.stop_clock) {
-            tracing::warn!(
-                source = %source_ct,
-                feed = feed_backend.as_deref(),
-                grace = ?CLOSE_GRACE,
-                "the source or the feed had not closed by the end of its grace; \
-                 they close in the background with the io runtime, and a group the source \
-                 belonged to may wait out its session timeout"
-            );
+            warn_close_left_running(&source_ct, feed_backend.as_deref());
         }
 
         Ok(ExitReport {
@@ -1026,7 +1092,7 @@ fn passed_to(origin: FeedOrigin) -> &'static str {
 ///
 /// The controller drops the source on its way out. The source's `Drop` and the
 /// feed's may still need `io` (the S3 source aborts its lister there).
-pub(super) fn tear_down<F: Feed>(
+pub(super) fn tear_down<F: Feed + ?Sized>(
     join_controller: impl FnOnce(),
     feed: Option<Arc<F>>,
     io: tokio::runtime::Runtime,
@@ -1040,26 +1106,43 @@ pub(super) fn tear_down<F: Feed>(
 /// `by`. Returns whether it ended in time; one that did not runs on with no
 /// owner. A teardown the system refuses a thread for runs here instead.
 fn tear_down_by<F: FnOnce() + Send + 'static>(teardown: F, by: Instant, clock: &dyn Clock) -> bool {
-    // Handed over only once the thread runs, so a refused spawn leaves the
-    // teardown here to run in full.
-    let (hand, take) = crossbeam_channel::bounded::<F>(1);
-    let thread = match task::spawn_thread("spate-close", move || {
-        if let Ok(teardown) = take.recv() {
-            teardown();
-        }
-    }) {
-        Ok(thread) => thread,
-        Err(e) => {
+    match task::spawn_thread_with("spate-close", teardown, |teardown| teardown()) {
+        Ok(thread) => thread.join_by(by, clock).is_some(),
+        Err((e, teardown)) => {
             tracing::warn!(error = %e, "could not start the teardown thread; tearing down here");
             teardown();
-            return true;
+            true
         }
-    };
-    if let Err(refused) = hand.send(teardown) {
-        refused.into_inner()();
-        return true;
     }
-    thread.join_by(by, clock).is_some()
+}
+
+/// Drop `source`, then `feed`, then stop `io`, after a start that `run`
+/// refused, and wait for it at most [`CLOSE_GRACE`] on `clock`.
+fn close_refused_start<S: Source + 'static, F: Feed + ?Sized + 'static>(
+    source: S,
+    feed: Option<Arc<F>>,
+    io: tokio::runtime::Runtime,
+    clock: &dyn Clock,
+) {
+    let source_ct = source.component_type().to_owned();
+    let backend = feed.as_ref().map(|feed| feed.component_type().to_owned());
+    let by = deadline_after(clock.now(), CLOSE_GRACE);
+    let teardown = move || tear_down(move || drop(source), feed, io);
+    if !tear_down_by(teardown, by, clock) {
+        warn_close_left_running(&source_ct, backend.as_deref());
+    }
+}
+
+/// Log that `run` returns while the source or the feed still closes.
+fn warn_close_left_running(source: &str, feed: Option<&str>) {
+    tracing::warn!(
+        source = %source,
+        feed,
+        grace = ?CLOSE_GRACE,
+        "the source or the feed had not closed by the end of its grace; \
+         they close in the background with the io runtime, and a group either \
+         belonged to may wait out its session timeout"
+    );
 }
 
 /// Close `feed` and wait for it at most `within` on `clock`. A close that

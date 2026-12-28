@@ -82,6 +82,11 @@ group the source belonged to then waits out its session timeout before it gives
 the member's partitions to another instance. Nothing is lost, because the final
 commit ran before step 5.
 
+A start that `run` refuses, such as one with a configuration error, closes the
+source and the feed too. `run` waits at most 3s for that close and then returns
+its `StartError`. A close still running then is logged at `WARN` and goes on in
+the background.
+
 ## Sizing `drain_timeout` for Kubernetes
 
 `checkpoint.drain_timeout` (default 25s) is the total drain budget. On

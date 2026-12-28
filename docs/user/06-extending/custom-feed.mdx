@@ -164,9 +164,8 @@ give up every unit still held, and settle the `Confirmation` you return when
 you are done. Return at once: the runtime stops waiting for the confirmation
 after the bound it passed.
 
-If a source call does not return, the runtime gives up on it and calls `close`
-while that call is still running. The source can then still call your feed
-during and after `close`.
+`close` can run while a source call is still in progress. The source can then
+call your feed during and after it.
 
 `DirFeed`'s `close` marks the feed closed and returns. Its thread applies the
 requests queued before the close, then gives every held unit back to `ready/`

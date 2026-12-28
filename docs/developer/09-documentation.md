@@ -75,6 +75,7 @@ Connectors live under `docs/user/04-connectors/`, grouped by role:
 04-connectors/
   README.mdx            hub: the connector matrix + per-connector guarantee notes
   _template.mdx         the page scaffold for a new connector (not rendered)
+  _shared/              text that several connector pages import, one folder per system (not rendered)
   sources/              feed the pipeline        (README.mdx card index + one folder per source)
   sinks/                write records out        (README.mdx card index + one folder per sink)
   formats/              decode payloads          (README.mdx card index + one folder per format)
@@ -147,10 +148,11 @@ Content that would be identical on several pages lives once, and the other pages
   `03-guides/securing-connections.mdx` holds the generic model: secrets through `${VAR}`, what a security failure does at runtime, and the connector matrix.
   Each connector page holds its own specifics and links back.
   The hub holds pointers and leaves the settings to the connector pages.
-- **Identical prose on several pages is an MDX partial**, a file named `_name.mdx`.
-  Docusaurus does not render a file with that prefix as a page.
-  Import it with `import X from '…/_name.mdx'` and render it as `<X />`.
-  `04-connectors/_securing-kafka.mdx` is the worked case: the one Kafka TLS and SASL matrix, imported by the Kafka source, sink and feed pages.
+- **Identical prose on several pages is an MDX partial.**
+  A partial that connector pages share lives in `04-connectors/_shared/<system>/`, and its file is named after the section it fills.
+  Docusaurus does not render a file in a directory that starts with `_` as a page.
+  Import it with `import X from '…/_shared/<system>/<section>.mdx'` and render it as `<X />`.
+  `04-connectors/_shared/kafka/authentication.mdx` is the worked case: the one Kafka Authentication text, imported by the Kafka source, sink and feed pages.
   A relative link inside a partial resolves from the partial's own location.
   A partial sits at the same position in every page that renders it.
 
@@ -347,7 +349,6 @@ A table under one of these headers renders as a list, with the name, type and de
 
 - `Key`, `Type`, `Default`, `Description`
 - `Metric`, `Type`, `Extra labels`, `Description`
-- `Metric`, `Type`, `Extra labels`, `As`, for a metric that mirrors another
 
 Write the header word for word, because any other header renders as a table.
 Prose around it says "listed", and never "the table".

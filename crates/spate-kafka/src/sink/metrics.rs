@@ -17,6 +17,10 @@
 //! counter adds what a total grew by since the previous snapshot (see the
 //! source metrics module).
 //!
+//! When librdkafka reports the topic missing, it drops the topic's partitions
+//! from the message totals. The snapshot in which a total falls adds nothing,
+//! so the messages produced in that interval can go uncounted.
+//!
 //! # Windows
 //!
 //! The latency gauges expose librdkafka's rolling-window estimates over

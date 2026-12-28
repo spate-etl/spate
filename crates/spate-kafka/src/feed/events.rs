@@ -1,5 +1,8 @@
 //! The feed's countable events. Each passes through one function here, so a
 //! metric family for it has one place to count.
+//!
+//! A feed that a second pipeline runs counts under the pipeline that started
+//! last. The first pipeline's series keep their last values.
 
 use super::Topics;
 use super::inflight::Tp;

@@ -79,5 +79,5 @@ the aborted range and a restart past it on a real broker.
 ## More information
 
 Landed with the pull request that closes #1728.
-[Kafka feed: Transaction markers](../user/04-connectors/feeds/kafka/README.mdx#transaction-markers)
+[Kafka feed: Transaction markers](https://github.com/spate-etl/spate/blob/c5b5ce0ddb52085aefa5118216a253982bf5e148/docs/user/04-connectors/feeds/kafka/README.mdx#transaction-markers)
 states the behaviour.

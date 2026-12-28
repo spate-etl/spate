@@ -109,7 +109,7 @@ replayed data carries new tokens
 *Connector mapping:*
 [ClickHouse sink](../04-connectors/sinks/clickhouse/README.mdx#deduplication-tokens-and-the-window-warning)
 — honored, but silently inert without a server-side dedup window ·
-[Kafka sink](../04-connectors/sinks/kafka/README.mdx#delivery-semantics)
+[Kafka sink](../04-connectors/sinks/kafka/README.mdx#delivery)
 — unused; there is no destination-side dedup window to hand it to.
 
 ### Drain
@@ -220,7 +220,7 @@ its own. A [payload encoder](#payload-encoder) writes a body such a sink can
 send.
 
 *Connector mapping:*
-[Kafka sink](../04-connectors/sinks/kafka/README.mdx#keys-headers-tombstones)
+[Kafka sink](../04-connectors/sinks/kafka/README.mdx#keys-headers-and-tombstones)
 — one produce message per record, with its key and headers.
 
 ### Partition

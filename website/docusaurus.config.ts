@@ -157,7 +157,7 @@ const config: Config = {
           editUrl: `${githubUrl}/edit/${SOURCE_REF}/docs/`,
           showLastUpdateTime: true,
           // Keep the Docusaurus defaults (they exclude `_*` MDX partials such as
-          // 04-connectors/_securing-kafka.mdx from becoming pages). Setting
+          // 04-connectors/_shared/kafka/authentication.mdx from becoming pages). Setting
           // `exclude` replaces them, so they are repeated here.
           exclude: [
             '**/_*.{js,jsx,ts,tsx,md,mdx}',

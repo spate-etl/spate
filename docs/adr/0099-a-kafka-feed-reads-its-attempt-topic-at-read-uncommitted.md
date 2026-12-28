@@ -93,5 +93,5 @@ three of five.
 ## More information
 
 - Landed in the pull request that closes #1765.
-- [Kafka feed](../user/04-connectors/feeds/kafka/README.mdx) states the
-  isolation level of each client.
+- [Kafka feed](https://github.com/spate-etl/spate/blob/c5b5ce0ddb52085aefa5118216a253982bf5e148/docs/user/04-connectors/feeds/kafka/README.mdx#the-rdkafka-passthrough-and-the-denylist)
+  states the isolation level of each client.

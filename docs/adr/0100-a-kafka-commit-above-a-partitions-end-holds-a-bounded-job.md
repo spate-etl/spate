@@ -93,4 +93,4 @@ a partition through one rests on librdkafka's source.
 Landed in [#2103](https://github.com/spate-etl/spate/pull/2103), which fixes
 [#1759](https://github.com/spate-etl/spate/issues/1759). The behavior is
 described on the
-[Kafka feed page](../user/04-connectors/feeds/kafka/README.mdx#transaction-markers).
+[Kafka feed page](https://github.com/spate-etl/spate/blob/c5b5ce0ddb52085aefa5118216a253982bf5e148/docs/user/04-connectors/feeds/kafka/README.mdx#transaction-markers).

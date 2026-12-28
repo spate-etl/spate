@@ -393,7 +393,7 @@ these permissions besides `s3:GetObject`:
 - The feed's send permission, for the unit it re-enqueues after an overwrite.
   The
   [SQS feed](../../feeds/sqs/README.mdx#security-credentials-permissions-and-tls)
-  and [Kafka feed](../../feeds/kafka/README.mdx#startup-checks) pages name it.
+  and [Kafka feed](../../feeds/kafka/README.mdx#permissions) pages name it.
 
 RustFS and Ceph RGW have not been tested with a role that lacks list
 permission.
@@ -412,7 +412,7 @@ Spate creates neither. Each role needs:
 
 The
 [SQS feed](../../feeds/sqs/README.mdx#security-credentials-permissions-and-tls)
-and [Kafka feed](../../feeds/kafka/README.mdx#startup-checks) pages list the
+and [Kafka feed](../../feeds/kafka/README.mdx#permissions) pages list the
 feed's own actions.
 
 A TLS rejection by the store or by the credential endpoint fails the pipeline

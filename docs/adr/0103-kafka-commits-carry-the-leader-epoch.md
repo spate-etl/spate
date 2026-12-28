@@ -103,6 +103,6 @@ Landed in [#2117](https://github.com/spate-etl/spate/pull/2117), which fixes
 [#2104](https://github.com/spate-etl/spate/issues/2104).
 [ADR-0100](0100-a-kafka-commit-above-a-partitions-end-holds-a-bounded-job.md)
 still applies to a commit above the end. The behavior is described on the
-[Kafka feed page](../user/04-connectors/feeds/kafka/README.mdx#transaction-markers)
+[Kafka feed page](https://github.com/spate-etl/spate/blob/c5b5ce0ddb52085aefa5118216a253982bf5e148/docs/user/04-connectors/feeds/kafka/README.mdx#transaction-markers)
 and the
 [Kafka source page](https://github.com/spate-etl/spate/blob/549d6fa04a311f203833daa0d7bad011bfb94fb6/docs/user/04-connectors/sources/kafka/README.mdx#how-offsets-are-committed).

@@ -1,0 +1,56 @@
+{/*
+  Shared partial: the body of the Authentication section on the Kafka source,
+  sink and feed pages. State only what is true of all three. What a rejected
+  login does differs, so each page says it in Troubleshooting. Relative links
+  resolve from this file's own directory.
+*/}
+
+TLS and SASL need the `kafka-tls` feature. Without it, the pipeline refuses
+`tls.root_ca` and every security property at startup.
+[Toolchain requirements](../../../01-getting-started/01-installation.mdx#toolchain-requirements)
+lists what the build needs.
+
+This store uses SASL over TLS:
+
+```yaml
+stores:
+  cluster:
+    kafka:
+      brokers: kafka-1:9093
+      rdkafka:
+        security.protocol: sasl_ssl
+        sasl.mechanism: SCRAM-SHA-256
+        sasl.username: "${KAFKA_USER}"
+        sasl.password: "${KAFKA_PASSWORD}"
+      tls:
+        root_ca: /etc/kafka/ca.pem
+```
+
+| Method | Properties to set in the store |
+|---|---|
+| TLS only | `security.protocol: ssl` |
+| Client certificate (mTLS) | `security.protocol: ssl`, `ssl.certificate.location`, `ssl.key.location`, and `ssl.key.password` if the key is encrypted |
+| SASL | `security.protocol: sasl_ssl`, `sasl.username`, `sasl.password`, and `sasl.mechanism` set to `PLAIN`, `SCRAM-SHA-256` or `SCRAM-SHA-512` |
+
+Do not use `sasl_plaintext`, because it sends the password without encryption.
+Kerberos and OAuth are not supported.
+
+If a private CA signed the broker certificate, set `tls.root_ca`. It needs
+`security.protocol` set to `ssl` or `sasl_ssl`. Spate then trusts the CAs in the
+file and the system certificates.
+
+Without `tls.root_ca`, the client reads these CA files:
+
+- **Linux and BSD:** the first standard location that exists, such as
+  `/etc/ssl/certs/ca-certificates.crt`. If `SSL_CERT_FILE` or `SSL_CERT_DIR` is
+  set, the client reads that location instead. A build with
+  `OPENSSL_NO_VENDOR=1` reads the default locations of the system OpenSSL.
+- **macOS:** the first standard location that exists. The client does not read
+  the Keychain.
+- **Windows:** the system certificate store.
+
+To trust the CAs in a directory of hashed certificates, set `ssl.ca.location` to
+the directory and leave `tls.root_ca` unset.
+
+[Securing connections](../../../03-guides/securing-connections.mdx) shows how to
+keep passwords out of the file.

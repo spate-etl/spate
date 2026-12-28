@@ -4023,7 +4023,7 @@ async fn a_close_with_no_time_left_gives_up_its_fail() {
 }
 
 /// Pins the close's wait for a receive in flight at one second after the
-/// last hand-back, the figure the SQS feed page states.
+/// last hand-back.
 #[tokio::test(start_paused = true)]
 async fn a_close_waits_one_second_for_a_receive_in_flight() {
     let (feed, queue) = start(MINUTE);

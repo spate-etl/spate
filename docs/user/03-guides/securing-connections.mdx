@@ -21,7 +21,7 @@ concrete mechanism.
 | ClickHouse sink | TLS, user/password | none | [ClickHouse → Security](../04-connectors/sinks/clickhouse/README.mdx#security-tls) |
 | S3 source | Ambient cloud credentials, or static keys | none | [S3 source → Authentication](../04-connectors/sources/s3/README.mdx#authentication) |
 | Avro format | TLS, registry basic auth | none | [Avro → Security](../04-connectors/formats/avro/README.mdx#security-tls-and-registry-credentials) |
-| SQS feed | AWS profile, assumed role or provider chain, TLS | opt-in `sqs` feature | [SQS → Security](../04-connectors/feeds/sqs/README.mdx#security-credentials-permissions-and-tls) |
+| SQS feed | AWS profile, assumed role or provider chain, TLS | opt-in `sqs` feature | [SQS feed → Authentication](../04-connectors/feeds/sqs/README.mdx#authentication) |
 
 The Kafka source, sink and feed use the same client, so their Authentication
 sections are the same.

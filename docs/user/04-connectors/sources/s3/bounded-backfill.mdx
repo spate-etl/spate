@@ -17,7 +17,7 @@ restart. For a small backfill in one process, use the
 You need these for each job:
 
 - **A new feed with its own dead-letter destination.** Use a new
-  [SQS queue](../../feeds/sqs/README.mdx#startup-checks) and dead-letter queue,
+  [SQS queue](../../feeds/sqs/README.mdx#queues) and dead-letter queue,
   or new [Kafka topics](../../feeds/kafka/README.mdx#topics). Do not send bucket
   notifications to it. They keep the job from ending, and they make objects
   repeat.
@@ -71,7 +71,7 @@ does not exist. The process then fails when a listed object was deleted before
 its read, or when an object at the location does not exist yet.
 
 The
-[SQS feed](../../feeds/sqs/README.mdx#security-credentials-permissions-and-tls)
+[SQS feed](../../feeds/sqs/README.mdx#permissions)
 and [Kafka feed](../../feeds/kafka/README.mdx#permissions) pages list the
 permissions of the feed. Spate does not create the queue, the topics or the
 location's bucket.

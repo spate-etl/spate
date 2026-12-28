@@ -14,7 +14,7 @@ You need:
 
 - a bucket that sends its notifications to the feed, as
   [Set up the store](#set-up-the-store) describes;
-- an [SQS queue](../../feeds/sqs/README.mdx#startup-checks) or
+- an [SQS queue](../../feeds/sqs/README.mdx#queues) or
   [Kafka topics](../../feeds/kafka/README.mdx#topics), with a dead-letter
   destination.
 
@@ -44,7 +44,7 @@ dead-letter destination.
 ### Permissions
 
 A worker needs these permissions, and the
-[SQS](../../feeds/sqs/README.mdx#security-credentials-permissions-and-tls) or
+[SQS](../../feeds/sqs/README.mdx#permissions) or
 [Kafka](../../feeds/kafka/README.mdx#permissions) permissions to receive,
 acknowledge and send:
 

@@ -81,6 +81,13 @@ struct Slot {
 /// for the load, and a failure is marked so that the cache keeps the
 /// credentials it has. From then on a call waits for the load to end, and
 /// its failure fails the call.
+///
+/// In `aws-runtime` 1.12.0, a refresh starts 5 minutes before the expiry of
+/// credentials that had 20 minutes or less left when they were loaded, and 60
+/// minutes before for 90 minutes or more. For any time in between, it starts
+/// 15 minutes before. The credentials of a `credential_process` are refreshed
+/// 10 seconds before they expire. After a failed refresh, the cache waits 1 to
+/// 10 minutes before it tries again.
 pub(crate) struct SharedLoad {
     inner: SharedCredentialsProvider,
     now: fn() -> SystemTime,

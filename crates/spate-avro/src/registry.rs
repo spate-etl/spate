@@ -37,6 +37,7 @@ use reqwest::{StatusCode, Url};
 use rustls::AlertDescription;
 use serde::Deserialize;
 use spate_core::backoff::{Backoff, DEFAULT_JITTER};
+use spate_core::body::CappedBody;
 use spate_core::clock::SyncClock;
 use spate_core::config::{ConfigError, Secret, SectionPath, UrlRule};
 use spate_core::error::{DeserError, REPLY_TEXT_MAX_CHARS, chain, cut_middle, cut_to};
@@ -287,26 +288,21 @@ impl Endpoint {
         let mut response = request.send().await.map_err(|e| self.client_error(e))?;
         let status = response.status();
         if !status.is_success() {
-            // One byte past the read bound tells a body that ends there from
-            // one that goes on.
-            let mut body = Vec::new();
-            let mut complete = false;
-            while body.len() <= ERROR_BODY_MAX_BYTES {
+            let mut body = CappedBody::new(ERROR_BODY_MAX_BYTES);
+            let complete = loop {
                 match response.chunk().await {
                     Ok(Some(chunk)) => {
-                        let room = ERROR_BODY_MAX_BYTES + 1 - body.len();
-                        body.extend_from_slice(&chunk[..chunk.len().min(room)]);
+                        if !body.push(&chunk) {
+                            break false;
+                        }
                     }
-                    Ok(None) => {
-                        complete = true;
-                        break;
-                    }
-                    Err(_) => break,
+                    Ok(None) => break true,
+                    Err(_) => break false,
                 }
-            }
+            };
             return Err(Failure::Status {
                 status,
-                body: body_text(&body, complete),
+                body: body_text(&body.into_bytes(), complete),
             });
         }
         let body = response.bytes().await.map_err(|e| self.client_error(e))?;
@@ -1113,7 +1109,7 @@ mod tests {
         let mut text = " ".repeat(ERROR_BODY_MAX_BYTES - 13);
         text.push_str("abcdefgh");
         chunks.extend(chunk(text.as_bytes()));
-        assert_eq!(error_body(chunks, Then::Hold).await, "abcd…");
+        assert_eq!(error_body(chunks, Then::Hold).await, "abc…");
     }
 
     /// A body of two-byte characters past the bound is read far enough to
@@ -1153,7 +1149,7 @@ mod tests {
     /// still ends with `…`, though nothing was cut from it.
     #[tokio::test(start_paused = true)]
     async fn an_unfinished_error_body_at_the_bound_is_marked() {
-        let spaces = ERROR_BODY_MAX_BYTES + 1 - REPLY_TEXT_MAX_CHARS;
+        let spaces = ERROR_BODY_MAX_BYTES - REPLY_TEXT_MAX_CHARS;
         let mut text = " ".repeat(spaces);
         text.push_str(&"a".repeat(REPLY_TEXT_MAX_CHARS + 100));
         tick_paused_clock();

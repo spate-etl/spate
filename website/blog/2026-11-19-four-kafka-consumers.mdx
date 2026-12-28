@@ -139,7 +139,7 @@ the partition queues and starts the refill stall. Finding the cause took me a
 per-partition queue record and an off-CPU profile, and a note on the tuning page
 alone would leave you to repeat that work. The default gives way to the source's `rdkafka` map, so a
 `fetch.queue.backoff.ms` set there still wins. The
-[refill backoff](/docs/user/connectors/sources/kafka/performance-tuning#refill-backoff)
+[refill backoff](https://github.com/spate-etl/spate/blob/549d6fa04a311f203833daa0d7bad011bfb94fb6/docs/user/04-connectors/sources/kafka/performance-tuning.mdx#the-refill-backoff-refill-backoff)
 section of the tuning page explains the setting and the 10 ms value I measured.
 
 librdkafka's own documentation of the property points the same way. It says to
@@ -198,6 +198,6 @@ and I have not found out why. The rig cannot show what a third or fourth
 consumer buys either, because two already reach the CPU quota.
 
 If your Kafka source spends a large share of its time in the poll,
-[More consumers in one process](/docs/user/connectors/sources/kafka/performance-tuning#more-consumers-in-one-process)
+[More consumers in one process](https://github.com/spate-etl/spate/blob/549d6fa04a311f203833daa0d7bad011bfb94fb6/docs/user/04-connectors/sources/kafka/performance-tuning.mdx#more-consumers-in-one-process)
 shows how to confirm that the fetch path is the bound, and how far to raise the
 count.

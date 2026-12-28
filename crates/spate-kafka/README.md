@@ -53,7 +53,7 @@ stores:
   errors start at `kafka`, such as `kafka.brokers`.
 
 The
-[Kafka store section](https://spate.kainth.dev/docs/user/connectors/sources/kafka#the-kafka-store)
+[Kafka store section](https://spate.kainth.dev/docs/user/connectors/sources/kafka#store-settings)
 of the source page has the full key table.
 
 ## Source
@@ -96,8 +96,8 @@ assignment strategy.
 The
 [Kafka source page](https://spate.kainth.dev/docs/user/connectors/sources/kafka#configuration)
 has the full key table, and its
-[passthrough section](https://spate.kainth.dev/docs/user/connectors/sources/kafka#the-rdkafka-passthrough-and-the-denylist)
-lists every refused property.
+[client properties](https://spate.kainth.dev/docs/user/connectors/sources/kafka#client-properties)
+list the properties that Spate refuses.
 
 ### Delivery
 
@@ -114,8 +114,8 @@ lists every refused property.
   `latest` by default. Under `latest`, every later start resumes from a
   committed offset.
 
-[How offsets are committed](https://spate.kainth.dev/docs/user/connectors/sources/kafka#how-offsets-are-committed)
-covers each case, and
+[Delivery](https://spate.kainth.dev/docs/user/connectors/sources/kafka#delivery)
+says when a record is lost or repeated, and
 [Delivery guarantees](https://spate.kainth.dev/docs/user/concepts/delivery-guarantees)
 covers the framework's side.
 
@@ -125,8 +125,7 @@ Each payload reports its topic as an attribute, and with `headers: true` its
 message's headers too. A chain reads them through `WithAttributes`. Parsed
 headers stay in memory until the batch is released, about 5 MB for a message at
 librdkafka's cap of 100,000 headers. The
-[Kafka source page](https://spate.kainth.dev/docs/user/connectors/sources/kafka#headers-and-topic)
-lists how each header reads.
+rustdoc of `KafkaSourceConfig::headers` says how each header reads.
 
 ### Parallelism
 
@@ -142,7 +141,7 @@ group in the same process, each with its own share of the partitions. A
 consumer beyond the topic's partition count holds nothing, so the partition
 count bounds the consumers that do work across every process in the group. To
 scale out, run more processes in the group and give the topic more partitions.
-[More consumers in one process](https://spate.kainth.dev/docs/user/connectors/sources/kafka/performance-tuning#more-consumers-in-one-process)
+[Tuning](https://spate.kainth.dev/docs/user/connectors/sources/kafka#tuning)
 says when a second consumer helps.
 
 ## Sink
@@ -332,18 +331,18 @@ states when a worker ends the job.
   committed offset starts at its end, and the source skips the records already
   on it. Set `auto.offset.reset: earliest` in the source's `rdkafka:` map to
   read them. See
-  [How offsets are committed](https://spate.kainth.dev/docs/user/connectors/sources/kafka#how-offsets-are-committed).
+  [Where the source starts](https://spate.kainth.dev/docs/user/connectors/sources/kafka#where-the-source-starts).
 - On the source, `statistics_interval: 0s` also removes consumer lag. The lag
   comes from librdkafka's statistics and has no other input. See the
   [source's configuration](https://spate.kainth.dev/docs/user/connectors/sources/kafka#configuration).
 - Without `kafka-tls`, a store refuses a TLS or SASL request in its `rdkafka:`
   map, and a `tls.root_ca`, at load. See
-  [Security](https://spate.kainth.dev/docs/user/connectors/sources/kafka#security-tls-mtls-sasl).
+  [Authentication](https://spate.kainth.dev/docs/user/connectors/sources/kafka#authentication).
 - A store with a non-empty `sasl.password` and
   `security.protocol: sasl_plaintext` loads. Each component that reads it logs
   one warning that the credential is sent without TLS, naming the store's
   position, such as `stores.cluster.kafka`. See
-  [Security](https://spate.kainth.dev/docs/user/connectors/sources/kafka#security-tls-mtls-sasl).
+  [Authentication](https://spate.kainth.dev/docs/user/connectors/sources/kafka#authentication).
 - The feed never creates a topic. Create all four before the first worker
   starts: the attempt topic compacted and nothing else, the other three not
   compacted, and the work topic with `message.timestamp.type=LogAppendTime`.
@@ -385,10 +384,8 @@ release is not a breaking change here.
 - [`spate`](https://crates.io/crates/spate) — the facade an application depends
   on, with the Cargo snippet.
 - [Kafka source page](https://spate.kainth.dev/docs/user/connectors/sources/kafka)
-  — every source key, the passthrough denylist, offset commits and the metric
+  — every source key, authentication, delivery, tuning, errors and the metric
   families.
-- [Kafka source performance tuning](https://spate.kainth.dev/docs/user/connectors/sources/kafka/performance-tuning)
-  — prefetch depth, thread sizing and scaling past one consumer.
 - [Kafka sink page](https://spate.kainth.dev/docs/user/connectors/sinks/kafka)
   — every sink key, error classes, keys and tombstones, and the metric families.
 - [Kafka feed page](https://spate.kainth.dev/docs/user/connectors/feeds/kafka)

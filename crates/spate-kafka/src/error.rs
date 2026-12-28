@@ -213,6 +213,10 @@ pub(crate) fn tls_rejection(code: RDKafkaErrorCode, text: &str) -> bool {
 /// An error for a fetched batch this build cannot read or decompress also
 /// names its likely cause, since the code reads only as "Not implemented" or
 /// "Invalid compressed data".
+///
+/// A start inside a batch of an unknown message format reaches no error:
+/// librdkafka fetches the batch again without a report, and the partition reads
+/// nothing further.
 pub(crate) fn poll_reason(prefix: &str, err: &KafkaError, text: Option<&str>) -> String {
     let note = match err.rdkafka_error_code() {
         Some(RDKafkaErrorCode::NotImplemented) => {

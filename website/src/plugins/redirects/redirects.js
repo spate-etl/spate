@@ -18,6 +18,9 @@ const moved = [
   {from: '/docs/user-guide/connectors/clickhouse/performance-tuning', to: `${clickhouse}/performance-tuning`},
   {from: '/docs/user-guide/connectors/clickhouse/permissions', to: `${clickhouse}/permissions`},
   {from: '/docs/user-guide/connectors/avro', to: `${connectors}/formats/avro`},
+  // Each connector has one page, and tuning is a section of it.
+  {from: '/docs/user/connectors/sources/kafka/performance-tuning', to: `${connectors}/sources/kafka`},
+  {from: '/docs/user-guide/connectors/sources/kafka/performance-tuning', to: `${connectors}/sources/kafka`},
   // The page covered ClickHouse alone.
   {from: '/docs/user-guide/guides/schema-validation', to: `${clickhouse}/schema-validation`},
   // The builder is the one public way to assemble a pipeline (ADR-0119).
@@ -86,7 +89,6 @@ const directories = [
       'connectors/sources',
       'connectors/sources/datagen',
       'connectors/sources/kafka',
-      'connectors/sources/kafka/performance-tuning',
       'connectors/sources/s3',
       'deployment',
       'deployment/docker',

@@ -81,5 +81,5 @@ Landed with the pull request that closes #1709.
 [#1709](https://github.com/spate-etl/spate/issues/1709) reports the defect.
 [ADR-0090](0090-a-kafka-source-runs-a-configured-number-of-consumers.md) holds
 the consumer model the lanes run under.
-[Kafka source: Transaction markers](../user/04-connectors/sources/kafka/README.mdx#transaction-markers)
+[Kafka source: Transaction markers](https://github.com/spate-etl/spate/blob/549d6fa04a311f203833daa0d7bad011bfb94fb6/docs/user/04-connectors/sources/kafka/README.mdx#transaction-markers)
 states the behaviour and its readings.

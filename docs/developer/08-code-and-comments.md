@@ -52,6 +52,10 @@ A test's doc comment says what the test pins.
 ## Write plain sentences
 
 These rules cover documentation, rustdoc and comments.
+They follow [ASD-STE100](https://asd-ste100.org/about_STE.html), Simplified Technical English, and state in our own words the parts that we use.
+Its dictionary can help you choose a word.
+Review does not enforce the dictionary.
+
 Apply them to the text you add or edit, and leave the rest of the file as it is.
 
 Decision records and blog posts skip some of them:
@@ -107,11 +111,21 @@ Check every sentence you add:
 Aim for at most 20 words in an instruction and 25 in any other sentence.
 Past that, look for a place to split.
 Where a split would part a cause from its effect, keep the longer sentence.
+Put at most six sentences in a paragraph.
 
 ### Name what acts
 
 Write in the active voice: "the sink retries the batch".
 Use the passive only where the actor is unknown or does not matter, as in "Unknown fields are rejected".
+
+### Leave out "whose" and the "-ing" clause
+
+Write "a sink that takes 256 ms to write", and never "a sink whose writes take 256 ms".
+
+Write "the source reads the end and commits it", and never "reading the end, the source commits it".
+A noun such as "tuning" and a heading are not clauses, so they may end in "-ing".
+
+**Why:** both forms put a second idea into a sentence before the first one is complete.
 
 ### Use the present tense
 

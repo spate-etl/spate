@@ -74,6 +74,10 @@ That includes the pages under `docs/`, a crate's `README.md`, rustdoc, and the c
 A page or a comment the diff made false is a finding, whether or not the diff touches it.
 For each identifier, config key, default, metric name and error message you change, search the tree for the places that describe it.
 
+A connector page changes only when the user must act on the new behavior, or when it changes which records are lost or repeated.
+[Documentation](09-documentation.md#write-a-connector-page-for-the-person-who-configures-it) has the rule.
+Describe anything else in the rustdoc.
+
 The pages under `docs/` follow [Documentation](09-documentation.md), and `cargo xtask docs` builds them.
 Pages, rustdoc and comments all follow [Write plain sentences](08-code-and-comments.md#write-plain-sentences).
 

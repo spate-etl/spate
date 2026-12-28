@@ -105,4 +105,4 @@ Landed in [#2117](https://github.com/spate-etl/spate/pull/2117), which fixes
 still applies to a commit above the end. The behavior is described on the
 [Kafka feed page](../user/04-connectors/feeds/kafka/README.mdx#transaction-markers)
 and the
-[Kafka source page](../user/04-connectors/sources/kafka/README.mdx#how-offsets-are-committed).
+[Kafka source page](https://github.com/spate-etl/spate/blob/549d6fa04a311f203833daa0d7bad011bfb94fb6/docs/user/04-connectors/sources/kafka/README.mdx#how-offsets-are-committed).

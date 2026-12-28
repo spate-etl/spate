@@ -30,10 +30,13 @@ for (const colorMode of MODES) {
       await expectNoAxeViolations(page, testInfo);
     });
 
-    // Regression for #1660: linked code in this page's warning callout once
-    // fell under 4.5:1 in dark mode.
-    test('kafka tuning page has no WCAG violations', async ({page}, testInfo) => {
-      await gotoRoute(page, 'kafkaTuning', colorMode);
+    // Regression for #1660: linked code in a warning callout once fell under
+    // 4.5:1 in dark mode. No page holds one, so the test adds it.
+    test('linked code in a warning has no WCAG violations', async ({page}, testInfo) => {
+      await gotoRoute(page, 'instrumenting', colorMode);
+      await page.locator('.theme-admonition-warning p').last().evaluate((paragraph) => {
+        paragraph.insertAdjacentHTML('beforeend', ' <a href="/"><code>rdkafka_conf.c</code></a>');
+      });
       await expectNoAxeViolations(page, testInfo);
     });
 

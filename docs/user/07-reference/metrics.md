@@ -128,13 +128,13 @@ Alert on the total, on absence, **and** on the partial-measurement check.
 Rate-of-change matters more than level for a backfill: a large lag that is
 shrinking is a catch-up working as intended, while a small lag that is not
 shrinking is a stalled pipeline, or a reading the
-[connector's page](../04-connectors/sources/kafka/README.mdx#transaction-markers)
+[connector's page](../04-connectors/sources/kafka/README.mdx#metrics)
 describes.
 
 Give the absence and partial-measurement alerts a `for:` window of a minute or
 so. Both are legitimately true at startup. A partition's series appears once the
 source has measured its lag
-([Kafka source](../04-connectors/sources/kafka/README.mdx#when-lag-is-measured)),
+([Kafka source](../04-connectors/sources/kafka/README.mdx#metrics)),
 so a bare `absent()` pages on every deploy.
 
 ### Absent, zero, and stale
@@ -152,9 +152,9 @@ states are therefore distinguished by value, not by presence:
 - **stale** — cannot happen for a partition a member lost, which is what the
   zeroing buys. A frozen non-zero value means the member still owns the
   partition and the source has stopped measuring it
-  ([Kafka source](../04-connectors/sources/kafka/README.mdx#when-lag-is-measured)),
+  ([Kafka source](../04-connectors/sources/kafka/README.mdx#metrics)),
   or it is a
-  [reading that holds still](../04-connectors/sources/kafka/README.mdx#transaction-markers);
+  [reading that holds still](../04-connectors/sources/kafka/README.mdx#metrics);
   the last known value is held deliberately, because dropping it to `0` would
   look like a drain that never happened.
 
@@ -209,10 +209,10 @@ Consequences worth stating outright:
 - **A close left running keeps the claims it holds.** When a source or feed has
   not closed by the time `run` gives up on it, the close goes on in the
   background. It keeps the feed's series claimed, and the source's when the
-  source kept the `SourceMetricsCtx::stage_metrics` handle
-  ([Kafka source](../04-connectors/sources/kafka/README.mdx#metrics)). It also
-  keeps any gauge the source or the feed claimed. A pipeline rebuilt in the same
-  process with the same name fails to start until that close ends.
+  source kept the `SourceMetricsCtx::stage_metrics` handle, as the Kafka source
+  does. It also keeps any gauge the source or the feed claimed. A pipeline
+  rebuilt in the same process with the same name fails to start until that close
+  ends.
 - **A source call left running keeps every claim of its pipeline.** Its gauges
   keep their last values until that call returns.
 - **Ownership is process-local.** Horizontal replicas never collide: each pod is

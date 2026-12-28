@@ -224,6 +224,13 @@ pub struct KafkaSourceConfig {
     /// of 100,000 headers one message's list takes about 5 MB. A pipeline
     /// thread holds one batch of up to `max_records` messages at a time. The
     /// source's queued-bytes metric does not count this memory.
+    ///
+    /// Headers come in the order produced, repeated names included. A null
+    /// value is `None`, and an empty value is `Some` of no bytes. A name is
+    /// bytes, and one that holds a NUL byte reads up to it. A message with a
+    /// header block that librdkafka refuses reads as having no headers, and its
+    /// payload is delivered unchanged. librdkafka refuses a block of more than
+    /// 100,000 headers, and one that does not parse.
     #[serde(default)]
     pub headers: bool,
     /// Raw librdkafka properties for the source's consumers, applied after
@@ -262,11 +269,20 @@ pub struct KafkaSourceConfig {
     /// backlogged consumer. Note also that librdkafka clamps `fetch.max.bytes`
     /// to `queued.max.messages.kbytes * 1024` unless `fetch.max.bytes` is set
     /// explicitly, so capping the queue silently shrinks the fetch size too.
-    /// See the Kafka source tuning guide.
     ///
     /// A partition whose queue reaches either threshold is not fetched again
     /// for `fetch.queue.backoff.ms`, which the source sets to 10 ms unless
     /// this map sets it.
+    ///
+    /// The source leaves `check.crcs` at librdkafka's default, which is off.
+    /// A batch with bytes that changed after its checksum was computed is then
+    /// delivered as read, and the committed offset moves past it. With
+    /// `check.crcs: "true"` such a batch is a fatal error, and the source stops
+    /// at it again after a restart. The checksum finds accidental damage only.
+    ///
+    /// The consumers send a `client.id` of `spate-source-consumer` unless
+    /// either map sets one. [`consumers`](Self::consumers) says how the id
+    /// changes above one consumer.
     #[serde(default)]
     pub rdkafka: BTreeMap<String, String>,
     /// The store's `rdkafka` with this one merged over it, which

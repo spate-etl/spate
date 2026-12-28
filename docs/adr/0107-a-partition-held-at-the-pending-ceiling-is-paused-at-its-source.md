@@ -130,4 +130,4 @@ beside it), and the causes and retries in
 - The behaviour is described in
   [Backpressure](../user/02-concepts/03-backpressure.mdx#the-checkpoint-ceiling)
   and, for the Kafka source, in
-  [Pause and resume](../user/04-connectors/sources/kafka/README.mdx#backpressure-pause-and-resume).
+  [Pause and resume](https://github.com/spate-etl/spate/blob/549d6fa04a311f203833daa0d7bad011bfb94fb6/docs/user/04-connectors/sources/kafka/README.mdx#backpressure-pause-and-resume).

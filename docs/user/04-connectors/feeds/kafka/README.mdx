@@ -912,7 +912,7 @@ they use from their own statistics snapshots:
 | Consumer | The work and retry partitions the worker owns | The partition's units are not read. Its `partition_not_fetching` series reads 0, because its fetch state stays `active`. |
 | Attempt follower | Every partition of the attempt topic | Units counted on the partition stay at the gate, and can pause every work partition (see [Backpressure](#backpressure)). |
 | Refetch reader | The work and retry partitions with parked units to read back | The parked units are not read back, and the partition's commits wait for them. |
-| Producer | Every partition of the four topics, written to or not | Writes to the partition time out after `delivery_timeout`. The feed's own writes are sent again, and a publish is reported to its caller as retryable. |
+| Producer | Every partition of each feed topic it has written to since it connected | Writes to the partition time out after `delivery_timeout`. The feed's own writes are sent again, and a publish is reported to its caller as retryable. |
 
 When the two brokers differ for longer than `misplaced_partition_timeout`,
 across at least three snapshots in a row, the feed stops with an error that

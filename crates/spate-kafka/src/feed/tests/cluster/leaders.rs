@@ -360,10 +360,13 @@ fn a_stopping_feed_is_not_stopped_by_the_check() {
     let config = unreachable_config("");
     for client in CLIENTS {
         let mut rig = Rig::new(&config);
-        feed_over(&rig.core, &rig.producer, None).stop_receiving();
+        // Kept past the first case, since dropping it sets the stop flag.
+        let feed = feed_over(&rig.core, &rig.producer, None);
+        feed.stop_receiving();
+        assert!(!rig.core.stopped());
         assert!(!rig.latches(client), "{client:?} once receiving stopped");
         rig.core.lock().stopping = false;
-        super::super::super::stop(&rig.core);
+        drop(feed);
         assert!(!rig.latches(client), "{client:?} once told to stop");
         rig.core.stop.store(false, Ordering::Release);
         assert!(rig.latches(client), "{client:?} once running");
@@ -384,6 +387,8 @@ fn a_partition_off_its_leader_does_not_lose_the_last_commit() {
         let admission = admission(&config, &core, &producer, STEP);
         let deliveries = received(&mut d, &feed, admission, 1);
         feed.acknowledge(deliveries[0].receipt).unwrap();
+        // `received` stops the admission's threads through the stop flag.
+        core.stop.store(false, Ordering::Release);
         if close {
             feed.stop_receiving();
         } else {

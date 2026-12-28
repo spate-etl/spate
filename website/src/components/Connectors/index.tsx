@@ -120,11 +120,17 @@ export default function Connectors(): React.JSX.Element {
           </div>
           <div>
             <h2>Not planned</h2>
+            <ul>
+              <li>Logs, metrics and packet capture on each host</li>
+              <li>SaaS APIs, workflow engines, email and chat</li>
+              <li>Vector and graph databases</li>
+              <li>Change capture from Oracle, SQL Server and Db2</li>
+              <li>Generic JDBC or ODBC</li>
+              <li>OPC-UA, Modbus and CoAP</li>
+              <li>FTP and SFTP</li>
+            </ul>
             <p>
-              Log files and metrics on each host, SaaS APIs, vector and graph databases, and generic JDBC or ODBC.
-            </p>
-            <p>
-              <Link href={issueUrl(TRACKER)}>Read what is not planned, and why</Link>
+              <Link href={issueUrl(TRACKER)}>Read why each is not planned</Link>
             </p>
           </div>
         </div>

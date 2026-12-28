@@ -1,9 +1,17 @@
-import type {Connector, Status} from '../../data/connectors';
+import type {Connector, Role, Status} from '../../data/connectors';
 
 export type Row = Connector & {status: Status};
 
 export const LABEL: Record<Status, string> = {ready: 'Ready', planned: 'Planned', open: 'Open to proposals'};
 export const STATUSES = Object.keys(LABEL) as Status[];
+
+/** The words of each role a search matches. The docs call a work queue a feed. */
+const ROLE_WORDS: Record<Role, string> = {
+  source: 'source',
+  sink: 'sink',
+  'work queue': 'work queue feed',
+  format: 'format',
+};
 
 export type Selection = {
   /** Whether each row shows, by its index. */
@@ -12,12 +20,12 @@ export type Selection = {
   hidden: Record<Status, number>;
 };
 
-/** A row matches when its name, text and role hold every word of the query. */
+/** A row matches when its name, its other names, its text and its role hold every word of the query. */
 export function select(rows: Row[], query: string, shown: Record<Status, boolean>): Selection {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   const hidden = {ready: 0, planned: 0, open: 0};
   const on = rows.map((row) => {
-    const text = `${row.name} ${row.summary} ${row.note ?? ''} ${row.role}`.toLowerCase();
+    const text = `${row.name} ${row.summary} ${row.note ?? ''} ${row.also ?? ''} ${ROLE_WORDS[row.role]}`.toLowerCase();
     if (!words.every((w) => text.includes(w))) return false;
     if (!shown[row.status]) hidden[row.status] += 1;
     return shown[row.status];

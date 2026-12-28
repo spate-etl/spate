@@ -7,6 +7,8 @@ type Entry = {
   summary: string;
   /** What the Connectors page adds to the summary. */
   note?: string;
+  /** Other names for the system, which a search matches and the page does not show. */
+  also?: string;
 };
 
 /** Merged, with a docs page. `since` is the first release that holds it, which can be the next one. */
@@ -47,41 +49,42 @@ export function linkOf(c: Connector): {text: string; docs: string} | {text: stri
 }
 
 const DOCS = '/docs/user/connectors';
+const CDC = 'CDC, change data capture';
 const UNTESTED_BROKERS =
   'Amazon MSK, Confluent Cloud, Azure Event Hubs, WarpStream and AutoMQ use the same protocol and are untested.';
 
 export const CONNECTORS: Connector[] = [
   {name: 'Kafka', role: 'source', summary: 'Topics, through a consumer group. Supports Apache Kafka and Redpanda.', note: UNTESTED_BROKERS, crate: 'spate-kafka', docs: `${DOCS}/sources/kafka`, since: '0.1.0'},
-  {name: 'S3', role: 'source', summary: 'Backfills and new-object notifications. Supports AWS S3, RustFS, Ceph RGW and Garage.', crate: 'spate-object-store', docs: `${DOCS}/sources/s3`, since: '0.1.0'},
+  {name: 'S3', role: 'source', summary: 'Backfills and new-object notifications. Supports AWS S3, RustFS, Ceph RGW and Garage, which sends no notifications.', also: 'Amazon', crate: 'spate-object-store', docs: `${DOCS}/sources/s3`, since: '0.1.0'},
   {name: 'Datagen', role: 'source', summary: 'Generated storefront events for demos and tests.', crate: 'spate-datagen', docs: `${DOCS}/sources/datagen`, since: '0.2.0'},
   {name: 'Google Cloud Storage', role: 'source', summary: 'Backfills and new-object notifications from GCS.', issue: 751},
   {name: 'Azure Blob Storage', role: 'source', summary: 'Backfills and new-object notifications.', issue: 752},
   {name: 'Parquet objects', role: 'source', summary: 'Each row read as a record, through the S3 source.', issue: 1185},
   {name: 'Apache Iggy', role: 'source', summary: 'Partitioned streams.', issue: 358},
   {name: 'NATS JetStream', role: 'source', summary: 'Streams, where Kafka is not run.'},
-  {name: 'PostgreSQL', role: 'source', summary: 'Changes, through logical replication.'},
+  {name: 'PostgreSQL', role: 'source', summary: 'Changes, through logical replication.', also: CDC},
   {name: 'HTTP', role: 'source', summary: 'Events pushed by any producer.'},
-  {name: 'OpenTelemetry (OTLP)', role: 'source', summary: 'Logs and metrics, over gRPC or HTTP.'},
+  {name: 'OpenTelemetry (OTLP)', role: 'source', summary: 'Logs and metrics, over gRPC or HTTP.', also: 'OTel'},
   {name: 'Google Pub/Sub', role: 'source', summary: 'Messages from a subscription.'},
-  {name: 'Amazon Kinesis', role: 'source', summary: 'Records from a data stream.'},
+  {name: 'Amazon Kinesis', role: 'source', summary: 'Records from a data stream.', also: 'AWS'},
   {name: 'UDP and TCP sockets', role: 'source', summary: 'Flow exports and syslog.'},
   {name: 'Apache Pulsar', role: 'source', summary: 'Partitioned topics.'},
   {name: 'Elasticsearch and OpenSearch', role: 'source', summary: 'A one-off export of an index.'},
-  {name: 'MySQL and MariaDB', role: 'source', summary: 'Changes, from the binlog.'},
-  {name: 'MongoDB', role: 'source', summary: 'Changes, from change streams.'},
-  {name: 'Amazon SQS', role: 'source', summary: 'Queue messages read as records.'},
+  {name: 'MySQL and MariaDB', role: 'source', summary: 'Changes, from the binlog.', also: CDC},
+  {name: 'MongoDB', role: 'source', summary: 'Changes, from change streams.', also: CDC},
+  {name: 'Amazon SQS', role: 'source', summary: 'Queue messages read as records.', also: 'AWS'},
   {name: 'Apache Iceberg and Delta Lake', role: 'source', summary: 'Backfills from a lakehouse table.'},
   {name: 'Local files', role: 'source', summary: 'The S3 source over a directory.'},
   {name: 'ClickHouse', role: 'source', summary: 'Reads a table, to reshape it or move it between clusters.'},
   {name: 'Redis Streams', role: 'source', summary: 'A consumer group.'},
   {name: 'RabbitMQ', role: 'source', summary: 'Queues and streams.'},
   {name: 'MQTT', role: 'source', summary: 'Device telemetry.'},
-  {name: 'Amazon DynamoDB Streams', role: 'source', summary: 'Changes from a DynamoDB table.'},
+  {name: 'Amazon DynamoDB Streams', role: 'source', summary: 'Changes from a DynamoDB table.', also: `AWS, ${CDC}`},
   {name: 'HDFS', role: 'source', summary: 'Files in a Hadoop cluster.'},
 
   {name: 'ClickHouse', role: 'sink', summary: 'Native or RowBinary inserts, across shards and replicas.', crate: 'spate-clickhouse', docs: `${DOCS}/sinks/clickhouse`, since: '0.1.0'},
   {name: 'Kafka', role: 'sink', summary: 'Messages to a topic. Supports Apache Kafka and Redpanda.', note: UNTESTED_BROKERS, crate: 'spate-kafka', docs: `${DOCS}/sinks/kafka`, since: '0.1.0'},
-  {name: 'S3 objects', role: 'sink', summary: 'NDJSON or CSV objects.', issue: 1187},
+  {name: 'S3 objects', role: 'sink', summary: 'NDJSON or CSV objects.', also: 'Amazon, AWS', issue: 1187},
   {name: 'Apache Iggy', role: 'sink', summary: 'Messages to a stream.', issue: 359},
   {name: 'Parquet objects', role: 'sink', summary: 'Columnar files for query engines. Follows the S3 sink.'},
   {name: 'Google Cloud and Azure objects', role: 'sink', summary: 'The S3 sink on GCS and Azure Blob Storage.'},
@@ -94,19 +97,19 @@ export const CONNECTORS: Connector[] = [
   {name: 'Google BigQuery', role: 'sink', summary: 'Rows through the Storage Write API.'},
   {name: 'Grafana Loki', role: 'sink', summary: 'Log lines.'},
   {name: 'Prometheus remote write', role: 'sink', summary: 'Metrics to any compatible store.'},
-  {name: 'OpenTelemetry (OTLP)', role: 'sink', summary: 'Telemetry to any collector.'},
+  {name: 'OpenTelemetry (OTLP)', role: 'sink', summary: 'Telemetry to any collector.', also: 'OTel'},
   {name: 'InfluxDB line protocol', role: 'sink', summary: 'Metrics to InfluxDB, QuestDB and other time-series stores.'},
   {name: 'Splunk', role: 'sink', summary: 'Events through the HTTP Event Collector.'},
   {name: 'Delta Lake', role: 'sink', summary: 'Commits to a Delta table.'},
   {name: 'Snowflake', role: 'sink', summary: 'Rows through Snowpipe Streaming.'},
-  {name: 'Amazon Kinesis', role: 'sink', summary: 'Records to a data stream.'},
+  {name: 'Amazon Kinesis', role: 'sink', summary: 'Records to a data stream.', also: 'AWS'},
   {name: 'Google Pub/Sub', role: 'sink', summary: 'Messages to a topic.'},
   {name: 'Blackhole and stdout', role: 'sink', summary: 'Measures a pipeline with no store behind it.'},
   {name: 'Pulsar, RabbitMQ, Redis, MQTT and SQS', role: 'sink', summary: 'Records handed to another broker.'},
   {name: 'MongoDB, Cassandra, ScyllaDB, DynamoDB and MySQL', role: 'sink', summary: 'Rows to an operational store.'},
   {name: 'DuckDB', role: 'sink', summary: 'An embedded analytical file.'},
 
-  {name: 'Amazon SQS', role: 'work queue', summary: 'A standard queue shared by every worker.', crate: 'spate-sqs', docs: `${DOCS}/feeds/sqs`, since: '0.4.0'},
+  {name: 'Amazon SQS', role: 'work queue', summary: 'A standard queue shared by every worker.', also: 'AWS', crate: 'spate-sqs', docs: `${DOCS}/feeds/sqs`, since: '0.4.0'},
   {name: 'Kafka', role: 'work queue', summary: 'A work topic with retry and dead-letter topics.', crate: 'spate-kafka', docs: `${DOCS}/feeds/kafka`, since: '0.4.0'},
   {name: 'In-process', role: 'work queue', summary: 'One process, with nothing to run.', crate: 'spate-core', docs: `${DOCS}/feeds`, since: '0.4.0'},
   {name: 'Google Pub/Sub', role: 'work queue', summary: 'Arrives with Google Cloud Storage.', issue: 751},
@@ -123,7 +126,7 @@ export const CONNECTORS: Connector[] = [
   {name: 'CSV and TSV', role: 'format', summary: 'Decode and encode.', crate: 'spate-csv', docs: `${DOCS}/formats/csv`, since: '0.6.0'},
   {name: 'Protobuf', role: 'format', summary: 'Decode, with a schema registry.', issue: 1186},
   {name: 'Avro and Protobuf encoding', role: 'format', summary: 'Encode, with a schema registry.'},
-  {name: 'Debezium', role: 'format', summary: 'Change events already in Kafka.'},
+  {name: 'Debezium', role: 'format', summary: 'Change events already in Kafka.', also: CDC},
   {name: 'Avro files', role: 'format', summary: 'Avro objects in storage.'},
   {name: 'Length-delimited records', role: 'format', summary: 'Protobuf and other binary records in objects.'},
   {name: 'OTLP payloads', role: 'format', summary: 'Telemetry already in Kafka.'},

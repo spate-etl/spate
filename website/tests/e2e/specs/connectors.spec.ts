@@ -10,7 +10,7 @@ import {ROUTES, VIEWPORTS} from '../helpers/routes';
 const {version} = readManifest();
 const count = (...statuses: string[]) => CONNECTORS.filter((c) => statuses.includes(statusOf(c, version))).length;
 
-const entries = (page: Page) => page.locator('.connectors li').filter({visible: true});
+const entries = (page: Page) => page.locator('.connectors section li').filter({visible: true});
 const search = (page: Page) => page.getByRole('searchbox', {name: 'Search connectors'});
 const result = (page: Page) => page.locator('.connectors').getByRole('status');
 const more = (page: Page) => page.getByRole('button', {name: /^Show \d+ more$/});
@@ -28,6 +28,15 @@ test('a search finds a broker named in a description', async ({page, colorMode})
   await expect(entries(page).getByRole('heading')).toHaveText(['Kafka', 'Kafka']);
   await expect(page.getByRole('heading', {name: 'Formats'})).toBeHidden();
 });
+
+for (const [query, name] of [['amazon s3', 'S3'], ['sqs feed', 'Amazon SQS'], ['change data capture', 'PostgreSQL']]) {
+  test(`a search for "${query}" finds ${name}`, async ({page, colorMode}) => {
+    await gotoRoute(page, 'connectors', colorMode);
+    await page.getByRole('checkbox', {name: /^Open to proposals/}).check();
+    await search(page).fill(query);
+    await expect(entries(page).getByRole('heading', {name, exact: true})).toBeVisible();
+  });
+}
 
 test('a search says what it hides, and showing it keeps the focus', async ({page, colorMode}) => {
   await gotoRoute(page, 'connectors', colorMode);

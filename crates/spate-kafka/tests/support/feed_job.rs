@@ -48,6 +48,11 @@ impl FeedJob {
     pub(crate) fn start(brokers: &str, mode: Mode) -> FeedJob {
         // Bounds each request a silent broker holds, so the client asks again.
         const SOCKET_TIMEOUT: &str = "      socket.timeout.ms: \"5000\"\n";
+        // On, so the feed checks each client's partitions against their leader.
+        let with_statistics = |section: &str| {
+            assert!(section.contains("statistics_interval: 0s"));
+            section.replace("statistics_interval: 0s", "statistics_interval: 1s")
+        };
         let clock = IoTestClock::frozen();
         let (group, data, dir, worker);
         match mode {
@@ -55,13 +60,14 @@ impl FeedJob {
                 group = spate_test::unique_name("continuous");
                 dir = tempfile::tempdir().unwrap();
                 data = data_dir(&dir);
-                let section = feed_yaml(brokers, &group, "", SOCKET_TIMEOUT);
+                let section = with_statistics(&feed_yaml(brokers, &group, "", SOCKET_TIMEOUT));
                 worker = launch_with(ON_BROKER, &data, &section, |_| {});
             }
             Mode::Bounded => {
                 // The lister finds no object, so the test publishes every unit.
                 let mut job = BoundedJob::listed(brokers, "bounded", "", publisher_on);
                 job.section.push_str(SOCKET_TIMEOUT);
+                job.section = with_statistics(&job.section);
                 worker = launch_bounded(ON_BROKER, &job.data, &job.section, &clock);
                 (group, data, dir) = (job.group, job.data, job.dir);
             }

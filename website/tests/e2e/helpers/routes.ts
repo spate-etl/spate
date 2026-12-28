@@ -1,6 +1,6 @@
 /**
  * Routes the end-to-end suite visits. `home`, `quickstart`, `kafkaSource`,
- * `kafkaTuning`, `deliveryGuarantees`, `benchmarks`, `blog`, `brand`,
+ * `kafkaTuning`, `deliveryGuarantees`, `benchmarks`, `blog`, `brand`, `connectors`,
  * `privacy`, `metrics`, `kafkaFeed`, `shutdown` and `monitoring` are the accessibility sweep's set; `installation` is a `docs-table.spec.ts`
  * fixture for a table that fits its column and carries no axe run of its
  * own; `clickdoomPost` is the one built page carrying an `<hr>`;
@@ -21,6 +21,7 @@ export const ROUTES = {
   clickdoomPost: '/blog/2026/09/12/running-doom-inside-clickhouse',
   benchmarks: '/benchmarks',
   brand: '/brand',
+  connectors: '/connectors',
   privacy: '/privacy',
   architecture: '/docs/user/concepts/architecture',
   multiSink: '/docs/user/concepts/multi-sink',

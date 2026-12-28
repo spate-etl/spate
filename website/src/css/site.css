@@ -39,6 +39,8 @@ html.docs-wrapper .main-wrapper > div {
  * inside it. Its inner width is the site frame, so the wordmark sits in the
  * same place on the homepage and on a docs page at any viewport. */
 .navbar {
+  height: auto;
+  min-height: var(--ifm-navbar-height);
   padding: 0;
   border-bottom: 1px solid var(--spate-border);
   box-shadow: none;
@@ -64,7 +66,9 @@ html.docs-wrapper .main-wrapper > div {
 
 .site-nav__links {
   display: flex;
-  gap: clamp(1rem, 2vw, 1.75rem);
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0 clamp(1rem, 2vw, 1.75rem);
   margin: 0;
   padding: 0;
   list-style: none;
@@ -72,7 +76,7 @@ html.docs-wrapper .main-wrapper > div {
 
 .site-nav__link {
   display: block;
-  padding: 0.6rem 0;
+  padding: 0.35rem 0;
   color: var(--spate-ink);
   font-weight: 600;
   font-size: 1.0625rem;
@@ -127,6 +131,27 @@ html.docs-wrapper .main-wrapper > div {
 .navbar-sidebar__back {
   background: var(--spate-surface-2);
   color: var(--spate-ink);
+}
+
+/* With large text the links wrap beside the wordmark, and the search box holds
+ * to a share of the window. At the default size neither rule changes a width. */
+@media (min-width: 997px) {
+  .navbar__inner {
+    flex-wrap: nowrap;
+  }
+
+  .navbar__inner > .navbar__items:first-child {
+    flex: none;
+  }
+
+  .navbar__items--right {
+    flex: 0 1 auto;
+    margin-left: auto;
+  }
+
+  .navbar__search-input {
+    width: min(12.5rem, 25vw);
+  }
 }
 
 /* The theme's own mobile sidebar carries the links under 997px. */
@@ -322,5 +347,237 @@ html.docs-wrapper .main-wrapper > div {
   html[data-motion] .reveal.is-in {
     opacity: 1;
     transform: none;
+  }
+}
+
+/* Connectors page --------------------------------------------------------- */
+
+.connectors__frame {
+  max-width: var(--spate-frame);
+  margin: 0 auto;
+  padding-inline: var(--spate-gutter);
+}
+
+.connectors__head {
+  padding-block: 3.5rem;
+  background: var(--spate-code-bg);
+  color: var(--spate-code-ink);
+}
+
+.connectors__head h1 {
+  margin: 0;
+  color: inherit;
+  font-size: clamp(2.5rem, 5vw, 4rem);
+  letter-spacing: -0.03em;
+  line-height: 1.05;
+  overflow-wrap: anywhere;
+}
+
+.connectors__head p {
+  max-width: 42rem;
+  margin: 1.1rem 0 1.75rem;
+  font-size: 1.3rem;
+  line-height: 1.45;
+}
+
+.connectors__head label {
+  display: block;
+  margin-bottom: 0.5rem;
+  font-size: 1.125rem;
+  font-weight: 700;
+}
+
+.connectors__head input {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 42rem;
+  padding: 0.85rem 1rem;
+  border: 2px solid var(--spate-control);
+  border-radius: 4px;
+  background: var(--spate-bg);
+  color: var(--spate-ink);
+  font: inherit;
+  font-size: 1.25rem;
+}
+
+/* The ground is dark in both modes, and the ink of light mode does not show on it. */
+.connectors__head :focus-visible {
+  outline-color: var(--spate-code-ink);
+}
+
+.connectors__body {
+  padding-block: 1.75rem 5.5rem;
+  font-size: 1.125rem;
+}
+
+.connectors__filter {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 2rem;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.connectors__filter legend {
+  padding: 0;
+  font-weight: 700;
+}
+
+.connectors__filter label {
+  display: flex;
+  gap: 0.6rem;
+  align-items: center;
+  min-height: 44px;
+}
+
+.connectors__filter input {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  margin: 0;
+  accent-color: var(--spate-ink);
+}
+
+.connectors__key {
+  max-width: 51rem;
+  margin: 0.9rem 0 0;
+  color: var(--spate-muted);
+  font-size: 1.0625rem;
+}
+
+.connectors__result {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.5rem;
+  align-items: center;
+  min-height: 48px;
+  margin-top: 1.25rem;
+}
+
+.connectors__result p {
+  margin: 0;
+  font-weight: 700;
+}
+
+.connectors__result button {
+  padding: 0.65rem 1.1rem;
+  border: 1px solid var(--spate-control);
+  border-radius: 4px;
+  background: none;
+  color: var(--spate-ink);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.connectors__body section {
+  padding-top: 3.5rem;
+}
+
+.connectors__title {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.5rem;
+  align-items: baseline;
+  margin-bottom: 1.25rem;
+}
+
+.connectors__title h2 {
+  margin: 0;
+  font-size: 2.375rem;
+  line-height: 1.1;
+}
+
+.connectors__title p {
+  margin: 0;
+  color: var(--spate-muted);
+  font-size: 1.1875rem;
+}
+
+.connectors__body section ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.connectors__body section li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 2rem;
+  align-items: baseline;
+  padding: 1rem 0;
+  border-top: 1px solid var(--spate-border);
+}
+
+.connectors__body section li h3 {
+  flex: 0 1 17.5rem;
+  margin: 0;
+  font-size: 1.25rem;
+  line-height: 1.3;
+}
+
+.connectors__summary {
+  flex: 1 1 18.75rem;
+  min-width: 0;
+  margin: 0;
+}
+
+.connectors__status {
+  flex: 0 0 9.5rem;
+  font-size: 1.0625rem;
+}
+
+.connectors__status[data-status='ready'] {
+  font-weight: 700;
+}
+
+.connectors__body section li a {
+  flex: 0 0 4rem;
+  padding: 0.25rem 0;
+}
+
+.connectors a {
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.22em;
+}
+
+.connectors a:hover {
+  text-decoration-thickness: 2px;
+}
+
+.connectors__next {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 26rem), 1fr));
+  gap: 3rem 4rem;
+  padding-top: 4.5rem;
+}
+
+.connectors__next h2 {
+  font-size: 1.875rem;
+}
+
+.connectors__next ul {
+  padding-left: 1.25rem;
+}
+
+/* The built page marks what the first filter hides. With scripts off nothing
+ * can bring an entry back, so all of them show and the controls do not. The
+ * attribute rule filters in a browser that lacks the media query. */
+@media (scripting: enabled) {
+  .connectors [data-off] {
+    display: none;
+  }
+}
+
+html[data-has-hydrated='true'] .connectors [data-off] {
+  display: none;
+}
+
+@media (scripting: none) {
+  .connectors .connectors__control {
+    display: none;
   }
 }

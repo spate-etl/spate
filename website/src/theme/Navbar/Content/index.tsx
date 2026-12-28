@@ -31,7 +31,7 @@ export default function NavbarContent(): React.JSX.Element {
         <ul className="site-nav__links">
           {NAV_ITEMS.map((item) => (
             <li key={item.to}>
-              <Link to={item.to} className="site-nav__link" activeClassName="site-nav__link--active">
+              <Link isNavLink to={item.to} className="site-nav__link" activeClassName="site-nav__link--active">
                 {item.label}
               </Link>
             </li>

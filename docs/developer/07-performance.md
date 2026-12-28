@@ -213,6 +213,9 @@ Expect that error minutes into a run, because the driver builds both legs before
 Put a bench that runs a pipeline through more than one connector crate in [`bench/pipeline/`](repo:bench/pipeline/Cargo.toml).
 **Why:** it belongs to none of the crates it runs.
 
+The recorder of the recovery runs is the exception.
+It sits in [`crates/spate/benches/`](repo:crates/spate/benches/recovery_runs.rs), beside the end-to-end harness it starts its servers with.
+
 ### Interleave the arms you measure by hand
 
 Run every arm once per repetition, and throw the first pass away.
@@ -232,6 +235,25 @@ Two legs measured apart and joined with `cargo xtask bench compare` are no subst
 
 **Why:** a lone leg calibrates its own iteration count, so two legs can settle on two different counts for one case, and every such case is dropped.
 Nothing interleaves the two legs either.
+
+## Record the recovery runs
+
+The [Delivery guarantees](../user/02-concepts/02-delivery-guarantees.mdx#shutdown-and-crashes) page charts three recorded runs: an outage of the destination, a kill, and a stop.
+One command records them again and rewrites `website/src/data/recovery/`:
+
+```sh
+cargo xtask bench recovery
+```
+
+Record them again after a change to how the pipeline pauses, commits, drains or starts.
+Commit the change first, because the recorder refuses uncommitted changes to the engine or the example.
+Run nothing else on the machine meanwhile.
+Record from `main`, or from a branch that leaves the engine and the example as they are on `main`.
+
+**Why:** the recording names the last commit that changed them, and a squash merge drops a branch's own commits.
+
+The recorder exits non-zero when a record never reaches the table, and leaves the committed recordings as they were.
+Treat that as a delivery bug: keep the recording it names, and file it.
 
 ## Run the thread check
 

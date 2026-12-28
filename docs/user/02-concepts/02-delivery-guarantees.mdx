@@ -98,6 +98,23 @@ How each source is told its assignment changed:
 
 ## Shutdown and crashes
 
+The charts in this section are recordings of three runs. In each, the example
+pipeline [`kafka_avro_to_clickhouse`](repo:crates/spate/examples/kafka_avro_to_clickhouse.rs)
+moved <RunCondition of="rate" /> records a second from
+[Kafka <RunCondition of="kafka" />](../04-connectors/sources/kafka/README.mdx) to
+[ClickHouse <RunCondition of="clickhouse" />](../04-connectors/sinks/clickhouse/README.mdx).
+Each is one run on one machine, and none measures throughput. The machine was an
+<RunCondition of="machine" />, the date <RunCondition of="date" />, and the
+Spate version <RunCondition of="spate" />.
+
+**Destination down:** the pipeline keeps reading until it reaches a limit on what it
+holds, then pauses the source. In this run the limit was the
+[checkpoint ceiling](03-backpressure.mdx#the-checkpoint-ceiling). Later records wait
+at the source. Failed writes are retried until the destination takes them, and the
+pipeline then works through the backlog.
+
+<RecordedRun scenario="outage" />
+
 **Graceful (SIGTERM):** the same drain barrier as a full revocation. A source on
 a feed that hands back first finishes the units it holds that it can read by 5s
 before the deadline, and hands back the rest, which another instance reads again
@@ -108,11 +125,28 @@ loudly (`spate_sink_abandoned_batches_total` plus a log line) and their offsets
 are *not* committed, so they replay on restart. See
 [Graceful shutdown](../03-guides/graceful-shutdown.mdx).
 
+A stop that drains before the deadline repeats nothing after the restart:
+
+<RecordedRun scenario="stop" />
+
 **Crash (SIGKILL, OOM, panic-and-exit):** nothing was committed past the
 last durable write, so on restart the source resumes from the committed
 watermark and replays everything after it. At-least-once holds; duplicates
 happen. A source with no committed position starts where its connector is
 configured to start. Records before that position are not read.
+
+The records written since the last commit are written again:
+
+<RecordedRun scenario="kill" />
+
+In both charts the new process kept the identity of the old one, so the source
+gave it the same work at once. Without one, a source can hold a dead process's work
+until a timeout passes.
+
+:::note Connector specifics
+How a restarted process keeps its identity:
+[Kafka source](../04-connectors/sources/kafka/README.mdx#restart-under-one-identity).
+:::
 
 ## The honest part: duplicates and deduplication
 

@@ -234,10 +234,17 @@ the source. A configuration
 that sets both fails at load, because the two keys reach librdkafka in no set
 order.
 
+### Restart under one identity
+
 Static membership is allowed through `group.instance.id` when `consumers` is
 `1`. Several consumers would all join under the one id and fence each other, so
 the combination is refused at load. A member fenced by another member with the
 same `group.instance.id` stops the pipeline, and the error names the id.
+
+A process that is killed and restarted under the same id gets its partitions back as
+soon as it joins. Without an id, the group keeps the dead member until
+`session.timeout.ms` passes, and the restarted process waits for its partitions
+until then. [No lease](../../feeds/kafka/README.mdx#no-lease) states the default.
 
 ## Security (TLS, mTLS, SASL)
 

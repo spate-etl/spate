@@ -29,6 +29,7 @@ spate-json = { workspace = true }
 flate2 = { workspace = true }
 bytes = { workspace = true }
 clickhouse = { workspace = true }
+spate-bench = { workspace = true }
 spate-test = { workspace = true }
 spate-test-kafka-read = { workspace = true }
 spate-test-support = { workspace = true, features = ["avro", "cargo", "elasticmq", "kafka", "kafka-client", "s3"] }
@@ -41,6 +42,13 @@ tempfile = { workspace = true }
 testcontainers = { workspace = true, features = ["blocking"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "time"] }
 tracing = { workspace = true }
+
+# Records the runs the documentation site charts. Run by
+# `cargo xtask bench recovery`; needs Docker.
+[[bench]]
+name = "recovery_runs"
+harness = false
+required-features = ["kafka", "clickhouse", "avro"]
 
 # Docker-backed end-to-end scenarios; one binary each because the metrics
 # recorder is process-global. All #[ignore]d, run with:

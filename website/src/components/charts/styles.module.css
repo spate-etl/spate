@@ -1,4 +1,4 @@
-/* The grouped bar chart. Colours come only from the brand tokens, so both themes follow
+/* The charts. Colours come only from the brand tokens, so both themes follow
    `brand.css`. The first two series are greys and the last two take the accent pair, the way the
    benchmark field gives the accent to the marks a reader compares. Every series fill holds 3:1 or
    better against the page in both themes, and neighbouring series differ in lightness. */
@@ -23,12 +23,12 @@
   stroke: var(--spate-diagram-core);
 }
 
-/* A bar is a filled shape; only a single-run bar draws its outline, over its hatching. */
+/* A bar is a filled shape; only a hatched bar draws its outline, over its hatching. */
 .bar {
   stroke: none;
 }
 
-.single {
+.hatched {
   stroke-width: 1.5;
 }
 
@@ -45,5 +45,23 @@
 .axis {
   stroke: var(--spate-dim);
   stroke-width: 1;
+  fill: none;
+}
+
+/* A recorded run: the line at full strength over a tint of itself, and the events in ink. */
+.area {
+  stroke: none;
+  fill-opacity: 0.25;
+}
+
+.line {
+  fill: none;
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+
+.event {
+  stroke: var(--spate-ink);
+  stroke-width: 1.5;
   fill: none;
 }

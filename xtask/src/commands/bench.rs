@@ -160,6 +160,10 @@ pub(crate) enum Bench {
         options: ThreadsOptions,
     },
 
+    /// Record the outage, kill and stop runs the documentation site charts
+    /// (about five minutes; needs Docker)
+    Recovery,
+
     /// Re-render two legs that have already been measured
     Compare {
         #[arg(value_name = "BASE")]
@@ -256,6 +260,7 @@ pub(crate) fn dispatch(root: &Path, explain: bool, cmd: Bench) -> Outcome {
             let s = driver(["threads"]).args(options.flags());
             run::run(root, explain, &s)
         }
+        Bench::Recovery => run::run(root, explain, &recovery(root)),
         Bench::Compare {
             base,
             head,
@@ -269,6 +274,27 @@ pub(crate) fn dispatch(root: &Path, explain: bool, cmd: Bench) -> Outcome {
             run::run(root, explain, &s)
         }
     }
+}
+
+/// The recorder of the runs the site charts. The path is absolute because
+/// cargo starts a bench in its package's directory.
+fn recovery(root: &Path) -> Step<'static> {
+    Step::new(
+        "cargo",
+        [
+            "bench",
+            "-p",
+            "spate",
+            "--bench",
+            "recovery_runs",
+            "--features",
+            "kafka,clickhouse,avro",
+            "--locked",
+            "--",
+            "--out",
+        ],
+    )
+    .arg(root.join("website/src/data/recovery").to_string_lossy())
 }
 
 /// The wall-clock driver, which lives behind `spate-bench`'s `driver` feature.
@@ -366,7 +392,20 @@ impl Replication {
 
 #[cfg(test)]
 mod tests {
-    use super::{Packages, Selection, ThreadsOptions};
+    use std::path::Path;
+
+    use super::{Packages, Selection, ThreadsOptions, recovery};
+
+    /// The site imports the recordings from this directory, and a bench starts
+    /// in its package's directory, so the path is whole.
+    #[test]
+    fn recovery_records_into_the_sites_data() {
+        assert_eq!(
+            recovery(Path::new("/repo")).display(),
+            "cargo bench -p spate --bench recovery_runs --features kafka,clickhouse,avro \
+             --locked -- --out /repo/website/src/data/recovery"
+        );
+    }
 
     /// Only what was given reaches the driver, as it was typed, so a value
     /// left out takes the driver's default and a bad one meets the driver's

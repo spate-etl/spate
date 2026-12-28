@@ -174,7 +174,7 @@ const doubleText = (page: Page) =>
   page.addStyleTag({content: 'html { font-size: 200% !important; } * { transition: none !important; }'});
 
 /** WCAG 2.2 SC 1.4.4, with the root size doubled the way a browser's text size setting does. */
-for (const route of ['deliveryGuarantees', 'metrics', 'sqsFeed', 'kafkaFeed', 'shutdown', 'home', 'connectors'] as const) {
+for (const route of ['deliveryGuarantees', 'kafkaSource', 'metrics', 'sqsFeed', 'kafkaFeed', 'shutdown', 'home', 'connectors'] as const) {
   test(`${route} at 200% text leaves no horizontal page scroll`, async ({page, colorMode}) => {
     await page.setViewportSize({width: 1280, height: 900});
     await gotoRoute(page, route, colorMode);

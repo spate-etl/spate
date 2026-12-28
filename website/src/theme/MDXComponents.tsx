@@ -5,6 +5,7 @@ import {useAnchorTargetClassName} from '@docusaurus/theme-common';
 import MDXComponents from '@theme-original/MDXComponents';
 
 import MarkdownTable from '../components/MarkdownTable';
+import {RecordedRun, RunCondition} from '../components/charts/RecordedRun';
 import AckCommitDiagram from '../components/diagrams/AckCommit';
 import ArchitectureDiagram from '../components/diagrams/Architecture';
 import BackpressureDiagram from '../components/diagrams/Backpressure';
@@ -42,5 +43,7 @@ export default {
   AckCommitDiagram,
   SplitDiagram,
   HeldUntilAllDiagram,
+  RecordedRun,
+  RunCondition,
   table: MarkdownTable,
 };

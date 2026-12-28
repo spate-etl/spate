@@ -5,7 +5,7 @@ import ThemedImage from '@theme/ThemedImage';
 import clsx from 'clsx';
 import React from 'react';
 
-/** The 404 page: the status, one line of explanation and two ways back, beside the salmon. */
+/** The 404 page: the status, one line of explanation and two ways back, over art that runs off both sides. */
 export default function NotFoundContent({className}: Props): React.JSX.Element {
   return (
     <main className={clsx('site-main not-found', className)}>
@@ -22,7 +22,7 @@ export default function NotFoundContent({className}: Props): React.JSX.Element {
         </div>
       </div>
       <div className="not-found__art" aria-hidden="true">
-        <ThemedImage sources={{light: useBaseUrl('/img/brand/salmon.svg'), dark: useBaseUrl('/img/brand/salmon-dark.svg')}} alt="" />
+        <ThemedImage sources={{light: useBaseUrl('/img/brand/not-found.svg'), dark: useBaseUrl('/img/brand/not-found-dark.svg')}} alt="" />
       </div>
     </main>
   );

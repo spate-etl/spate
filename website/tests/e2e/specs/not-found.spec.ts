@@ -3,6 +3,7 @@ import type {ColorMode} from '../fixtures';
 import {expectNoAxeViolations} from '../helpers/axe';
 import {settleColorMode} from '../helpers/navigate';
 import {MISSING_ROUTE as MISSING, VIEWPORTS} from '../helpers/routes';
+import {doubleText} from '../helpers/text';
 
 const MODES: ColorMode[] = ['light', 'dark'];
 
@@ -10,7 +11,7 @@ const MODES: ColorMode[] = ['light', 'dark'];
 const DRAWINGS = [
   {holder: '.navbar .navbar__logo', light: 'wordmark.svg', dark: 'wordmark-dark.svg'},
   {holder: '.site-footer__wordmark', light: 'wordmark.svg', dark: 'wordmark-dark.svg'},
-  {holder: '.not-found__art', light: 'salmon.svg', dark: 'salmon-dark.svg'},
+  {holder: '.not-found__art', light: 'not-found.svg', dark: 'not-found-dark.svg'},
 ];
 
 for (const colorMode of MODES) {
@@ -50,31 +51,44 @@ for (const colorMode of MODES) {
     test('the header, the footer and the art take the drawing for the ground', async ({page, request}) => {
       await page.goto(MISSING);
       await settleColorMode(page, colorMode);
-      const [accent, ink] = await page.evaluate(() => {
+      const [ink, dim, accent] = await page.evaluate(() => {
         const style = getComputedStyle(document.documentElement);
-        return ['--spate-accent', '--spate-ink'].map((name) => style.getPropertyValue(name).trim());
+        return ['--spate-ink', '--spate-dim', '--spate-accent'].map((name) => style.getPropertyValue(name).trim());
       });
       for (const {holder, ...file} of DRAWINGS) {
         const image = page.locator(`${holder} img:visible`);
         await expect(image).toHaveAttribute('src', `/img/brand/${file[colorMode]}`);
         const drawing = await (await request.get(`/img/brand/${file[colorMode]}`)).text();
-        expect(drawing, `${holder}: the salmon`).toContain(`fill="${accent}"`);
-        if (holder !== '.not-found__art') expect(drawing, `${holder}: the letters`).toContain(`fill="${ink}"`);
+        const fills = [...drawing.matchAll(/fill="([^"]+)"/g)].map((match) => match[1]);
+        // The body, the two colored streams, then the letters where the file has them.
+        expect(fills, holder).toEqual(holder === '.not-found__art' ? [ink, dim, accent] : [ink, dim, accent, ink]);
       }
     });
 
-    for (const width of [320, 390, 900, 901, 1505]) {
-      test(`the message stays clear of the salmon at ${width}px`, async ({page}) => {
+    for (const [width, textSize] of [[320, 1], [390, 1], [900, 1], [901, 1], [901, 2], [1505, 1], [1505, 2], [2560, 1], [5120, 1]]) {
+      test(`the art runs off both sides and the message stays clear of it at ${width}px and ${textSize * 100}% text`, async ({page}) => {
         await page.setViewportSize({width, height: 800});
         await page.goto(MISSING);
         await settleColorMode(page, colorMode);
+        if (textSize > 1) await doubleText(page);
+
         const art = (await page.locator('.not-found__art img:visible').boundingBox())!;
+        expect(art.x, 'the left end').toBeLessThanOrEqual(0);
+        expect(art.x + art.width, 'the right end').toBeGreaterThanOrEqual(width);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+
+        const bend = art.x + art.width / 2;
+        const bar = art.y + art.height * (20 / 28);
         const parts = await page.locator('.not-found__copy > :not(div), .not-found__actions > a').all();
         expect(parts).toHaveLength(4);
         for (const part of parts) {
-          const {x, y, height} = (await part.boundingBox())!;
-          if (width <= 900) expect(y + height, 'above the salmon').toBeLessThanOrEqual(art.y);
-          else expect(x, 'right of the salmon').toBeGreaterThanOrEqual(art.x + art.width);
+          const {x, y, width: wide, height} = (await part.boundingBox())!;
+          if (width <= 900) {
+            expect(y + height, 'above the art').toBeLessThanOrEqual(art.y);
+          } else {
+            expect(x + wide, 'left of the bend').toBeLessThanOrEqual(bend);
+            expect(y + height, 'above the bar').toBeLessThanOrEqual(bar);
+          }
         }
       });
     }

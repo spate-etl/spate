@@ -79,6 +79,7 @@ Spate controls these properties and refuses them at startup:
 - `enable.idempotence`, which is always on.
 - `allow.auto.create.topics`, `delivery.report.only.error`,
   `enable.gapless.guarantee` and `transactional.id`.
+- While `compression` is set: `compression.codec` and `compression.type`.
 - While `tls.root_ca` is set: `ssl.ca.location`, `ssl.ca.pem`,
   `ssl.ca.certificate.stores` and `enable.ssl.certificate.verification`.
 

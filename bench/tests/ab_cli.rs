@@ -323,8 +323,8 @@ fn a_feature_turned_on_in_a_package_with_no_target_is_refused() {
     assert!(refused.contains("head 'shared/x,shared/y'"), "{refused}");
 }
 
-/// Only the target that links the changed package is left out. Its legs
-/// re-render without a waiver.
+/// Only the target that links the changed package is left out, and the waiver
+/// measures it. The kept legs re-render without one.
 #[test]
 fn a_feature_turned_on_under_one_target_leaves_out_that_target() {
     let shared = shared(false, &["x", "y"]);
@@ -342,6 +342,9 @@ fn a_feature_turned_on_under_one_target_leaves_out_that_target() {
 
     let again = report(&bench.compare(&[]));
     assert_eq!(measured(&again), ["alone"]);
+    let waived = report(&bench.ab(&["--allow", "features"]));
+    assert_eq!(measured(&waived), ["aa", "alone"]);
+    assert!(left_out(&waived).is_empty());
 }
 
 /// A bench target links its package's dev-dependencies, so a feature turned on

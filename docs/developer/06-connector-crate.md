@@ -236,6 +236,10 @@ A list stays whole when the config or the request bounds its length.
 When a client hands over its error text as a string with a bound longer than `REPLY_TEXT_MAX_CHARS`, cut it with `cut_to` to `REPLY_TEXT_MAX_CHARS` where a message quotes it.
 Match on the whole text before the cut, because the part that decides the error's class can lie past it.
 
+When a connector caps a reply body it holds in memory, it counts the body with `spate_core::body::CappedBody`, up to a cap the crate chooses.
+The one exception is a read of record data that hands a frame on without copying it, such as `bytes_within` in the object-store source.
+That read counts its own bytes.
+
 Render an error for a log line or a failure reason with `spate::error::chain`.
 It prints each link once, though many clients print their source in their own text as well as return it.
 
@@ -247,7 +251,7 @@ When a role error holds the client's error in a `ClientError`, the text is alrea
 [Compatibility](../user/07-reference/compatibility.mdx) says a release keeps the kinds and classes, and can change the text.
 The source is for logging, and its type can change when Spate updates a client crate.
 
-**Follow:** `chain`, `tls_hint!`, `ClientError`, `cut_text`, `cut_to`, `cut_middle`, `capped_list` and `cut_chain` in [`crates/spate-core/src/error.rs`](repo:crates/spate-core/src/error.rs).
+**Follow:** `chain`, `tls_hint!`, `ClientError`, `cut_text`, `cut_to`, `cut_middle`, `capped_list` and `cut_chain` in [`crates/spate-core/src/error.rs`](repo:crates/spate-core/src/error.rs), and `CappedBody` in [`crates/spate-core/src/body.rs`](repo:crates/spate-core/src/body.rs).
 
 **Checked by:** review.
 

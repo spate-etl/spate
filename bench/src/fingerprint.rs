@@ -1,8 +1,8 @@
 //! What a record says about the build and the machine that produced it.
 //!
 //! Two records are only comparable if they came from the same toolchain, the
-//! same target and the same profile, and, on the commit axis, the same resolved
-//! feature set. The comparator refuses on a mismatch rather than rendering the
+//! same target and the same profile, and, on the commit axis, the same compiled
+//! features. The comparator refuses on a mismatch rather than rendering the
 //! difference, so these fields are the ones that decide whether a report exists
 //! at all. The feature set is the exception, and [`Axis`] below is why.
 //!
@@ -32,6 +32,15 @@
 //! both legs and cannot separate them. A change that adds `lto = "fat"` is a
 //! plausible thing to want to measure, and it has to be acknowledged rather than
 //! absorbed into the result.
+//!
+//! `features` is what cargo compiled for the workspace packages the measured
+//! targets link. Features of crates outside the workspace are not recorded. An
+//! `ab` narrows the field to the packages both legs link and the features both
+//! trees declare. A feature one tree declares cannot be turned on in the other,
+//! so an `ab` records it in `undeclared_features`, which the report names and no
+//! guard reads. It leaves out the targets whose features differ, and refuses the
+//! run when every target's do. A leg `bench run` wrote has no partner, so its
+//! `features` holds every feature it compiled.
 //!
 //! `--allow <field>` waives one by name. An unrecognized name is rejected rather
 //! than accepted as a waiver that does nothing, and the report says in its header
@@ -85,7 +94,7 @@ pub const BASE_LEG: &str = "base";
 /// The leg name for the working tree.
 pub const HEAD_LEG: &str = "head";
 
-/// The guarded field holding the resolved feature set.
+/// The guarded field holding the compiled features.
 ///
 /// Named because it is the one field an arm comparison varies on purpose, and
 /// the exemption and the map key have to be the same string.
@@ -154,17 +163,24 @@ pub struct BuildFingerprint {
     /// behind it are what a performance change is most likely to touch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codegen: Option<String>,
-    /// Features cargo resolved for the benched package, sorted.
+    /// `package/feature` for each feature the measured targets' workspace
+    /// packages were compiled with, sorted.
     ///
-    /// The resolved set rather than the flags: `--all-features` and an explicit
+    /// The compiled set rather than the flags: `--all-features` and an explicit
     /// list can name the same set, and two legs whose manifests differ can
-    /// resolve differently from identical flags. It is the resolved set that
-    /// decides whether the same code was compiled.
+    /// compile differently from identical flags. A leg of an `ab` lists only
+    /// the packages both legs link and the features both trees declare.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub features: Vec<String>,
+    /// `package/feature` for each feature this leg of an `ab` compiled that the
+    /// other leg's tree does not declare, sorted.
+    ///
+    /// Reported and not guarded: the other tree has no such feature to turn on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub undeclared_features: Vec<String>,
     /// The feature flags as they were written on the command line, verbatim.
     ///
-    /// Kept beside the resolved set so a report can say what was asked for as
+    /// Kept beside the compiled set so a report can say what was asked for as
     /// well as what it meant.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub feature_args: Vec<String>,
@@ -203,6 +219,7 @@ impl BuildFingerprint {
             ),
             codegen: None,
             features: Vec::new(),
+            undeclared_features: Vec::new(),
             feature_args: Vec::new(),
             git_describe: None,
             dirty: false,
@@ -459,6 +476,25 @@ mod tests {
         // worst case is a real arm leg refused for disagreeing about the
         // axis, which is loud rather than judged by the wrong rule.
         assert_eq!(Axis::default(), Axis::Commit);
+    }
+
+    /// A leg written before the field existed names no such feature.
+    #[test]
+    fn a_fingerprint_without_undeclared_features_reads_as_having_none() {
+        let without = r#"{"protocol":1,"leg":"base","features":["a/x"],"dirty":false}"#;
+        let parsed = BuildFingerprint::from_raw(Some(without)).expect("parses");
+        assert_eq!(parsed.features, ["a/x"]);
+        assert!(parsed.undeclared_features.is_empty());
+    }
+
+    /// A feature the other tree lacks is reported, so it must not reach the
+    /// guard.
+    #[test]
+    fn the_guard_ignores_an_undeclared_feature() {
+        let base = BuildFingerprint::local();
+        let mut head = BuildFingerprint::local();
+        head.undeclared_features = vec!["a/new".to_owned()];
+        assert_eq!(base.guarded_fields(), head.guarded_fields());
     }
 
     #[test]

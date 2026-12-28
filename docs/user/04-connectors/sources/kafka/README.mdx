@@ -234,10 +234,17 @@ the source. A configuration
 that sets both fails at load, because the two keys reach librdkafka in no set
 order.
 
+### Restart under one identity
+
 Static membership is allowed through `group.instance.id` when `consumers` is
 `1`. Several consumers would all join under the one id and fence each other, so
 the combination is refused at load. A member fenced by another member with the
 same `group.instance.id` stops the pipeline, and the error names the id.
+
+A process that is killed and restarted under the same id gets its partitions
+back as soon as it joins. Without an id, the group keeps the dead member until
+`session.timeout.ms` passes, and gives the restarted process no partitions until
+then. The source [waits for them](#waiting-for-other-members).
 
 ### Waiting for other members
 
@@ -256,9 +263,6 @@ bound. A source that cannot reach the brokers, or that names a missing topic,
 never joins, so it still fails at `startup_timeout`. A source that was offered
 partitions and is still retrying a start position it could not read or commit
 also fails there.
-
-A static member that restarts with the same `group.instance.id` within the
-session timeout takes its partitions back without this wait.
 
 A static member that is new to the group still fails at `startup_timeout`. The
 group does not tell such a member that it took the join until it assigns

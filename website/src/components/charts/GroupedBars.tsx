@@ -7,6 +7,7 @@
 import React, {useId} from 'react';
 
 import {S1, Text, atMostOneToOne, styles as frame} from '../diagrams/parts';
+import {Hatches, SERIES, hatched} from './hatch';
 import {landscape, rows, type ChartData, type Layout} from './layout';
 import styles from './styles.module.css';
 
@@ -14,11 +15,6 @@ import styles from './styles.module.css';
 const WIDE = 560;
 /** The row chart's width, the sequence figures' width, which a phone column renders near 1:1. */
 const NARROW = 360;
-/** One class per series, in drawing order. */
-const SERIES = [styles.s0, styles.s1, styles.s2, styles.s3];
-/** A hatch's stripe pitch, and a stripe's width within it. */
-const HATCH = 6;
-const STRIPE = 2.5;
 
 /** A legend swatch's box, the concept figures' swatch size. */
 const SW_W = 33;
@@ -44,26 +40,6 @@ type Props = {
   caption: React.ReactNode;
 };
 
-/** One hatch per series: stripes of the series colour over the page ground. */
-function Hatches({id, count}: {id: string; count: number}): React.JSX.Element {
-  return (
-    <defs>
-      {SERIES.slice(0, count).map((cls, s) => (
-        <pattern
-          key={s}
-          id={`${id}-hatch-${s}`}
-          width={HATCH}
-          height={HATCH}
-          patternUnits="userSpaceOnUse"
-          patternTransform="rotate(45)">
-          <rect className={styles.ground} width={HATCH} height={HATCH} />
-          <rect className={`${cls} ${styles.stripe}`} width={STRIPE} height={HATCH} />
-        </pattern>
-      ))}
-    </defs>
-  );
-}
-
 function Drawing({id, layout, single, vertical}: {id: string; layout: Layout; single?: boolean[][]; vertical: boolean}): React.ReactNode {
   const {bars, ticks, groupLabels, axisLabel, axis, base} = layout;
   const line = (l: {x0: number; y0: number; x1: number; y1: number}) => `M${l.x0} ${l.y0} L${l.x1} ${l.y1}`;
@@ -72,15 +48,14 @@ function Drawing({id, layout, single, vertical}: {id: string; layout: Layout; si
     .join(' ');
   return (
     <>
-      <Hatches id={id} count={SERIES.length} />
+      <Hatches id={id} series={SERIES.map((_, s) => s)} />
       <path className={styles.axis} d={`${line(axis)} ${line(base)} ${tickMarks}`} />
       {bars.map(({group, series, rect, value}) => {
-        const hatched = single?.[group]?.[series] ?? false;
+        const one = single?.[group]?.[series] ?? false;
         return (
           <g key={`${group}-${series}`} data-bar={`${group}-${series}`}>
             <rect
-              className={`${SERIES[series]} ${hatched ? styles.single : styles.bar}`}
-              style={hatched ? {fill: `url(#${id}-hatch-${series})`} : undefined}
+              {...(one ? hatched(id, series) : {className: `${SERIES[series]} ${styles.bar}`})}
               x={rect.x}
               y={rect.y}
               width={rect.w}
@@ -104,14 +79,12 @@ function Drawing({id, layout, single, vertical}: {id: string; layout: Layout; si
 }
 
 /** A legend swatch: a bar in a series' colour, or a hatched one for the single-run key. */
-function Swatch({id, series, hatched}: {id: string; series: number; hatched?: boolean}): React.JSX.Element {
-  const cls = SERIES[series];
+function Swatch({id, series, single}: {id: string; series: number; single?: boolean}): React.JSX.Element {
   return (
     <svg className={frame.swatch} viewBox={`0 0 ${SW_W} ${SW_H}`} width={SW_W} height={SW_H} aria-hidden="true">
-      {hatched && <Hatches id={id} count={series + 1} />}
+      {single && <Hatches id={id} series={[series]} />}
       <rect
-        className={`${cls} ${hatched ? styles.single : styles.bar}`}
-        style={hatched ? {fill: `url(#${id}-hatch-${series})`} : undefined}
+        {...(single ? hatched(id, series) : {className: `${SERIES[series]} ${styles.bar}`})}
         x={(SW_W - 22) / 2}
         y={SW_H / 2 - 6}
         width={22}
@@ -152,7 +125,7 @@ export default function GroupedBars({name, groups, series, values, single, measu
         ))}
         {anySingle && (
           <li>
-            <Swatch id={`${id}k`} series={0} hatched />
+            <Swatch id={`${id}k`} series={0} single />
             <span>single run</span>
           </li>
         )}

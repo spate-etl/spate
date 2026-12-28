@@ -359,6 +359,38 @@ where
     spawn_named(Cow::Borrowed(name), f)
 }
 
+/// [`spawn_thread`], handing `value` to `f` once the thread runs.
+///
+/// # Errors
+///
+/// The OS error when the thread cannot be created, with `value`, which
+/// `spawn_thread` would drop on the calling thread.
+pub(crate) fn spawn_thread_with<V, F, T>(
+    name: &'static str,
+    value: V,
+    f: F,
+) -> Result<ThreadHandle<T>, (std::io::Error, V)>
+where
+    V: Send + 'static,
+    F: FnOnce(V) -> T + Send + 'static,
+    T: Send + 'static,
+{
+    let (hand, take) = crossbeam_channel::bounded::<V>(1);
+    let spawned = spawn_thread(name, move || match take.recv() {
+        Ok(value) => f(value),
+        Err(_) => unreachable!("the value is sent once the thread is spawned"),
+    });
+    match spawned {
+        Ok(thread) => {
+            if hand.send(value).is_err() {
+                unreachable!("the thread holds the receiver until it takes the value");
+            }
+            Ok(thread)
+        }
+        Err(e) => Err((e, value)),
+    }
+}
+
 /// [`spawn_thread`] with a name built at run time.
 pub(crate) fn spawn_named_thread<F, T>(name: String, f: F) -> std::io::Result<ThreadHandle<T>>
 where
@@ -462,6 +494,15 @@ mod tests {
             .build()
             .unwrap()
             .block_on(f)
+    }
+
+    /// The thread runs its function on the value handed over.
+    #[test]
+    fn a_thread_takes_the_value_handed_to_it() {
+        let Ok(thread) = spawn_thread_with("handed", 21, |n| n * 2) else {
+            panic!("the thread starts");
+        };
+        assert_eq!(thread.join().expect("the thread returns"), 42);
     }
 
     /// Pins that dropping a handle aborts its task: the task's future is

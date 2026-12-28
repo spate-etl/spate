@@ -20,6 +20,7 @@ use object_store::client::{
     HttpResponseBody, HttpService, ReqwestConnector,
 };
 use object_store::path::Path;
+use spate_core::body::CappedBody;
 use std::sync::{Arc, Mutex};
 
 const CONTENTS_OPEN: &[u8] = b"<Contents>";
@@ -253,14 +254,16 @@ async fn bounded_failure(response: HttpResponse) -> HttpResponse {
     use futures_util::StreamExt as _;
     let (mut parts, body) = response.into_parts();
     let mut frames = body.bytes_stream();
-    let mut kept = Vec::new();
-    while kept.len() < FAILURE_BODY_MAX_BYTES {
+    let mut kept = CappedBody::new(FAILURE_BODY_MAX_BYTES);
+    while !kept.is_full() {
         let Some(Ok(frame)) = frames.next().await else {
             break;
         };
-        let room = FAILURE_BODY_MAX_BYTES - kept.len();
-        kept.extend_from_slice(&frame[..frame.len().min(room)]);
+        if !kept.push(&frame) {
+            break;
+        }
     }
+    let mut kept = kept.into_bytes();
     // A cut inside a character fails the client's decode of the body, and
     // the error then loses the store's status.
     if let Err(e) = std::str::from_utf8(&kept)

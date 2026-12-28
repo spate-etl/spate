@@ -11,7 +11,7 @@ import benchData from './src/plugins/benchData';
 import redirects from './src/plugins/redirects';
 import socialProof from './src/plugins/socialProof';
 import {BENCHMARK_REPO, BENCHMARKS_BASE, NAV_ITEMS} from './src/data/nav';
-import {readToolchain} from './src/data/manifest';
+import {readManifest} from './src/data/manifest';
 import prismTheme from './src/prismTheme';
 // The site is deployed as a Cloudflare Worker at https://spate.kainth.dev/.
 // organizationName/projectName drive the GitHub source links (githubUrl,
@@ -39,7 +39,7 @@ const config: Config = {
   url: 'https://spate.kainth.dev',
   baseUrl: '/',
   // Facts a page states that the repository, not the page, owns.
-  customFields: readToolchain(),
+  customFields: readManifest(),
   organizationName,
   projectName,
   trailingSlash: false,

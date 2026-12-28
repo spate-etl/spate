@@ -13,13 +13,19 @@ function declaration(text: string, key: string): string {
   return found[0][1];
 }
 
-/** The MSRV and edition a workspace manifest declares. */
-export function parseToolchain(text: string): {msrv: string; edition: string} {
-  return {msrv: declaration(text, 'rust-version'), edition: declaration(text, 'edition')};
+export type Manifest = {msrv: string; edition: string; version: string};
+
+/** The MSRV, edition and release a workspace manifest declares. */
+export function parseManifest(text: string): Manifest {
+  return {
+    msrv: declaration(text, 'rust-version'),
+    edition: declaration(text, 'edition'),
+    version: declaration(text, 'version'),
+  };
 }
 
-/** The MSRV and edition Cargo.toml declares. */
-export function readToolchain(): {msrv: string; edition: string} {
+/** What the workspace's Cargo.toml declares. */
+export function readManifest(): Manifest {
   const file = path.resolve(__dirname, '..', '..', '..', 'Cargo.toml');
-  return parseToolchain(fs.readFileSync(file, 'utf8'));
+  return parseManifest(fs.readFileSync(file, 'utf8'));
 }

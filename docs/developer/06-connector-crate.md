@@ -731,6 +731,18 @@ Add more pages to the folder when one page is not enough.
 When the page has a support table, name the page in `ci/<service>/DOCS`.
 Then `cargo xtask tidy supported-versions` holds the table to the lanes that pin a release line.
 
+### Add it to the Connectors page
+
+The [Connectors page](https://spate.kainth.dev/connectors) and the homepage read one list, [`website/src/data/connectors.ts`](repo:website/src/data/connectors.ts).
+Give each role of the connector an entry with its `crate`, its `docs` and `since`, the first release that holds it.
+Until that release is out, the page shows the entry as planned.
+When the list already has a planned entry for the connector, replace that one.
+
+A candidate has an entry too, with its `issue` once it has one and a milestone.
+Change the entry when its row in [#2092](https://github.com/spate-etl/spate/issues/2092) changes.
+
+**Checked by:** `npm test` in `website/`, which fails when a crate that a `spate` feature enables has no entry.
+
 ### Add its changelog fragment
 
 A change to the crate's `src/`, `build.rs` or `Cargo.toml` changes what the crate ships, so it carries a fragment under `changelog.d/`.

@@ -543,9 +543,9 @@ Guidance on how to use a connector belongs on the connector's page.
 
 ### Write a site page or a blog post to its own rules
 
-The homepage, the benchmarks landing page, the brand page and the blog live under `website/src/pages/`, `website/src/components/` and `website/blog/`.
+The homepage, the Connectors page, the benchmarks landing page, the brand page and the blog live under `website/src/pages/`, `website/src/components/` and `website/blog/`.
 They belong to no Diátaxis quadrant.
-Neither the vendor-neutral rule nor the impersonal voice governs them, because the homepage names the connectors it ships and the pipeline the benchmark measured, and a blog post is one person writing.
+Neither the vendor-neutral rule nor the impersonal voice governs them, because the homepage and the Connectors page name the connectors Spate ships and the pipeline the benchmark measured, and a blog post is one person writing.
 
 [Write plain sentences](08-code-and-comments.md#write-plain-sentences), [Write the page](#write-the-page), [Add a code example](#add-a-code-example) and [Name the destination in the link text](#name-the-destination-in-the-link-text) hold for them otherwise.
 Among those rules are the present tense, American English, sentence-case headings, and a figure that carries how it was established.

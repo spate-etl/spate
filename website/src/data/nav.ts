@@ -11,6 +11,7 @@ export type NavItem = {label: string; to: string};
 
 export const NAV_ITEMS: NavItem[] = [
   {label: 'Docs', to: '/docs/user/'},
+  {label: 'Connectors', to: '/connectors'},
   {label: 'Benchmarks', to: `/${BENCHMARKS_BASE}/`},
   {label: 'Blog', to: '/blog/'},
 ];
@@ -20,6 +21,7 @@ export type FooterLink = {label: string; to?: string; href?: string};
 
 export const FOOTER_LINKS: FooterLink[] = [
   {label: 'Docs', to: '/docs/user/'},
+  {label: 'Connectors', to: '/connectors'},
   {label: 'Design decisions', to: '/docs/adr/'},
   {label: 'Changelog', href: `${githubUrl}/blob/main/CHANGELOG.md`},
   {label: 'docs.rs', href: 'https://docs.rs/spate'},

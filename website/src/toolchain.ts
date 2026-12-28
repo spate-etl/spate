@@ -8,3 +8,8 @@ export function useToolchain(): {msrv: string; edition: string} {
     edition: String(siteConfig.customFields?.edition),
   };
 }
+
+/** The release the workspace manifest declares, which the site describes. */
+export function useRelease(): string {
+  return String(useDocusaurusContext().siteConfig.customFields?.version);
+}

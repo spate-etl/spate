@@ -4,10 +4,10 @@ import MDXContent from '@theme/MDXContent';
 import clsx from 'clsx';
 import React, {useState} from 'react';
 
-import {CONNECTORS} from '../../data/connectors';
+import {readyIn} from '../../data/connectors';
 import {faq} from '../../data/faq';
 import {githubUrl} from '../../repoUrl';
-import {useToolchain} from '../../toolchain';
+import {useRelease, useToolchain} from '../../toolchain';
 import Taste from '../../pages/_home/taste.mdx';
 import {useReveal} from '../motion/useReveal';
 import HeroBenchmark from './HeroBenchmark';
@@ -291,20 +291,21 @@ export function Code(): React.JSX.Element {
 }
 
 export function Connectors(): React.JSX.Element {
+  const release = useRelease();
   return (
     <Section
       id="connectors"
       eyebrow="Connectors"
-      title="Each connector is one crate behind one feature."
+      title="Compile only the connectors you use."
       lead={
         <>
-          Nothing is enabled by default. A pipeline that only writes to one sink never compiles the others. Finer knobs
+          Every connector crate is off by default. A pipeline that only writes to one sink never compiles the others. Finer knobs
           are separate features, listed on <Link href="https://docs.rs/spate">docs.rs</Link> with what they pull in.
         </>
       }>
       <ul className="home-grid home-grid--4">
-        {CONNECTORS.map((c) => (
-          <li key={c.crate} className="home-card">
+        {readyIn(release).map((c) => (
+          <li key={`${c.name} ${c.role}`} className="home-card">
             <div className="home-card__head">
               <span className="home-card__title">{c.name}</span>
               <span className="home-mono home-muted">{c.role}</span>

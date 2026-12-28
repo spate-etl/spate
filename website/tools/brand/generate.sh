@@ -54,19 +54,18 @@ render "$brand/avatar.svg"           512  "$brand/avatar.png"
 render "$brand/social-spate.svg"     1280 "$brand/social-spate.png"
 render "$brand/social-benchmark.svg" 1280 "$brand/social-benchmark.png"
 render "$brand/wordmark.svg"         880  "$brand/wordmark.png"
-# The READMEs of released versions load both names from the main branch, so both
-# stay, with the same drawing.
-render "$brand/wordmark.svg"         880  "$brand/wordmark-dark.png"
+# The READMEs of released versions load both names from the main branch.
+render "$brand/wordmark-dark.svg"    880  "$brand/wordmark-dark.png"
 render "$brand/apple-touch-icon.svg" 180  "$img/apple-touch-icon.png"
 
 oxipng --quiet --opt 4 --strip safe "${rendered[@]}"
 echo "optimized ${#rendered[@]} PNGs"
 
-# The starter deck places resvg renders of the logo and the section number.
+# The starter deck places resvg renders of the logo, the salmon and the section number.
 "$venv/bin/python" "$here/slides.py"
 
 # favicon.ico at the site root, which browsers request without being told.
-# One PNG entry per size, all from the icon, so the corner above the steps is
+# One PNG entry per size, all from the icon, so the tile's corners are
 # transparent.
 ico_sizes=(16 32 48 64 128 256)
 ico_dir="$(mktemp -d "${TMPDIR:-/tmp}/favicon.XXXXXX")"

@@ -3,10 +3,10 @@
 
 Title, section, content, code and closing slides, each on the light and the
 dark ground. Layout is in pixels on a 1600×900 canvas, one pixel being 1/120
-in on the 13.333×7.5 in slide. The logo and the section number are PNG pictures
-rendered by resvg at twice their size. The stepped blocks are editable shapes,
-and everything else is an editable text box set in Atkinson Hyperlegible Next or
-Mono, which the presenter installs. Reruns write the same bytes.
+in on the 13.333×7.5 in slide. The logo, the salmon and the section number are
+PNG pictures rendered by resvg at twice their size. Everything else is an
+editable text box set in Atkinson Hyperlegible Next or Mono, which the presenter
+installs. Reruns write the same bytes.
 
 Needs resvg on PATH.
 """
@@ -27,7 +27,7 @@ from pptx.util import Emu, Pt
 
 import brandgen
 import mark
-from brandgen import BRAND, ON_BRAND, TOKENS
+from brandgen import TOKENS
 from mark import CODE_FONT, TEXT_FONT
 
 OUT = brandgen.STATIC.parent / "brand" / "spate-slides.pptx"
@@ -75,16 +75,13 @@ class Deck:
         pic = s.shapes.add_picture(str(png), emu(x), emu(y), width=emu(w))
         pic._element.nvPicPr.cNvPr.set("descr", alt)
 
-    def wordmark(self, s, x, y, h):
-        body, w = brandgen.placed_wordmark(0, 0, h)
-        self.picture(s, f"wordmark-{h}", brandgen.svg(f"0 0 {w:.2f} {h}", body), x, y, round(w), "Spate")
+    def logo(self, s, ground, x, y, h):
+        body, w = brandgen.logo(0, 0, h, *brandgen.colors(ground))
+        self.picture(s, f"logo-{ground}-{h}", brandgen.svg(f"0 0 {w:.2f} {h}", body), x, y, round(w), "Spate")
 
-    def block(self, s, xs, tops):
-        """The mark's orange block, from the bottom of the slide up to one top per interval of `xs`."""
-        first, *rest = mark.steps(xs, tops, H)
-        shape = s.shapes.build_freeform(emu(first[0]), emu(first[1]))
-        shape.add_line_segments([(emu(x), emu(y)) for x, y in rest], close=True)
-        self.fill(shape.convert_to_shape(), BRAND)
+    def salmon(self, s, ground, x, y, h):
+        body, w = brandgen.salmon(0, 0, h, *brandgen.colors(ground)[:2])
+        self.picture(s, f"salmon-{ground}-{h}", brandgen.svg(f"0 0 {w:.2f} {h}", body), x, y, round(w), "Spate")
 
     def fill(self, shape, color):
         shape.fill.solid()
@@ -118,8 +115,9 @@ class Deck:
     def heading(self, s, c, lines, x, baseline, size):
         self.text(s, lines, x, baseline, size, c["ink"], bold=True, tracking=-0.03, leading=size * 1.08)
 
-    def footer(self, s, c, number):
-        self.picture(s, "icon", brandgen.svg("0 0 32 32", brandgen.icon()), 80, 812, 48, "Spate")
+    def footer(self, s, ground, number):
+        c = TOKENS[ground]
+        self.salmon(s, ground, 80, 790, 72)
         self.text(s, [number], 1480, 847, 24, c["ink"])
 
     # ------------------------------------------------------------ slides
@@ -127,11 +125,11 @@ class Deck:
     def title(self, ground):
         c = TOKENS[ground]
         s = self.slide(c)
-        self.block(s, (0, 900, 1000, 1100, 1200, 1300, W), (740, 640, 540, 440, 340, 740))
-        self.wordmark(s, 80, 64, 96)
-        self.heading(s, c, ["Title of the talk,", "on two lines"], 76, 349, 100)
-        self.text(s, ["One sentence the audience leaves with"], 80, 550, 34, c["ink"])
-        self.text(s, ["Presenter name, organization"], 80, 826, 30, ON_BRAND, bold=True)
+        self.salmon(s, ground, 1130, 110, 680)
+        self.logo(s, ground, 80, 64, 104)
+        self.heading(s, c, ["Title of the talk,", "on two lines"], 76, 430, 100)
+        self.text(s, ["One sentence the audience leaves with"], 80, 632, 34, c["ink"])
+        self.text(s, ["Presenter name, organization"], 80, 826, 30, c["ink"], bold=True)
 
     def section(self, ground):
         c = TOKENS[ground]
@@ -142,12 +140,11 @@ class Deck:
         h = 608
         k = h / (y1 - y0)
         w = round((x1 - x0) * k)
-        right, top = 80 + w, 820 - h
-        self.block(s, (0, right - 150, right + 60, W), (top - 60, top - 170, 820))
-        number = brandgen.path(ON_BRAND, mark.svg_d(glyphs, Transform(k, 0, 0, k, -x0 * k, -y0 * k)))
-        self.picture(s, "number", brandgen.svg(f"0 0 {w} {h}", [number]), 80, top, w, "2")
+        number = brandgen.path(c["accent"], mark.svg_d(glyphs, Transform(k, 0, 0, k, -x0 * k, -y0 * k)))
+        self.picture(s, f"number-{ground}", brandgen.svg(f"0 0 {w} {h}", [number]), 80, 820 - h, w, "2")
         self.heading(s, c, ["Section heading", "on two lines"], 640, 323, 84)
         self.text(s, ["One line on what this section covers"], 644, 498, 32, c["ink"])
+        self.salmon(s, ground, 1440, 730, 96)
 
     def content(self, ground):
         c = TOKENS[ground]
@@ -155,7 +152,7 @@ class Deck:
         self.heading(s, c, ["A slide heading on one line"], 76, 153, 72)
         points = [f"The {n} point, in one sentence" for n in ("first", "second", "third")]
         self.text(s, points, 80, 289, 40, c["ink"], leading=82)
-        self.footer(s, c, "3")
+        self.footer(s, ground, "3")
 
     def code(self, ground):
         c = TOKENS[ground]
@@ -164,12 +161,12 @@ class Deck:
         self.fill(s.shapes.add_shape(MSO_SHAPE.RECTANGLE, emu(0), emu(230), emu(W), emu(500)), c["code-bg"])
         lines = ["fn main() {", '    println!("Replace this with your code");', "}"]
         self.text(s, lines, 80, 324, 34, c["code-ink"], MONO, leading=54)
-        self.footer(s, c, "4")
+        self.footer(s, ground, "4")
 
     def closing(self, ground):
         c = TOKENS[ground]
         s = self.slide(c)
-        self.wordmark(s, 80, 250, 250)
+        self.logo(s, ground, 80, 250, 250)
         self.text(s, ["spate.kainth.dev"], 80, 632, 48, c["ink"], bold=True)
         self.text(s, ["github.com/spate-etl/spate"], 80, 694, 34, c["ink"])
 

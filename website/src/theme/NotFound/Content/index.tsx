@@ -1,10 +1,11 @@
 import Link from '@docusaurus/Link';
 import useBaseUrl from '@docusaurus/useBaseUrl';
 import type {Props} from '@theme/NotFound/Content';
+import ThemedImage from '@theme/ThemedImage';
 import clsx from 'clsx';
 import React from 'react';
 
-/** The 404 page: the status, one line of explanation and two ways back, beside the numerals on the brand block. */
+/** The 404 page: the status, one line of explanation and two ways back, beside the salmon. */
 export default function NotFoundContent({className}: Props): React.JSX.Element {
   return (
     <main className={clsx('site-main not-found', className)}>
@@ -21,7 +22,7 @@ export default function NotFoundContent({className}: Props): React.JSX.Element {
         </div>
       </div>
       <div className="not-found__art" aria-hidden="true">
-        <img src={useBaseUrl('/img/brand/not-found.svg')} alt="" />
+        <ThemedImage sources={{light: useBaseUrl('/img/brand/salmon.svg'), dark: useBaseUrl('/img/brand/salmon-dark.svg')}} alt="" />
       </div>
     </main>
   );

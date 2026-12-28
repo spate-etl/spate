@@ -2,7 +2,7 @@
 """Generate the Spate brand assets.
 
 Text is shaped with HarfBuzz and baked to outlines, so the emitted SVGs carry no
-font dependency. The mark itself comes from `mark.py`.
+font dependency. The salmon and the shaping come from `mark.py`.
 """
 import hashlib
 import pathlib
@@ -66,8 +66,7 @@ def ensure_fonts():
 #
 # The accent marks data: the charts and the figures. Links and controls take
 # ink. A diagram's oranges read at 3:1 on the light ground, while the accent
-# clears 4.5:1 there. `brand` is the block of the mark. It is the same orange on
-# both grounds, because the white letters on it need 4.5:1.
+# clears 4.5:1 there. The logo's salmon takes the accent, and its letters take ink.
 
 DARK_BASE = "#16181d"
 DARK_NODE = "#ff8c4a"
@@ -78,7 +77,9 @@ LIGHT_EDGE = "#e65a0f"
 LIGHT_CORE = "#f16413"
 LIGHT_ACCENT = "#c04409"
 
-ON_BRAND = "#ffffff"  # letters on the block
+# The salmon's belly. On white it is under 3:1, and it forms part of the right
+# edge. The head, the back, the fins and the tail take the body color.
+BELLY = {"light": "#e8925f", "dark": "#fff4ea"}
 
 TOKENS = {
     "light": {
@@ -91,7 +92,6 @@ TOKENS = {
         "control": "#767676",
         "dim": "#6b7280",
         "grid": "rgba(23, 24, 28, 0.035)",
-        "brand": LIGHT_ACCENT,
         "accent": LIGHT_ACCENT,
         "accent-ink": "#ffffff",
         "accent-soft": "rgba(192, 68, 9, 0.08)",
@@ -115,7 +115,6 @@ TOKENS = {
         "control": "#8b929c",
         "dim": "#7d848f",
         "grid": "rgba(244, 245, 246, 0.028)",
-        "brand": LIGHT_ACCENT,
         "accent": DARK_NODE,
         "accent-ink": DARK_BASE,
         "accent-soft": "rgba(255, 140, 74, 0.10)",
@@ -131,12 +130,12 @@ TOKENS = {
     },
 }
 
-BRAND = TOKENS["light"]["brand"]
+TILE = TOKENS["dark"]["surface-2"]  # behind the salmon in the icon and the avatar
 
 # ---------------------------------------------------------------- output
 
-def path(fill, d):
-    return f'<path fill="{fill}" d="{d}"/>'
+def path(fill, d, rule=""):
+    return f'<path fill="{fill}"{rule} d="{d}"/>'
 
 
 def text(string, x, baseline, size, weight, fill, tracking=0.0):
@@ -161,56 +160,85 @@ def write(name, body, dest=OUT):
     print(f"  {(dest / name).relative_to(STATIC.parent.parent)}")
 
 
-# ---------------------------------------------------------------- the mark
+# ---------------------------------------------------------------- the logo
 
-WORDMARK_K = 0.1  # wordmark SVG units per font unit
+# The logo's box, and its parts as shares of its height.
+LOGO_W, LOGO_H = 280.82, 128.20
+GAP = 0.155  # between the salmon and the s
+MIDDLE = 0.535  # the middle of the letters' x-height, from the top
+X_HEIGHT = 496  # Atkinson Hyperlegible Next at weight 800, in font units
 
-
-def wordmark(t, block, letters):
-    """The wordmark's two paths, mapped by `t`."""
-    corners, glyphs = mark.wordmark()
-    return [path(block, mark.polygon_d(corners, t)), path(letters, mark.svg_d(glyphs, t))]
-
-
-def wordmark_box():
-    """The wordmark's bounds in font units. The block holds every letter."""
-    xs, ys = zip(*mark.wordmark()[0])
-    return min(xs), min(ys), max(xs), max(ys)
+# The icon on its 32-unit canvas.
+ICON_H = 28.5  # the salmon
+ICON_R = 5  # the tile's corner radius
 
 
-def placed_wordmark(x, y, height, block=BRAND, letters=ON_BRAND):
-    """The wordmark `height` tall with its top left corner at (x, y), and its width."""
-    x0, y0, x1, y1 = wordmark_box()
+def colors(ground):
+    """The salmon's body and belly, and the letters, on `ground`."""
+    c = TOKENS[ground]
+    return c["accent"], BELLY[ground], c["ink"]
+
+
+def grays(ground):
+    """`colors` without color. The belly keeps apart from the body on both grounds."""
+    c = TOKENS[ground]
+    return c["ink"], c["muted" if ground == "light" else "dim"], c["ink"]
+
+
+def salmon(x, y, height, body, belly, drawing="full"):
+    """The salmon `height` tall with its top left corner at (x, y), and its width."""
+    x0, y0, x1, y1 = mark.salmon_box(drawing)
     k = height / (y1 - y0)
-    return wordmark(Transform(k, 0, 0, k, x - x0 * k, y - y0 * k), block, letters), (x1 - x0) * k
+    d = mark.salmon_d(drawing, Transform(k, 0, 0, k, x - x0 * k, y - y0 * k))
+    return [path(body, d[0], ' fill-rule="evenodd"'), path(belly, d[1])], (x1 - x0) * k
 
 
-def icon(block=BRAND, letters=ON_BRAND):
-    """The icon's two paths on its 32-unit canvas."""
-    corners, glyphs, t = mark.icon()
-    return [path(block, mark.polygon_d(corners)), path(letters, mark.svg_d(glyphs, t))]
+def word(x, middle, width, fill):
+    """`spate` with its left edge at `x`, `width` wide, its x-height centered on `middle`."""
+    glyphs = mark.shape("spate", mark.WEIGHT)
+    x0, _, x1, _ = mark.ink(glyphs)
+    k = width / (x1 - x0)
+    return path(fill, mark.svg_d(glyphs, Transform(k, 0, 0, k, x - x0 * k, middle + X_HEIGHT * k / 2)))
+
+
+def logo(x, y, height, body, belly, letters):
+    """The salmon and the word, `height` tall with the top left corner at (x, y), and the width."""
+    width = height * LOGO_W / LOGO_H
+    fish, w = salmon(x, y, height, body, belly)
+    start = w + GAP * height
+    return [*fish, word(x + start, y + MIDDLE * height, width - start, letters)], width
+
+
+def tile(fill, height, body, belly, drawing, radius=0):
+    """The salmon `height` tall, centered on a 32-unit square."""
+    x0, y0, x1, y1 = mark.salmon_box(drawing)
+    w = (x1 - x0) * height / (y1 - y0)
+    fish, _ = salmon((mark.CANVAS - w) / 2, (mark.CANVAS - height) / 2, height, body, belly, drawing)
+    rx = f' rx="{radius}"' if radius else ""
+    return [f'<rect width="32" height="32"{rx} fill="{fill}"/>', *fish]
 
 
 def gen_marks():
-    _, y0, _, y1 = wordmark_box()
-    height = (y1 - y0) * WORDMARK_K
-    light, dark = TOKENS["light"], TOKENS["dark"]
-    # One drawing serves both grounds in color. Grayscale needs one per ground.
-    for suffix, dest, colors in (
-        ("", STATIC, (BRAND, ON_BRAND)),
-        ("-mono", OUT, (light["ink"], light["bg"])),
-        ("-mono-dark", OUT, (dark["ink"], dark["bg"])),
-    ):
-        write(f"logo{suffix}.svg", svg("0 0 32 32", icon(*colors)), dest)
-        body, width = placed_wordmark(0, 0, height, *colors)
-        write(f"wordmark{suffix}.svg", svg(f"0 0 {width:.2f} {height:.2f}", body, (width, height)))
-    write("favicon.svg", svg("0 0 32 32", icon()), STATIC)
+    for ground, suffix in (("light", ""), ("dark", "-dark")):
+        for mono, palette in (("", colors(ground)), ("-mono", grays(ground))):
+            body, width = logo(0, 0, LOGO_H, *palette)
+            write(f"wordmark{mono}{suffix}.svg", svg(f"0 0 {width:.2f} {LOGO_H:.2f}", body, (width, LOGO_H)))
+        body, width = salmon(0, 0, 512, *colors(ground)[:2])
+        write(f"salmon{suffix}.svg", svg(f"0 0 {width:.2f} 512", body, (width, 512)))
+        # The grayscale icon swaps the two: an ink tile with the salmon in the ground's color.
+        c = TOKENS[ground]
+        icon = tile(c["ink"], ICON_H, c["bg"], c["dim"], "small", ICON_R)
+        write(f"logo-mono{suffix}.svg", svg("0 0 32 32", icon))
+
+    body, belly, _ = colors("dark")
+    icon = svg("0 0 32 32", tile(TILE, ICON_H, body, belly, "small", ICON_R))
+    write("logo.svg", icon, STATIC)
+    write("favicon.svg", icon, STATIC)
 
     # Full-bleed squares with no corner radius: the platform applies its own mask
     # (GitHub for the avatar, iOS for the touch icon).
     for name, size in (("apple-touch-icon.svg", 180), ("avatar.svg", 512)):
-        square = f'<rect width="32" height="32" fill="{ON_BRAND}"/>'
-        write(name, svg("0 0 32 32", [square, *icon()], (size, size)))
+        write(name, svg("0 0 32 32", tile(TILE, 27, body, belly, "full"), (size, size)))
 
 
 # ---------------------------------------------------------------- assets
@@ -237,67 +265,35 @@ CARD_W, CARD_H = 1280, 640
 
 
 def card(name, body):
-    ground = f'<rect width="{CARD_W}" height="{CARD_H}" fill="{TOKENS["light"]["bg"]}"/>'
+    """A card on the dark ground, so that it matches the avatar's tile."""
+    ground = f'<rect width="{CARD_W}" height="{CARD_H}" fill="{TOKENS["dark"]["bg"]}"/>'
     write(name, svg(f"0 0 {CARD_W} {CARD_H}", [ground, *body], (CARD_W, CARD_H)))
 
 
 def gen_social_card():
-    """The site's Open Graph card: the wordmark at the card's full width, with
-    the block running off the left, right and bottom edges."""
-    ink = TOKENS["light"]["ink"]
-    left = 52
-    glyphs = mark.shape("spate", mark.WEIGHT)
-    x0, _, x1, y1 = mark.ink(glyphs)
-    k = (CARD_W - 2 * left) / (x1 - x0)
-    t = Transform(k, 0, 0, k, left - x0 * k, CARD_H - y1 * k)
-    xs = [0, *(t.transformPoint((x, 0))[0] for x in mark.seams(glyphs)), CARD_W]
+    """The site's Open Graph card: the name and what it does, beside the salmon."""
+    body, belly, ink = colors("dark")
+    left = 84
+    fish, _ = salmon(850, 48, 544, body, belly)
     card("social-spate.svg", [
-        path(BRAND, mark.polygon_d(mark.steps(xs, (304, 232, 160, 88, 304), CARD_H))),
-        path(ON_BRAND, mark.svg_d(glyphs, t)),
-        text("Write the transform.", left, 71, 46, 700, ink, -0.03),
-        text("Spate owns delivery.", left, 118, 46, 700, ink, -0.03),
-        text("A Rust framework for at-least-once streaming ETL", left, 156.5, 21, 400, ink),
+        *fish,
+        word(left, 194, 560, ink),
+        text("Write the transform.", left, 398, 52, 700, ink, -0.03),
+        text("Spate owns delivery.", left, 456, 52, 700, ink, -0.03),
+        text("A Rust framework for at-least-once streaming ETL", left, 526, 27, 400, TOKENS["dark"]["muted"]),
     ])
 
 
 def gen_benchmark_card():
-    """The benchmark repository's card. The mark is small and nothing else on the
-    card climbs, so no shape reads as a result."""
-    ink = TOKENS["light"]["ink"]
-    logo, _ = placed_wordmark(64, 64, 104)
+    """The benchmark repository's card. The logo is small, so the title leads."""
+    palette = colors("dark")
+    ink = palette[2]
     card("social-benchmark.svg", [
-        *logo,
+        *logo(64, 56, 120, *palette)[0],
         text("Benchmark", 60, 345, 112, 700, ink, -0.035),
         text("Streaming ETL systems on one fixed pipeline:", 64, 428, 36, 400, ink),
         text("Avro from Kafka, written to ClickHouse", 64, 477, 36, 400, ink),
     ])
-
-
-# The 404 art, in units of the numerals' 700-unit width. The page's stylesheet
-# places it with these proportions: see `.not-found__art` in site.css.
-ART_W = 744
-ART_BLEED = 4  # block to the left of the numerals, in art widths
-
-
-def gen_not_found():
-    """The 404 page's numerals on the stepped block. The block runs on to the
-    left, so that it reaches the edge of any window."""
-    glyphs = mark.shape("404", mark.WEIGHT, -0.03)
-    x0, y0, x1, y1 = mark.ink(glyphs)
-    k = 700 / (x1 - x0)
-    height = (y1 - y0) * k
-    step = round(height * 0.27)
-    top = 46 + 2 * step
-    h = round(top + height + 160)
-    t = Transform(k, 0, 0, k, -x0 * k, top - y0 * k)
-    left = -ART_BLEED * ART_W
-    xs = [left, *(t.transformPoint((x, 0))[0] for x in mark.seams(glyphs)), ART_W]
-    body = [
-        path(BRAND, mark.polygon_d(mark.steps(xs, (2 * step, step, 0), h))),
-        path(ON_BRAND, mark.svg_d(glyphs, t)),
-    ]
-    w = ART_W - left
-    write("not-found.svg", svg(f"{left} 0 {w} {h}", body, (w, h), "404"))
 
 
 if __name__ == "__main__":
@@ -306,5 +302,4 @@ if __name__ == "__main__":
     gen_marks()
     gen_social_card()
     gen_benchmark_card()
-    gen_not_found()
     print("done")

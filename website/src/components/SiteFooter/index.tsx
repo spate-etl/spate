@@ -1,16 +1,22 @@
 import Link from '@docusaurus/Link';
 import useBaseUrl from '@docusaurus/useBaseUrl';
+import ThemedImage from '@theme/ThemedImage';
 import React from 'react';
 
 import {FOOTER_LINKS} from '../../data/nav';
 
-/** The site's footer: the wordmark, one row of links and the license. */
+/** The site's footer: the logo, one row of links and the license. */
 export default function SiteFooter(): React.JSX.Element {
   return (
     <footer className="site-footer">
       <div className="site-footer__inner">
         <Link to="/" className="site-footer__wordmark">
-          <img src={useBaseUrl('/img/brand/wordmark.svg')} alt="Spate" width={134} height={61} />
+          <ThemedImage
+            sources={{light: useBaseUrl('/img/brand/wordmark.svg'), dark: useBaseUrl('/img/brand/wordmark-dark.svg')}}
+            alt="Spate"
+            width={134}
+            height={61}
+          />
         </Link>
         <nav aria-label="Footer">
           <ul className="site-footer__links">

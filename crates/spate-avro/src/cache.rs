@@ -1198,8 +1198,8 @@ mod tests {
     }
 
     /// Text whose length alone puts it over the byte bound is refused for its
-    /// size before it is read as JSON. A schema with a weight of exactly the
-    /// bound, from its length alone, compiles.
+    /// size before it is read as JSON. A record at the bound by its length
+    /// alone is still weighed in full, and refused.
     #[test]
     fn the_length_alone_can_refuse_a_schema() {
         let text = "x".repeat(MAX_READY_BYTES / BYTES_PER_SOURCE_BYTE + 1);
@@ -1208,9 +1208,9 @@ mod tests {
             .expect("refused");
         assert!(reason.contains("MiB compiled"), "{reason}");
 
-        let long = r#""long""#;
-        let at = CompiledSchema::compile_within(7, long, weigh(long.len(), 0));
-        assert!(at.schema.is_ok(), "{:?}", at.schema);
+        let record = nested_schema(1, 1);
+        let at = CompiledSchema::compile_within(7, &record, weigh(record.len(), 0));
+        assert!(at.schema.is_err(), "a record weighs more than its length");
     }
 
     /// A schema weighing more than the cache's byte bound is unusable when

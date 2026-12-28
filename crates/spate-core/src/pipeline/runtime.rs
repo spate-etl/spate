@@ -2,6 +2,7 @@
 
 use super::controller::{
     CLOSE_SHARE, ControllerContext, ControllerReport, ControllerSignal, StopTimes, run_controller,
+    take_driver_fatals,
 };
 use super::driver::{DriverContext, DriverExit, DriverParams, backpressure_params, run_driver};
 use super::state_gauge::StateGauge;
@@ -838,6 +839,8 @@ impl<S: Source + 'static> PipelineRuntime<S> {
             ..
         } = self.assembled;
 
+        // Read when `run` gives up on the controller, the only other reader.
+        let unread_events = events_rx.clone();
         let controller_ctx = ControllerContext {
             source: self.source,
             checkpointer,
@@ -897,6 +900,7 @@ impl<S: Source + 'static> PipelineRuntime<S> {
         let sink_runtime = self.sink;
         let mut drain_fn = Some(sink_runtime.drain);
         drop(sink_runtime.queues);
+        let sink_failures = sink_runtime.failures;
 
         // Sampled here, off the I/O runtime, so the reading is neither
         // delayed by a saturated worker nor counted as its busy time. The
@@ -1014,9 +1018,15 @@ impl<S: Source + 'static> PipelineRuntime<S> {
                         }
                     }
                     let Some(report) = progress.before_commit else {
+                        // The held controller has not read the last two. The
+                        // threads' are taken in any case, so each is logged.
+                        let failure = progress
+                            .failure
+                            .or(take_driver_fatals(&unread_events))
+                            .or_else(|| sink_failures.fatal());
                         let held = held_by_source("a source call");
                         break (
-                            ExitState::Failed(progress.failure.unwrap_or(held)),
+                            ExitState::Failed(failure.unwrap_or(held)),
                             Vec::new(),
                             None,
                             None,

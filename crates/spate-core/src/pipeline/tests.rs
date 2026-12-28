@@ -9926,6 +9926,61 @@ fn a_held_final_flush_keeps_what_the_drain_reported() {
     );
 }
 
+/// A sink refusal the held controller has not read is still what the run fails
+/// on.
+#[test]
+fn a_run_that_gives_up_before_the_drain_keeps_a_sink_refusal() {
+    let (source, _shared, _script) = FakeSource::new();
+    let (source, entered, release) = holding(source, |s| &mut s.on_poll);
+    let run = run_held(test_config(1), source, None);
+    entered.recv_timeout(HANG).expect("a poll is held");
+    run.failures.refuse("default", "the table is gone");
+    run.shutdown.trigger();
+    run.gives_up_after(TEST_DRAIN + HELD_GRACE);
+    drop(release);
+    run.wait_for_the_teardown();
+    let report = run.report();
+    let (component, reason) = failure(&report);
+    assert_eq!(component, "sink");
+    assert!(reason.contains("the table is gone"), "{reason}");
+}
+
+/// A pipeline thread's failure the held controller has not read is still what
+/// the run fails on, and is logged.
+#[test]
+fn a_run_that_gives_up_before_the_drain_keeps_a_thread_failure() {
+    let (source, shared, script) = FakeSource::new();
+    let (source, entered, release) = holding(source, |s| &mut s.on_commit);
+    let run = run_held(test_config(1), source, None);
+    script.lock().unwrap().push_back(Script::Assign(vec![lane(
+        0,
+        0,
+        std::slice::from_ref(&(0..5)),
+    )]));
+    entered.recv_timeout(HANG).expect("a tick's commit is held");
+    shared
+        .lock()
+        .unwrap()
+        .lane_poll_errors
+        .push_back(SourceError::fatal("the disk is gone"));
+    wait_until(HANG, "the lane's poll to fail", || {
+        shared.lock().unwrap().lane_poll_errors.is_empty()
+    });
+    run.shutdown.trigger();
+    let line = run.gives_up_after(TEST_DRAIN + HELD_GRACE);
+    assert!(line.contains("step=\"before the drain\""), "{line}");
+    let logged = run
+        .logs
+        .wait_for_line(HANG, "pipeline thread reported fatal");
+    assert!(logged.contains("the disk is gone"), "{logged}");
+    drop(release);
+    run.wait_for_the_teardown();
+    let report = run.report();
+    let (component, reason) = failure(&report);
+    assert_eq!(component, "driver-0");
+    assert!(reason.contains("the disk is gone"), "{reason}");
+}
+
 /// A run that gives up on its final flush after a pipeline thread did not stop
 /// fails on the thread, which failed first.
 #[test]

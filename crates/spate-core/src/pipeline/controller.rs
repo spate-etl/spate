@@ -539,11 +539,8 @@ pub(crate) fn run_controller<S: Source>(ctx: ControllerContext<S>) {
     // drain produced, so a run that abandoned a batch exits non-zero. Only the
     // failure: every driver has dropped its lanes by now, so a pause request
     // queued behind it addresses an assignment nothing holds.
-    while let Ok(event) = events_rx.try_recv() {
-        if let DriverEvent::Fatal { thread, error } = event {
-            tracing::error!(thread, error = %error, "pipeline thread reported fatal");
-            state.failure.get_or_insert(error);
-        }
+    if let Some(error) = take_driver_fatals(&events_rx) {
+        state.failure.get_or_insert(error);
     }
     if state.failure.is_some() {
         state_gauge.set(PipelineState::Failed);
@@ -821,6 +818,21 @@ struct State {
     /// The first error of the run's last commit and its flush.
     final_commit_error: Option<SourceError>,
     failure: Option<FatalError>,
+}
+
+/// Take every event the pipeline threads have sent, log each failure in it and
+/// return the first.
+pub(super) fn take_driver_fatals(
+    events: &crossbeam_channel::Receiver<DriverEvent>,
+) -> Option<FatalError> {
+    let mut first = None;
+    while let Ok(event) = events.try_recv() {
+        if let DriverEvent::Fatal { thread, error } = event {
+            tracing::error!(thread, error = %error, "pipeline thread reported fatal");
+            first.get_or_insert(error);
+        }
+    }
+    first
 }
 
 /// Take the failure a sink's check raised, keeping any earlier failure.

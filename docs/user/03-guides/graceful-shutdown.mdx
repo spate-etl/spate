@@ -273,7 +273,8 @@ or an earlier step ended after that deadline, the 20s count from the end of
 that step. `run` then logs the source at `ERROR` and returns. The run exits
 `Failed` with the component `source`, unless it had already failed for another
 reason. The limit applies to every drain, including one that a failure or the
-end of the input began. A run that is still reading has no such limit.
+end of the input began. A run that is not draining and was not asked to
+stop has no such limit.
 
 What the report holds depends on the `step` in the log line:
 

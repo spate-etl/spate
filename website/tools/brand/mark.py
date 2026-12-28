@@ -27,7 +27,8 @@ CANVAS = 32
 
 # The symbol. BODY is its whole shape, with the two gaps between the streams as
 # holes, so it is filled with the even-odd rule. MIDDLE and LOWER are the two
-# colored streams, each thinning to a point where it joins the body.
+# colored streams. They meet along one curve and thin to the same point, at the top
+# of the bowl.
 BODY = (
     "M27 2H12A8.5 8.5 0 0 0 12 19H19A1.5 1.5 0 0 1 19 22H5V30H19A8 8 0 0 0 19 14H12"
     "A1.5 1.5 0 0 1 12 11H27Z"
@@ -35,8 +36,8 @@ BODY = (
     "M27 7.5H12A4.0833 4.0833 0 0 0 12 15.6667A3.3333 3.3333 0 0 1 12 9H27Z"
 )
 MIDDLE = (
-    "M27 5.5H12A5.9167 5.9167 0 0 0 12 17.3333C14.475 17.3333 15.41 15.8667 17.5 15.6667"
-    "H12A4.0833 4.0833 0 0 1 12 7.5H27Z"
+    "M27 5.5H12A5.9167 5.9167 0 0 0 12 17.3333C16 17.3333 16.2 14.35 19 14"
+    "C16.34 14.2 15.15 15.6667 12 15.6667A4.0833 4.0833 0 0 1 12 7.5H27Z"
 )
 LOWER = (
     "M27 9H12A3.3333 3.3333 0 0 0 12 15.6667C15.15 15.6667 16.34 14.2 19 14"
@@ -122,8 +123,9 @@ def streams(left=5, right=27, turned_back=False):
     """The body and the two colored streams, as three shapes that do not overlap above JOIN.
 
     The body is cut away under the free part of the colored streams, so its color
-    does not show round their edges. With `turned_back` the lower stream leaves
-    the body altogether."""
+    does not show round their edges. For the same reason the middle stream runs on
+    under the lower one where the two meet. With `turned_back` the lower stream
+    leaves the body altogether."""
     body, middle, lower = (outline(reach(d, left, right)) for d in (BODY, MIDDLE, LOWER))
     free = outline(f"M{left} 0H{right}V{JOIN}H{left}Z")
     for stream, whole in ((middle, False), (lower, turned_back)):
@@ -131,6 +133,10 @@ def streams(left=5, right=27, turned_back=False):
         body = pathops.op(body, taken, pathops.PathOp.DIFFERENCE)
     if turned_back:
         lower = outline(reach(TURNED_BACK, left, right))
+    else:
+        meeting = outline(f"M12 {JOIN}H{right}V{CANVAS}H12Z")
+        under = pathops.op(lower, meeting, pathops.PathOp.INTERSECTION)
+        middle = pathops.op(middle, under, pathops.PathOp.UNION)
     return body, middle, lower
 
 

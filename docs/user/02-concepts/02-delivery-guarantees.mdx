@@ -109,10 +109,10 @@ Each is one run on one machine, and none measures throughput. The machine was an
 Spate version <RunCondition of="spate" />.
 
 **Destination down:** the pipeline keeps reading until it reaches a limit on
-what it holds, then pauses the source. In this run the limit was the
-[checkpoint ceiling](03-backpressure.mdx#the-checkpoint-ceiling). Later records
-wait at the source. Failed writes are retried until the destination takes them,
-and the pipeline then works through the backlog.
+what it holds, then pauses the source. In this run the
+[queues in front of the sink](03-backpressure.mdx#detecting-the-pressure-bounded-queues-and-the-byte-budget)
+were full. Later records wait at the source. Failed writes are retried until the
+destination takes them, and the pipeline then works through the backlog.
 
 <RecordedRun scenario="outage" />
 

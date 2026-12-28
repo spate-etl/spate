@@ -58,9 +58,11 @@ grace. It counts from the drain deadline, or from the controller's last report
 when `run` handled that later. The controller reports when the drain begins,
 when the lanes have drained, and just before the final commit. The last of these
 carries the state of the run, and `run` returns it when the commit does not end.
-A run that had already failed keeps that failure in its report. The first report
-carries the failure that began the drain, and `run` reads for itself a pipeline
-thread's failure or a sink's refusal that the held controller has not taken.
+The first report carries the failure that began the drain, and `run` reads for
+itself a pipeline thread's failure or a sink's refusal that the held controller
+has not taken. The exit report keeps such a failure. One the controller took
+before a call held it, ahead of its first report, is missing from the exit
+report.
 
 Bounding the final commit alone left a hang in `poll_events`. A grace of 3 s
 would fail a Kafka run on a coordinator that takes 3 to 10 s to answer, and that

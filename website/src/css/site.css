@@ -55,7 +55,7 @@ html.docs-wrapper .main-wrapper > div {
 }
 
 .navbar__logo {
-  height: 35px;
+  height: 61px;
 }
 
 .navbar__brand {
@@ -146,9 +146,9 @@ html.docs-wrapper .main-wrapper > div {
   }
 }
 
-/* The search box widens on focus. The narrowest phones have no room for it
- * beside the wordmark, which steps aside until the box closes. */
-@media (max-width: 380px) {
+/* The search box widens on focus. Below 394px it would come closer than the
+ * header's 16px gap to the wordmark, which steps aside until the box closes. */
+@media (max-width: 393px) {
   .navbar__inner:has(.navbar__search-input:focus) .navbar__brand {
     display: none;
   }
@@ -175,7 +175,8 @@ html.docs-wrapper .main-wrapper > div {
 
 .site-footer__wordmark img {
   display: block;
-  height: 35px;
+  width: auto;
+  height: 61px;
 }
 
 .site-footer__links {
@@ -230,28 +231,63 @@ html.docs-wrapper .main-wrapper > div {
 
 /* Not found --------------------------------------------------------------- */
 
-/* The 404 page: the carrier art on the left, the status and the ways back on
- * the right, stacked below 900px. */
+/* The 404 page: the numerals on the brand block at the bottom left, and the
+ * message to their right. The block runs to the left edge of the window, and a
+ * strip of the same color runs from it to the right edge. Below 901px the
+ * message sits above the art. The strip reaches up to 220/744 of the art's
+ * width, so the message ends above that line. */
 .not-found {
+  --art: calc((min(100vw, var(--spate-frame)) - 2 * var(--spate-gutter)) * 0.567);
+  --strip: calc(var(--art) * 220 / 744);
+
+  position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  align-items: center;
-  gap: clamp(2rem, 6vw, 6rem);
-  padding-block: clamp(3rem, 10vh, 7rem);
+  grid-template-columns: var(--art) minmax(0, 1fr);
+  column-gap: clamp(2rem, 5vw, 4.5rem);
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
+  padding-inline: max(var(--spate-gutter), calc((100% - var(--spate-frame)) / 2 + var(--spate-gutter)));
+  overflow: clip;
+  isolation: isolate;
+}
+
+.not-found::after {
+  position: absolute;
+  inset: auto 0 0;
+  z-index: -1;
+  height: var(--strip);
+  background: var(--spate-brand);
+  content: '';
+}
+
+.not-found__copy {
+  grid-area: 1 / 2;
+  align-self: center;
+  padding-block: 3rem calc(var(--strip) + 3rem);
+}
+
+/* The drawing holds four art widths of block to the left of the numerals. */
+.not-found__art {
+  grid-area: 1 / 1;
+  align-self: end;
+  margin-top: 3rem;
 }
 
 .not-found__art img {
   display: block;
-  width: 100%;
+  width: 500%;
+  max-width: none;
   height: auto;
+  margin-left: -400%;
 }
 
 .not-found__title {
   margin: 0 0 1rem;
-  font-size: clamp(2.25rem, 4.4vw, 4rem);
-  font-weight: 500;
-  letter-spacing: -0.035em;
-  line-height: 1.1;
+  font-size: clamp(2.25rem, 4.2vw, 3.75rem);
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  line-height: 1.06;
 }
 
 .not-found__actions {
@@ -264,16 +300,28 @@ html.docs-wrapper .main-wrapper > div {
 
 .not-found__home {
   color: var(--spate-ink);
-  font-weight: 500;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 0.25em;
 }
 
 @media (max-width: 900px) {
   .not-found {
+    --art: min(100vw - 3.5 * var(--spate-gutter), 34rem);
+
+    grid-template-rows: auto 1fr;
     grid-template-columns: minmax(0, 1fr);
   }
 
+  .not-found__copy {
+    grid-area: 1 / 1;
+    padding-block: 2.5rem 1rem;
+  }
+
   .not-found__art {
-    max-width: 28rem;
+    grid-area: 2 / 1;
+    width: var(--art);
+    margin-top: 2rem;
   }
 }
 

@@ -52,6 +52,8 @@ pub(crate) enum ControllerSignal {
     Draining {
         /// The drain deadline, on the stop clock.
         deadline: Instant,
+        /// What failed the run, when a failure began the drain.
+        failure: Option<FatalError>,
     },
     /// Every driver drained its lanes; main may join the driver threads
     /// and drain the sink within the shared deadline.
@@ -505,7 +507,10 @@ pub(crate) fn run_controller<S: Source>(ctx: ControllerContext<S>) {
     // above spends from the same `drain_timeout`.
     let deadline =
         stopping.map_or_else(|| stop_clock.now() + drain_timeout, |times| times.deadline);
-    let _ = to_main.send(ControllerSignal::Draining { deadline });
+    let _ = to_main.send(ControllerSignal::Draining {
+        deadline,
+        failure: state.failure.clone(),
+    });
     // Hand back what the stop's reading did not finish, before the drivers
     // drain, so a peer can take it while this instance drains its sink. A
     // failed run reads nothing more and hands back at once.

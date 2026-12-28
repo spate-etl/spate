@@ -9099,6 +9099,8 @@ struct HeldRun {
     budgets: Arc<Mutex<Vec<Duration>>>,
     /// How far the next sink drain moves the stop clock.
     drain_takes: Arc<Mutex<Duration>>,
+    /// The sink failures the controller reads.
+    failures: SinkFailures,
     logs: LogCapture,
 }
 
@@ -9171,6 +9173,7 @@ fn run_held_with(
         reader: Mutex::new(None),
         reads: AtomicUsize::new(0),
     });
+    let failures = SinkFailures::new();
     let budgets: Arc<Mutex<Vec<Duration>>> = Arc::default();
     let drain_takes: Arc<Mutex<Duration>> = Arc::default();
     let drain: super::SinkDrainFn = {
@@ -9208,7 +9211,7 @@ fn run_held_with(
             wake: crate::sink::ReadinessWake::default(),
         },
         checks: Vec::new(),
-        failures: SinkFailures::new(),
+        failures: failures.clone(),
     };
     let chain_shared = Arc::new(ChainShared::default());
     let log = Arc::new(Mutex::new(SourceLog::default()));
@@ -9244,6 +9247,7 @@ fn run_held_with(
         probe_stopped,
         budgets,
         drain_takes,
+        failures,
         logs,
     }
 }
@@ -9868,20 +9872,13 @@ fn an_open_that_never_returns_does_not_hold_a_stop() {
 }
 
 /// A run that fails with no stop asked for bounds the calls of its drain too:
-/// the hand-back, before any thread drains, and the final flush. A run that
-/// failed before the final flush keeps that failure.
+/// the hand-back, before any thread drains, and the final flush. The run keeps
+/// the failure that began the drain.
 #[test]
 fn a_failed_run_gives_up_on_a_source_call_in_its_drain() {
     let stop_reading: Slot = |s| &mut s.on_stop_reading;
     let flush: Slot = |s| &mut s.on_flush;
-    for (slot, step, reason) in [
-        (
-            stop_reading,
-            "before the drain",
-            "a source call did not return",
-        ),
-        (flush, "final commit", "the broker went away"),
-    ] {
+    for (slot, step) in [(stop_reading, "before the drain"), (flush, "final commit")] {
         let (source, _shared, script) = FakeSource::new();
         let (source, entered, release) = holding(source, slot);
         let run = run_held(test_config(1), source, None);
@@ -9899,8 +9896,77 @@ fn a_failed_run_gives_up_on_a_source_call_in_its_drain() {
         let report = run.report();
         let (component, got) = failure(&report);
         assert_eq!(component, "source", "{step}");
-        assert!(got.contains(reason), "{step}: {got}");
+        assert!(got.contains("the broker went away"), "{step}: {got}");
     }
+}
+
+/// The report of a run that gives up on its final flush carries what the drain
+/// found first: a sink that refused during it, and a failed hand-back.
+#[test]
+fn a_held_final_flush_keeps_what_the_drain_reported() {
+    let (source, shared, _script) = FakeSource::new();
+    let (mut source, entered, release) = holding(source, |s| &mut s.on_flush);
+    let (hook, handing_back, go_on) = blocking_hook();
+    source.on_stop_reading = Some(hook);
+    shared.lock().unwrap().hand_back_error = Some(SourceError::retryable("no answer"));
+    let run = run_held(test_config(1), source, None);
+    run.shutdown.trigger();
+    handing_back.recv_timeout(HANG).expect("the hand-back runs");
+    run.failures.refuse("default", "the table is gone");
+    drop(go_on);
+    entered.recv_timeout(HANG).expect("the final flush runs");
+    run.gives_up_after(TEST_DRAIN + HELD_GRACE);
+    drop(release);
+    run.wait_for_the_teardown();
+    let report = run.report();
+    assert!(failure(&report).1.contains("the table is gone"));
+    assert_eq!(
+        report.hand_back_error.as_ref().map(SourceError::reason),
+        Some("no answer")
+    );
+}
+
+/// A run that gives up on its final flush after a pipeline thread did not stop
+/// fails on the thread, which failed first.
+#[test]
+fn a_held_final_flush_keeps_the_failure_of_a_stuck_thread() {
+    let (source, shared, script) = FakeSource::new();
+    let (source, entered, release) = holding(source, |s| &mut s.on_flush);
+    let (reached_tx, reached) = mpsc::channel();
+    let (release_poll, poll_held) = mpsc::channel();
+    {
+        let mut log = shared.lock().unwrap();
+        log.log_lane_drops = true;
+        log.held_polls.insert(LaneId(0), (reached_tx, poll_held));
+    }
+    let run = run_held(test_config(2), source, None);
+    script
+        .lock()
+        .unwrap()
+        .push_back(Script::Assign(vec![lane(0, 0, &[])]));
+    reached.recv_timeout(HANG).expect("the lane's poll is held");
+    // Its own event, so the lane goes to the thread that has none.
+    script
+        .lock()
+        .unwrap()
+        .push_back(Script::Add(vec![lane(1, 1, &[])]));
+    wait_until(HANG, "the second lane is polled", || {
+        let log = shared.lock().unwrap();
+        log.lane_polls.iter().any(|(lane, _)| *lane == LaneId(1))
+    });
+    run.shutdown.trigger();
+    // The free thread drops its lane on its `Shutdown`, which the controller
+    // sends after it has read the threads' deadline.
+    wait_until(HANG, "the free thread to drop its lane", || {
+        let log = shared.lock().unwrap();
+        log.log.iter().any(|e| *e == "lane-dropped")
+    });
+    run.clock.advance(TEST_DRAIN + Duration::from_millis(500));
+    entered.recv_timeout(HANG).expect("the final flush runs");
+    run.gives_up_after(HELD_GRACE);
+    drop((release, release_poll));
+    run.wait_for_the_teardown();
+    assert_eq!(failure(&run.report()).0, "driver-0");
 }
 
 /// A sink drain that ends past the drain deadline gives the final commit the

@@ -610,8 +610,8 @@ impl<S: Source + 'static> PipelineRuntime<S> {
     /// is later. It then logs the source at `ERROR`, closes the feed, waiting
     /// at most 1s for it, and returns [`ExitState::Failed`]. The controller
     /// thread runs on, holding the source, the feed and the I/O runtime, and a
-    /// final commit it is in can still land. A run that was not asked to stop
-    /// and has not failed waits with no limit.
+    /// final commit it is in can still land. A run that is not draining and was
+    /// not asked to stop waits with no limit.
     ///
     /// When the start is refused, `run` closes the source and the feed and shuts
     /// the I/O runtime down before it returns the error. It waits for that at
@@ -620,8 +620,8 @@ impl<S: Source + 'static> PipelineRuntime<S> {
     ///
     /// Each of these closes needs a thread of its own. If the system refuses
     /// it, `run` logs that at `WARN` and closes them itself, with no limit.
-    /// After `run` gave up on a source call it leaves them open instead, since
-    /// closing them waits for that call.
+    /// After `run` gave up on a source call it does not wait for that call: the
+    /// feed has had its close, and neither it nor the I/O runtime drops.
     ///
     /// The first call in a process logs the SIMD features the build compiles
     /// in and the ones the CPU reports, at `INFO` under `cpu features`.
@@ -937,7 +937,8 @@ impl<S: Source + 'static> PipelineRuntime<S> {
                 sampler.sample(feed, self.clock.now());
             }
             match to_main_rx.recv_timeout(Duration::from_millis(100)) {
-                Ok(ControllerSignal::Draining { deadline }) => {
+                Ok(ControllerSignal::Draining { deadline, failure }) => {
+                    progress.failure = failure;
                     progress.heard(deadline, self.stop_clock.now());
                 }
                 Ok(ControllerSignal::LanesDrained { sink_deadline }) => {
@@ -1013,8 +1014,9 @@ impl<S: Source + 'static> PipelineRuntime<S> {
                         }
                     }
                     let Some(report) = progress.before_commit else {
+                        let held = held_by_source("a source call");
                         break (
-                            ExitState::Failed(held_by_source("a source call")),
+                            ExitState::Failed(progress.failure.unwrap_or(held)),
                             Vec::new(),
                             None,
                             None,
@@ -1025,7 +1027,10 @@ impl<S: Source + 'static> PipelineRuntime<S> {
                     let held = held_by_source("the source's final commit");
                     break (
                         match report.state {
-                            ExitState::Completed => ExitState::Failed(held.clone()),
+                            // The threads were joined before the commit began.
+                            ExitState::Completed => {
+                                ExitState::Failed(driver_failure.take().unwrap_or(held.clone()))
+                            }
                             failed @ ExitState::Failed(_) => failed,
                         },
                         report.final_watermarks,
@@ -1132,7 +1137,7 @@ impl<S: Source + 'static> PipelineRuntime<S> {
                 Err((e, teardown)) => {
                     tracing::warn!(
                         error = %e,
-                        "could not start the teardown thread; the feed and the io runtime stay open"
+                        "could not start the teardown thread; the feed and the io runtime never drop"
                     );
                     // Running or dropping it here waits for the held controller.
                     std::mem::forget(teardown);
@@ -1203,6 +1208,8 @@ pub(super) fn sample_io_busy(
 struct DrainProgress {
     /// The later of the last report's deadline and the instant it was handled.
     from: Option<Instant>,
+    /// What failed the run before the drain began.
+    failure: Option<FatalError>,
     /// Whether `run` has joined the pipeline threads and drained the sink.
     lanes_drained: bool,
     /// The run as it stood when the final commit started.
@@ -1341,10 +1348,10 @@ fn close_feed(io: &tokio::runtime::Runtime, feed: &dyn Feed, within: Duration, c
 }
 
 /// Set the shutdown flag, tell every driver thread to stop within a bounded
-/// drain barrier, and join them. Shared by the startup-error paths and the
-/// controller-death path, so an early failure or a controller panic leaves no
-/// pipeline thread running unless it ignores its `Shutdown` (`run` is a
-/// library API).
+/// drain barrier, and join them. Shared by every path on which the
+/// controller does not stop them: a startup error, a controller panic and a
+/// controller held in a source call. Each then leaves no pipeline thread running
+/// unless it ignores its `Shutdown` (`run` is a library API).
 ///
 /// A driver observes the shutdown flag (abandoning any blocked batch) and the
 /// `Shutdown` control message (flushing within `grace`), then exits and drops

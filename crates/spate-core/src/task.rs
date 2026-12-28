@@ -278,7 +278,7 @@ impl<T> ThreadHandle<T> {
     pub fn join(mut self) -> std::thread::Result<T> {
         match self.inner.take() {
             Some(inner) => inner.join(),
-            None => unreachable!("only `join`, `join_by` and `drop` take the handle, each once"),
+            None => unreachable!("only `join`, `detach` and `drop` take the handle, each once"),
         }
     }
 

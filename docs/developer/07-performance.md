@@ -228,8 +228,11 @@ Both `cargo xtask bench ab` and `cargo xtask bench arms` do all of this.
 
 The `ab` command varies the tree.
 It builds and measures the targets both trees declare, and its report names the others.
-When both trees declare a workspace feature and only one leg compiled it, `ab` leaves out every target that links the package.
+For each workspace package a target links on both legs, `ab` then compares the features cargo compiled.
+When both trees declare a feature and only one leg compiled it, `ab` leaves out the target.
 When that covers every target, `ab` refuses the run.
+When a target links a package on one leg only, `ab` still compares the target.
+The report does not name the features of that package that both trees declare.
 The `arms` command varies the Cargo features and holds the tree still, building each arm into a directory of its own.
 
 Two legs measured apart and joined with `cargo xtask bench compare` are no substitute for either.

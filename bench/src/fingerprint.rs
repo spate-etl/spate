@@ -33,13 +33,14 @@
 //! plausible thing to want to measure, and it has to be acknowledged rather than
 //! absorbed into the result.
 //!
-//! `features` is what cargo compiled, on the commit axis for the workspace
-//! packages both legs' measured targets link, and only the features both trees
-//! declare. A feature one tree declares cannot be turned on in the other, so it
-//! is recorded in `undeclared_features`, which the report names and no guard
-//! reads. An `ab` leaves out the targets whose features differ, and refuses the
-//! run when every target's do. Features of crates outside the workspace are not
-//! recorded.
+//! `features` is what cargo compiled for the workspace packages the measured
+//! targets link. Features of crates outside the workspace are not recorded. An
+//! `ab` narrows the field to the packages both legs link and the features both
+//! trees declare. A feature one tree declares cannot be turned on in the other,
+//! so an `ab` records it in `undeclared_features`, which the report names and no
+//! guard reads. It leaves out the targets whose features differ, and refuses the
+//! run when every target's do. A leg `bench run` wrote has no partner, so its
+//! `features` holds every feature it compiled.
 //!
 //! `--allow <field>` waives one by name. An unrecognized name is rejected rather
 //! than accepted as a waiver that does nothing, and the report says in its header
@@ -179,7 +180,7 @@ pub struct BuildFingerprint {
     pub undeclared_features: Vec<String>,
     /// The feature flags as they were written on the command line, verbatim.
     ///
-    /// Kept beside the resolved set so a report can say what was asked for as
+    /// Kept beside the compiled set so a report can say what was asked for as
     /// well as what it meant.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub feature_args: Vec<String>,

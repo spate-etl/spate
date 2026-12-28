@@ -31,7 +31,7 @@ with `--package`; `--filter` narrows the case list within whatever was built.
 
 `bench ab` builds the targets both trees declare, and its report names the ones
 only one tree has. It then compares the features cargo compiled for the
-workspace packages each target links:
+workspace packages each target links on both legs:
 
 - When both trees declare a feature and only one leg compiled it, the targets
   that link its package are left out and named. When that is every target, the
@@ -39,6 +39,10 @@ workspace packages each target links:
   header says the guard was waived.
 - When only one tree declares a feature, the targets are compared and the
   header names the feature.
+
+When a target links a package on one leg only, the target is still compared. The
+report does not name the features of that package that both trees declare,
+because the other leg compiled nothing to hold them against.
 
 `--allow` takes any guard's name and repeats.
 

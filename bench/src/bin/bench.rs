@@ -72,10 +72,12 @@
 //!
 //! `ab` builds the selected targets both trees declare, and names the others in
 //! its report. It guards on the features cargo compiled for the workspace
-//! packages those targets link. A target linking a package whose features differ
-//! is left out, and the run is refused when that is every target.
-//! `--allow features` measures them. A feature only one tree declares is named
-//! in the header and guards nothing.
+//! packages those targets link on both legs. A target linking a package whose
+//! features differ is left out, and the run is refused when that is every
+//! target. `--allow features` measures them. A feature only one tree declares is
+//! named in the header and guards nothing. When a target links a package on
+//! one leg only, the features of it that both trees declare are neither guarded
+//! nor named.
 //!
 //! `--filter` and the feature flags also apply to `list --cases`: a filter is a
 //! filter on case ids, so it needs the case list to filter. `--package` and

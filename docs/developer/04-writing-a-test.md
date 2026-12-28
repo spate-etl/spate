@@ -191,11 +191,12 @@ Use loom for a synchronization primitive.
 A loom model runs the threads under loom's scheduler and asserts what must hold in every interleaving.
 Run the models with `cargo xtask loom`.
 The acknowledgment handle's model in [`spate-core/src/checkpoint/loom_tests.rs`](repo:crates/spate-core/src/checkpoint/loom_tests.rs) is one.
-In every interleaving of a fail and three drops on three threads, the batch resolves exactly once, as `Failed`:
+In every interleaving of a fail and three drops on three threads, a batch the chain accepted resolves exactly once, as `Failed`:
 
 ```rust
 loom::model(|| {
     let (ack, recorder) = recorded_ack();
+    ack.accept();
     let failing = ack.clone();
     let passing = ack.clone();
 

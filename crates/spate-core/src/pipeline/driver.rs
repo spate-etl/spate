@@ -1045,8 +1045,9 @@ impl GuardedChain {
     }
 }
 
-/// The acknowledgment of the batch in hand. It fails when the thread unwinds,
-/// where a plain handle would count the batch as delivered.
+/// The acknowledgment of the batch in hand, which fails when the thread
+/// unwinds. A plain handle fails the batch only if it is the last to drop, and
+/// queued chunks can hold others.
 struct FailOnPanic(AckRef);
 
 impl Drop for FailOnPanic {
@@ -2796,12 +2797,13 @@ mod tests {
     }
 
     /// A panic outside the chain while a batch is blocked on capacity fails
-    /// that batch. The thread reads its lanes' IDs to ask for a pause.
+    /// that batch, even though another handle to it outlives the panic. The
+    /// thread reads its lanes' IDs to ask for a pause.
     #[test]
     fn a_panic_beside_a_blocked_batch_fails_it() {
         let (ack, acks) = crate::checkpoint::AckRef::test_pair();
         let mut blocked = PanickingLane::new(0, None);
-        blocked.ack = Some(ack);
+        blocked.ack = Some(ack.clone());
         let other = PanickingLane::new(1, Some(PanicIn::Id));
         let min_pause = Duration::from_secs(1);
         let run = Panicking::start(ChainMode::BlockForever, min_pause, vec![blocked, other]);
@@ -2813,6 +2815,7 @@ mod tests {
             run.reported(),
             "pipeline thread panicked: scripted panic in a lane's id"
         );
+        drop(ack);
         let resolved = acks.recv_timeout(HANG).expect("the batch resolves");
         assert_eq!(resolved.status, crate::checkpoint::AckStatus::Failed);
         assert!(run.shut_down().wait(HANG), "no arrival");

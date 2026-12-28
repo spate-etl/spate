@@ -1,0 +1,5 @@
+**Breaking:** **A source lane that loses a batch's acknowledgment no longer commits past the batch** (`spate-core`)
+
+A batch's `AckRef` now counts as delivered only once an operator chain takes the batch. A lane that issued one and then panicked, returned an error or returned `Ok(None)` committed past records nothing read. The batch now resolves as failed: the partition commits nothing from it on, a rate-limited warning names the partition, and `checkpoint.stalled_fail_after` fails the run if the stall lasts. A batch also resolves as failed when its last `AckRef` drops while a thread panics.
+
+The sources Spate ships return every batch they issue an `AckRef` for, so a pipeline over them needs no change. A custom source that drops an issued `AckRef` on purpose, to pass offsets with no records, returns a batch with no payloads instead. A test that polls a lane, drops the batch and expects a commit pushes the batch through a chain, or runs the source with `spate_test::passthrough_runtime`.

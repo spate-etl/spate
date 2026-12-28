@@ -7,7 +7,7 @@ mod support;
 use spate_core::checkpoint::Checkpointer;
 use spate_core::error::ErrorClass;
 use spate_core::metrics::MetricRole;
-use spate_core::source::{Source, SourceCtx, SourceLane, SourceMetricsCtx};
+use spate_core::source::{PayloadBatch as _, Source, SourceCtx, SourceLane, SourceMetricsCtx};
 use spate_kafka::{KafkaSource, KafkaSourceConfig, KafkaStoreConfig};
 use spate_test::HANG;
 use std::collections::BTreeMap;
@@ -113,6 +113,7 @@ fn an_unreadable_batch_behind_the_fetcher_fails_the_lane() {
             .poll(64, Duration::from_secs(5))
             .expect("record 0")
             .expect("a batch");
+        first.ack().accept_for_test();
         let mut offsets = Vec::new();
         for raw in spate_test::drain_batch(&mut first, 64) {
             offsets.push(raw.offset);

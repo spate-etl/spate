@@ -231,10 +231,10 @@ impl Rig {
         let mut watermarks = 0;
         for entries in self.schedule.chunks(self.per_tick) {
             for entry in entries {
-                self.live.push(Some(
-                    self.issuer
-                        .issue(self.partitions[entry.partition as usize], entry.last_offset),
-                ));
+                let partition = self.partitions[entry.partition as usize];
+                let ack = self.issuer.issue(partition, entry.last_offset);
+                ack.accept_for_test();
+                self.live.push(Some(ack));
             }
             for step in 0..entries.len() {
                 // Dropping the last handle of a batch is what resolves it, so
@@ -651,7 +651,9 @@ fn spawn_worker(
                 // owns a contiguous run of them, so its own index is the
                 // offset from where that run starts.
                 let local = entry.partition as usize - first_partition;
-                live.push(Some(issuer.issue(partitions[local], entry.last_offset)));
+                let ack = issuer.issue(partitions[local], entry.last_offset);
+                ack.accept_for_test();
+                live.push(Some(ack));
             }
             for step in 0..window {
                 // Dropping the last handle of a batch is what resolves it.

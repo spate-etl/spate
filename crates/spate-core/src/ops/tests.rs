@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::backpressure::InflightBudget;
-use crate::checkpoint::{AckMsg, AckRef, AckStatus};
+use crate::checkpoint::{AckMsg, AckRef, AckStatus, Checkpointer};
 use crate::config::{ConfigError, SectionPath};
 use crate::deser::{
     Attributed, BytesPassthrough, Deserializer, EmitRecord, Owned, RecFamily, WithAttributes,
@@ -593,6 +593,81 @@ fn a_batch_with_no_payload_resolves_delivered_through_the_compiled_chain() {
     drop(batch);
     let msg = ack_rx.try_recv().expect("batch resolved");
     assert_eq!(msg.status, AckStatus::Delivered);
+}
+
+/// A checkpointer tracking partition 0, and a batch over `payloads` whose ack
+/// it issued.
+fn issued_batch(payloads: &[Vec<u8>]) -> (Checkpointer, TestBatch<'_>) {
+    let mut cp = Checkpointer::new();
+    cp.begin_epoch(&[PartitionId(0)], 1);
+    let batch = TestBatch {
+        payloads,
+        idx: 0,
+        ack: cp.handle().issue(PartitionId(0), 9),
+    };
+    (cp, batch)
+}
+
+/// Taking a batch is what lets it commit, whether or not it holds payloads.
+#[test]
+fn a_batch_the_chain_took_commits_once_it_is_delivered() {
+    for specs in [&["a", "b"][..], &[]] {
+        let (queues, mut rxs) = shard_queues(1, 64);
+        let mut c = chain_owned(BytesPassthrough, "test", "main")
+            .sink(
+                VecEncoder,
+                KeyHashRouter,
+                ChunkConfig::default(),
+                queues,
+                Arc::new(InflightBudget::new()),
+            )
+            .build();
+        let bufs = payloads(specs);
+        let (mut cp, mut batch) = issued_batch(&bufs);
+        assert!(matches!(c.push_batch(&mut batch, 0), PushOutcome::Done));
+        assert!(matches!(c.flush(), PushOutcome::Done));
+        assert_eq!(drain_rows(&mut rxs[0]).len(), specs.len());
+        drop(batch);
+        cp.drain();
+        assert_eq!(cp.take_watermarks(), [(PartitionId(0), 10)], "{specs:?}");
+    }
+}
+
+/// A batch whose first push blocks on a chunk parked before it still commits.
+#[test]
+fn a_batch_blocked_on_its_first_push_commits_once_it_is_delivered() {
+    let (queues, mut rxs) = shard_queues(1, 1);
+    let mut c = chain_owned(BytesPassthrough, "test", "main")
+        .sink(
+            VecEncoder,
+            KeyHashRouter,
+            ChunkConfig::default(),
+            queues,
+            Arc::new(InflightBudget::new()),
+        )
+        .build();
+    // The first flush fills the one-chunk queue, so the second parks its chunk.
+    let fill = payloads(&["a"]);
+    for flushed in [true, false] {
+        let (mut batch, _rx) = TestBatch::new(&fill);
+        assert!(matches!(c.push_batch(&mut batch, 0), PushOutcome::Done));
+        assert_eq!(matches!(c.flush(), PushOutcome::Done), flushed);
+    }
+
+    let bufs = payloads(&["b"]);
+    let (mut cp, mut batch) = issued_batch(&bufs);
+    assert!(matches!(
+        c.push_batch(&mut batch, 0),
+        PushOutcome::Blocked { resume_at: 0, .. }
+    ));
+    drain_rows(&mut rxs[0]);
+    assert!(matches!(c.push_batch(&mut batch, 0), PushOutcome::Done));
+    drain_rows(&mut rxs[0]);
+    assert!(matches!(c.flush(), PushOutcome::Done));
+    assert_eq!(drain_rows(&mut rxs[0]), [b"b".to_vec()]);
+    drop(batch);
+    cp.drain();
+    assert_eq!(cp.take_watermarks(), [(PartitionId(0), 10)]);
 }
 
 // ---- error policies --------------------------------------------------------

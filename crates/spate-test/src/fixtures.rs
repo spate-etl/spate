@@ -9,8 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 /// An acknowledgment handle whose resolution is discarded.
 ///
-/// To observe a resolution, take the handle from a batch polled against a
-/// real `Checkpointer`, as the crate-level example does.
+/// To observe a resolution, push a batch polled against a real `Checkpointer`
+/// through a chain, as the crate-level example does.
 #[must_use]
 pub fn ack_ref() -> AckRef {
     AckRef::test_pair().0

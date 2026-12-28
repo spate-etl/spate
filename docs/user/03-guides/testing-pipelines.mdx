@@ -187,7 +187,7 @@ a chosen `SourceErrorKind`:
 You do not need a whole pipeline to test a deserializer or encoder:
 `TestDeserializer`, `TestEncoder`, and `EmitCollector` exercise single
 stages, and the `spate-test` crate docs walk the full life of one record
-(poll, deserialize, encode, acknowledge, commit) against a real
+(poll, push through a chain, write, acknowledge, commit) against a real
 `Checkpointer` with no runtime at all. For property tests, the `proptest`
 feature adds ready-made `strategies`.
 
@@ -202,7 +202,8 @@ For a deserializer that reads a schema-registry
 header, `confluent_frame(schema_id, body)` writes that header in front of
 `body`. A record's acknowledgment handle, and the one
 `ack_ref()` returns, discards its resolution, so a test that asserts on a
-commit polls its batch against a real `Checkpointer` instead.
+commit polls its batch against a real `Checkpointer` and pushes it through a
+chain instead. A batch that no chain took counts as failed when it drops.
 `component_config("json", yaml)` builds a component's config section from its
 YAML body, for testing a builder that reads one.
 

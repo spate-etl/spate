@@ -95,8 +95,8 @@ call. The feed has no queue and no clock behind it, and its backend key is
   byte, the schema id big-endian, then the payload, as a schema-registry
   serializer writes it.
 - `ack_ref` builds an acknowledgement handle whose resolution is discarded. A
-  test that checks a resolution polls a batch against a real checkpointer, as
-  the crate-level example on docs.rs does.
+  test that checks a resolution polls a batch against a real checkpointer and
+  pushes it through a chain, as the crate-level example on docs.rs does.
 - `component_config` builds a component's config section from a type tag and
   a YAML body.
 - `unique_name` adds a suffix no other call in the process returns. Gauge

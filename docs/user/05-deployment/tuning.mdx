@@ -472,9 +472,9 @@ sink the *best-latency* configuration also had the *most* pauses.
   `spate_source_revocation_timeouts_total` counts the revocations that used the
   whole budget.
 - `stalled_fail_after` (default **120s**): a partition watermark stalled behind
-  a *failed* batch this long fails the pipeline, converting a permanent sink
-  failure into a restart-and-replay instead of a process that consumes but
-  commits nothing. A
+  a *failed* batch this long fails the pipeline. A permanent sink failure, or a
+  source lane that lost a batch's ack, then ends in a restart and a replay
+  instead of a process that consumes but commits nothing. A
   [seeded S3 run](../04-connectors/sources/s3/README.mdx#a-run-on-a-seeded-feed)
   fails each unit in the batch back to its feed instead.
 

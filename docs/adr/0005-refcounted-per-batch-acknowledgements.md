@@ -7,7 +7,8 @@ description: "Acknowledgments are a refcounted per-batch handle resolving as del
 - **Status:** accepted
 - **Date:** 2026-07-05 (recorded 2026-08-06 from the decision log)
 - **Supersedes:** —
-- **Superseded by:** —
+- **Superseded by:** [ADR-0137](0137-an-ack-counts-from-the-handoff.md), for a
+  drop before a chain takes the batch and a last drop during a panic
 
 ## Context and problem statement
 

@@ -709,6 +709,11 @@ mod tests {
             let mut issuer = cp.handle();
             cp.begin_epoch(&[partition], 1);
 
+            let mut issue = |offset| {
+                let ack = issuer.issue(partition, offset);
+                ack.accept_for_test();
+                ack
+            };
             let mut covered = None;
             let mut records = Vec::new();
             let mut retiring = Vec::new();
@@ -716,14 +721,14 @@ mod tests {
             for gap in gaps {
                 let offset = next + gap;
                 if let Some(last) = offset_to_retire(Offset::Offset(offset), covered) {
-                    retiring.push(issuer.issue(partition, last));
+                    retiring.push(issue(last));
                 }
-                records.push((offset, issuer.issue(partition, offset)));
+                records.push((offset, issue(offset)));
                 covered = Some(offset + 1);
                 next = offset + 1;
             }
             if let Some(last) = offset_to_retire(Offset::Offset(next + trailing), covered) {
-                retiring.push(issuer.issue(partition, last));
+                retiring.push(issue(last));
             }
             drop(retiring);
 

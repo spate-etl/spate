@@ -54,6 +54,13 @@ What the framework holds you to:
   handle; the checkpointer advances the partition's watermark past the batch
   only when every clone resolves as delivered. You never track individual
   records.
+- **Issue the `AckRef` last.** An ack counts toward delivery once the pipeline
+  takes the batch that `poll` returns. If the lane panics, returns an error or
+  returns `Ok(None)` after it issued one, that batch resolves as failed. The
+  partition then commits nothing from that batch on, and the source hears of it
+  through `stalled`. A warning names the partition, unless the lane failed the
+  ack itself. Do everything that can fail first, and issue the ack when the
+  batch is ready to return.
 - **A batch may carry no payloads.** When a range of offsets holds no record
   your consumer will ever read, return a batch with no payloads whose
   `last_offset` ends the range, so the watermark can pass it. Return one only
@@ -184,7 +191,8 @@ them wherever your source resumes from instead.
   that can't pause rely on bounded-queue pushback alone, but a pausable source
   keeps memory flat under sink pressure.
 - **`stalled`** (default no-op) names the partitions whose watermark is
-  stalled behind a failed batch, such as one the sink abandoned. The runtime
+  stalled behind a failed batch, such as one the sink abandoned or one a lane
+  issued an ack for and never returned. The runtime
   calls it on each commit tick while any partition is stalled. The stall lasts
   until the partition leaves the run, when its lanes are revoked or a new
   assignment replaces them. To give a partition's input
@@ -330,13 +338,20 @@ fails before the pipeline starts.
 
 ## Testing
 
-Drive your source without a full pipeline: construct a `Checkpointer`, call
-`open` with `SourceCtx::new(cp.handle())`, poll events, poll lanes, and
-assert on committed watermarks. The bottom half of
-[`custom_operator.rs`](repo:crates/spate/examples/custom_operator.rs) does
-exactly this with the scripted source, and
+To test what your source commits, run it with
+`spate_test::passthrough_runtime`, which puts it in a pipeline that stores each
+payload unchanged. Then assert on what reached the sink and on the positions
+your `commit` received.
+
+To test what a lane returns, drive the source without a pipeline: call `open`
+with `SourceCtx::new(cp.handle())` from a `Checkpointer`, poll events, poll
+lanes and assert on the payloads. The bottom half of
+[`custom_operator.rs`](repo:crates/spate/examples/custom_operator.rs) polls the
+scripted source this way. A batch you drop without pushing it through a chain
+counts as failed, so such a test sees no commit.
+
 [Testing pipelines](../03-guides/testing-pipelines.mdx) covers the
-`spate-test` harness. To run it for real, hand it to the builder:
+`spate-test` harness. To run your source for real, hand it to the builder:
 `pipeline.sink(...)?.chains(...).run(source)`. The source stays a terminal
 generic, so no registration is needed
 ([Assembling a pipeline](../03-guides/assembling-a-pipeline.mdx)).

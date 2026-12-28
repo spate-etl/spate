@@ -751,6 +751,9 @@ where
             self.cursor = 0;
             self.pending = None;
             self.mid_batch = true;
+            // Before `relieve`, because a batch that blocks there is not fresh
+            // when it resumes.
+            batch.ack().accept();
         }
 
         // A backed-up terminal would grow without bound if we kept

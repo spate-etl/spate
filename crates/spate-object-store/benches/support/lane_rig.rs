@@ -135,6 +135,7 @@ impl Rig {
                         drained.payloads
                     )
                 });
+            batch.ack().accept_for_test();
             while let Some(payload) = batch.next_payload() {
                 // A batch that never ends trips this before it fills memory,
                 // at no cost to the release build the benches measure.
@@ -147,6 +148,7 @@ impl Rig {
         }
         drained.polls += 1;
         if let Some(mut batch) = self.lane.poll(max_records, Duration::ZERO).expect("poll") {
+            batch.ack().accept_for_test();
             while let Some(payload) = batch.next_payload() {
                 // A batch that never ends trips this before it fills memory,
                 // at no cost to the release build the benches measure.

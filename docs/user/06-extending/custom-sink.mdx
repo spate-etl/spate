@@ -148,7 +148,10 @@ Dropping a record's acknowledgment means *delivered*. That default makes
 `filter` and `flat_map` correct at no cost. It also means any component
 holding handles for data it has **not** durably written must explicitly fail
 them in its `Drop`, or teardown silently reports unwritten data as delivered and
-the watermark advances past it.
+the watermark advances past it. A panic is covered only in part: a batch fails
+if its last handle drops while a thread panics. A handle that outlives the
+panic, such as one in a queue another thread reads, still counts as delivered
+when it drops.
 
 The framework does this for its own seams: the chain's terminal stage fails
 parked chunks and partial buffers, and sink workers fail abandoned batches. If

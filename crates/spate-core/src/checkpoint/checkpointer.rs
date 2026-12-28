@@ -75,6 +75,10 @@ impl AckIssuer {
     /// Issue the acknowledgment handle for a new source poll batch whose
     /// highest covered offset is `last_offset`.
     ///
+    /// Issue it once the batch is ready to return. A handle that drops before
+    /// a chain takes the batch fails it, so the partition commits nothing from
+    /// that batch on until it is assigned again.
+    ///
     /// Wait-free: one atomic load, one unbounded send, one allocation for
     /// the batch's shared state.
     pub fn issue(&mut self, partition: PartitionId, last_offset: i64) -> AckRef {
@@ -103,8 +107,13 @@ impl AckIssuer {
 
 /// Aggregates batch resolutions into per-partition committable watermarks.
 ///
+/// A partition's watermark passes a batch once the batch resolves delivered,
+/// and stops at the first one that resolves failed. [`AckRef`] says when each
+/// happens. Here an acknowledgment drops before a chain takes its batch, so the
+/// partition stalls:
+///
 /// ```
-/// use spate_core::checkpoint::{AckStatus, Checkpointer};
+/// use spate_core::checkpoint::Checkpointer;
 /// use spate_core::record::PartitionId;
 ///
 /// let mut cp = Checkpointer::new();
@@ -113,11 +122,11 @@ impl AckIssuer {
 /// let mut issuer = cp.handle();
 ///
 /// let ack = issuer.issue(p, 99); // batch covering offsets ..=99
-/// drop(ack); // all records delivered
+/// drop(ack); // no chain took the batch, so nothing read it
 ///
 /// cp.drain();
-/// assert_eq!(cp.take_watermarks(), vec![(p, 100)]);
-/// assert_eq!(cp.take_watermarks(), vec![]); // idempotent until new acks
+/// assert_eq!(cp.take_watermarks(), vec![]);
+/// assert_eq!(cp.stalled_partitions()[0].0, p);
 /// ```
 pub struct Checkpointer {
     ack_tx: crossbeam_channel::Sender<AckMsg>,
@@ -544,6 +553,13 @@ mod tests {
         (cp, issuer)
     }
 
+    /// Issue the handle of a batch that a chain took.
+    fn accepted(issuer: &mut AckIssuer, partition: PartitionId, last_offset: i64) -> AckRef {
+        let ack = issuer.issue(partition, last_offset);
+        ack.accept();
+        ack
+    }
+
     /// The advance counters behind the drivers' pending gates: bumped by
     /// exactly the batches an advance retires, frozen by a stalled head,
     /// dropped on revoke, fresh per epoch.
@@ -551,15 +567,15 @@ mod tests {
     fn advance_counters_track_retired_batches() {
         let (mut cp, mut issuer) = checkpointer(&[P0]);
         let gate = cp.advance_handle(P0).expect("gate for a tracked partition");
-        drop(issuer.issue(P0, 9));
-        drop(issuer.issue(P0, 19));
+        drop(accepted(&mut issuer, P0, 9));
+        drop(accepted(&mut issuer, P0, 19));
         cp.drain();
         assert_eq!(cp.take_watermarks(), vec![(P0, 20)]);
         assert_eq!(gate.get(), 2, "both retired batches counted");
 
         // A failed batch stalls advancement: nothing further retires.
-        issuer.issue(P0, 29).fail();
-        drop(issuer.issue(P0, 39));
+        accepted(&mut issuer, P0, 29).fail();
+        drop(accepted(&mut issuer, P0, 39));
         cp.drain();
         assert!(cp.take_watermarks().is_empty());
         assert_eq!(gate.get(), 2, "a stalled head retires nothing");
@@ -581,12 +597,12 @@ mod tests {
         let clock = crate::clock::TestClock::frozen();
         let (mut cp, mut issuer) = checkpointer(&[P0, P1]);
         cp.set_clock(Arc::clone(&clock) as _);
-        let p0_held = issuer.issue(P0, 9);
+        let p0_held = accepted(&mut issuer, P0, 9);
         cp.drain();
         let _ = cp.take_watermarks();
         let p0_head = clock.now();
         clock.advance(std::time::Duration::from_secs(60));
-        let p1_held = issuer.issue(P1, 9);
+        let p1_held = accepted(&mut issuer, P1, 9);
         cp.drain();
         let _ = cp.take_watermarks();
         let p1_head = clock.now();
@@ -605,7 +621,7 @@ mod tests {
 
         cp.begin_epoch(&[P0, P1], 2);
         let mut issuer = cp.handle();
-        drop(issuer.issue(P0, 19));
+        drop(accepted(&mut issuer, P0, 19));
         cp.drain();
         let _ = cp.take_watermarks();
         assert_eq!(cp.oldest_head_since(), None);
@@ -622,13 +638,13 @@ mod tests {
         let clock = crate::clock::TestClock::frozen();
         let (mut cp, mut issuer) = checkpointer(&[P0, P1]);
         cp.set_clock(Arc::clone(&clock) as _);
-        let p0_held = issuer.issue(P0, 9);
-        let p0_second = issuer.issue(P0, 19);
+        let p0_held = accepted(&mut issuer, P0, 9);
+        let p0_second = accepted(&mut issuer, P0, 19);
         cp.drain();
         let _ = cp.take_watermarks();
         let p0_head = clock.now();
         clock.advance(std::time::Duration::from_secs(60));
-        let p1_held = issuer.issue(P1, 9);
+        let p1_held = accepted(&mut issuer, P1, 9);
         cp.drain();
         let _ = cp.take_watermarks();
         let p1_head = clock.now();
@@ -656,13 +672,13 @@ mod tests {
     #[test]
     fn a_late_resolution_of_another_batch_leaves_the_carried_head() {
         let (mut cp, mut issuer) = checkpointer(&[P0]);
-        let held = issuer.issue(P0, 9);
+        let held = accepted(&mut issuer, P0, 9);
         cp.drain();
         let _ = cp.take_watermarks();
         let head = cp.oldest_head_since();
         assert!(head.is_some());
         // Issued but never drained into the tracker before it is dropped.
-        let unregistered = issuer.issue(P0, 19);
+        let unregistered = accepted(&mut issuer, P0, 19);
         cp.revoke(&[P0]);
         drop(unregistered);
         cp.drain();
@@ -677,7 +693,7 @@ mod tests {
     #[test]
     fn a_dropped_tracker_with_nothing_unresolved_carries_nothing() {
         let (mut cp, mut issuer) = checkpointer(&[P0]);
-        issuer.issue(P0, 9).fail();
+        accepted(&mut issuer, P0, 9).fail();
         cp.drain();
         let _ = cp.take_watermarks();
         assert!(cp.oldest_head_since().is_some());
@@ -688,8 +704,8 @@ mod tests {
     #[test]
     fn issue_drain_take_happy_path() {
         let (mut cp, mut issuer) = checkpointer(&[P0]);
-        drop(issuer.issue(P0, 99));
-        drop(issuer.issue(P0, 199));
+        drop(accepted(&mut issuer, P0, 99));
+        drop(accepted(&mut issuer, P0, 199));
         let stats = cp.drain();
         assert_eq!(stats.applied, 2);
         assert_eq!(
@@ -706,11 +722,11 @@ mod tests {
     fn extend_epoch_adds_partitions_without_disturbing_inflight_acks() {
         let (mut cp, mut issuer) = checkpointer(&[P0]);
         // In flight on P0 before the extension...
-        let ack = issuer.issue(P0, 99);
+        let ack = accepted(&mut issuer, P0, 99);
         cp.extend_epoch(&[P1]).unwrap();
         // ...still resolves after it, because the epoch did not change.
         drop(ack);
-        drop(issuer.issue(P1, 9));
+        drop(accepted(&mut issuer, P1, 9));
         let stats = cp.drain();
         assert_eq!(stats.applied, 2);
         assert_eq!(stats.stale_epoch, 0);
@@ -733,7 +749,7 @@ mod tests {
         // inside `PartitionTracker::register`, on the controller thread,
         // naming neither this method nor the contract it broke.
         let (mut cp, mut issuer) = checkpointer(&[P0]);
-        drop(issuer.issue(P0, 9));
+        drop(accepted(&mut issuer, P0, 9));
         cp.drain();
         cp.revoke(&[P0]);
 
@@ -744,7 +760,7 @@ mod tests {
         // Rejected means unchanged. The partition is still revoked, so the
         // issuer's next batch is discarded as stale rather than registered,
         // both its registration and its resolution.
-        drop(issuer.issue(P0, 19));
+        drop(accepted(&mut issuer, P0, 19));
         let stats = cp.drain();
         assert_eq!(stats.applied, 0);
         assert_eq!(stats.stale_epoch, 2);
@@ -778,7 +794,7 @@ mod tests {
         assert_eq!(err.component, "checkpoint");
         assert!(err.reason.contains("is not above partition 2"), "{err}");
 
-        drop(issuer.issue(P1, 9));
+        drop(accepted(&mut issuer, P1, 9));
         let stats = cp.drain();
         assert_eq!(stats.applied, 0);
         assert_eq!(stats.stale_epoch, 2);
@@ -803,11 +819,11 @@ mod tests {
     #[test]
     fn take_watermarks_is_empty_until_new_progress() {
         let (mut cp, mut issuer) = checkpointer(&[P0]);
-        drop(issuer.issue(P0, 9));
+        drop(accepted(&mut issuer, P0, 9));
         cp.drain();
         assert_eq!(cp.take_watermarks(), vec![(P0, 10)]);
         assert_eq!(cp.take_watermarks(), vec![]);
-        drop(issuer.issue(P0, 19));
+        drop(accepted(&mut issuer, P0, 19));
         cp.drain();
         assert_eq!(cp.take_watermarks(), vec![(P0, 20)]);
     }
@@ -815,9 +831,9 @@ mod tests {
     #[test]
     fn out_of_order_acks_across_partitions() {
         let (mut cp, mut issuer) = checkpointer(&[P0, P1]);
-        let a0 = issuer.issue(P0, 9);
-        let a1 = issuer.issue(P0, 19);
-        let b0 = issuer.issue(P1, 99);
+        let a0 = accepted(&mut issuer, P0, 9);
+        let a1 = accepted(&mut issuer, P0, 19);
+        let b0 = accepted(&mut issuer, P1, 99);
         // P0's second batch and P1's batch resolve before P0's first.
         drop(a1);
         drop(b0);
@@ -832,10 +848,10 @@ mod tests {
     #[test]
     fn failed_batch_stalls_partition_and_reports() {
         let (mut cp, mut issuer) = checkpointer(&[P0]);
-        let bad = issuer.issue(P0, 9);
+        let bad = accepted(&mut issuer, P0, 9);
         bad.fail();
         drop(bad);
-        drop(issuer.issue(P0, 19));
+        drop(accepted(&mut issuer, P0, 19));
         cp.drain();
         assert_eq!(cp.take_watermarks(), vec![]);
         let stalled = cp.stalled_partitions();
@@ -846,7 +862,7 @@ mod tests {
     #[test]
     fn stale_epoch_acks_are_discarded() {
         let (mut cp, mut issuer) = checkpointer(&[P0]);
-        let old = issuer.issue(P0, 9);
+        let old = accepted(&mut issuer, P0, 9);
         cp.begin_epoch(&[P0], 2);
         drop(old); // resolves with epoch 1
         let stats = cp.drain();
@@ -856,7 +872,7 @@ mod tests {
         assert_eq!(cp.take_watermarks(), vec![]);
 
         // The issuer picks up the new epoch and sequences restart.
-        drop(issuer.issue(P0, 49));
+        drop(accepted(&mut issuer, P0, 49));
         let stats = cp.drain();
         assert_eq!(stats.applied, 1);
         assert_eq!(cp.take_watermarks(), vec![(P0, 50)]);
@@ -865,7 +881,7 @@ mod tests {
     #[test]
     fn revoke_mid_flight_discards_later_acks() {
         let (mut cp, mut issuer) = checkpointer(&[P0, P1]);
-        let in_flight = issuer.issue(P1, 9);
+        let in_flight = accepted(&mut issuer, P1, 9);
         cp.drain(); // registration lands first
         cp.revoke(&[P1]);
         drop(in_flight);
@@ -880,7 +896,7 @@ mod tests {
         // Issue and resolve between two drains. The resolution's
         // registration is found via the causality retry.
         let (mut cp, mut issuer) = checkpointer(&[P0]);
-        drop(issuer.issue(P0, 9));
+        drop(accepted(&mut issuer, P0, 9));
         let stats = cp.drain();
         assert_eq!(stats.applied, 1);
         assert_eq!(stats.unknown, 0);
@@ -897,7 +913,7 @@ mod tests {
                 let mut issuer = issuer.clone();
                 std::thread::spawn(move || {
                     for i in 0..100i64 {
-                        drop(issuer.issue(p, (i + 1) * 10 - 1));
+                        drop(accepted(&mut issuer, p, (i + 1) * 10 - 1));
                     }
                 })
             })
@@ -914,8 +930,8 @@ mod tests {
     #[test]
     fn pending_counts_feed_backpressure() {
         let (mut cp, mut issuer) = checkpointer(&[P0, P1]);
-        let held: Vec<_> = (0..5).map(|i| issuer.issue(P0, i)).collect();
-        drop(issuer.issue(P1, 9));
+        let held: Vec<_> = (0..5).map(|i| accepted(&mut issuer, P0, i)).collect();
+        drop(accepted(&mut issuer, P1, 9));
         cp.drain();
         assert_eq!(cp.pending(P0), 5);
         assert_eq!(cp.max_pending(), 5);
@@ -932,7 +948,7 @@ mod tests {
     #[test]
     fn pending_by_partition_lists_every_tracked_partition() {
         let (mut cp, mut issuer) = checkpointer(&[P0, P1]);
-        let held: Vec<_> = (0..3).map(|i| issuer.issue(P0, i)).collect();
+        let held: Vec<_> = (0..3).map(|i| accepted(&mut issuer, P0, i)).collect();
         cp.drain();
         assert_eq!(cp.pending_by_partition(), vec![(P0, 3), (P1, 0)]);
         assert_eq!(
@@ -1029,6 +1045,7 @@ mod proptests {
                         let next = offsets.entry(p).or_insert(0);
                         *next += 10;
                         let ack = issuer.issue(p, *next - 1);
+                        ack.accept();
                         if fail {
                             ack.fail();
                         }

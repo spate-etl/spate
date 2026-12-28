@@ -150,19 +150,30 @@ fn out_dir() -> Option<PathBuf> {
     Some(args.next().expect("--out takes a directory").into())
 }
 
-/// `git describe` of the last commit that changed what the runs build, so a
-/// recording made on a branch names a commit `main` holds.
+/// `git describe` of the last commit that changed the source of the engine or
+/// the example, so a recording made on a branch names a commit `main` holds. A
+/// commit that changes dependencies alone leaves the name as it was.
 ///
-/// Panics when a file under those paths has uncommitted changes, because no
-/// commit names that code.
+/// Panics when anything the runs build from has uncommitted changes, because
+/// no commit names that code.
 fn engine_version() -> String {
-    const BUILT: [&str; 2] = [":(top,glob)crates/*/src/**", ":(top)crates/spate/examples"];
-    let changed = git(&["status", "--porcelain", "--"], &BUILT);
+    const SOURCE: [&str; 2] = [":(top,glob)crates/*/src/**", ":(top)crates/spate/examples"];
+    const BUILD: [&str; 5] = [
+        ":(top)Cargo.lock",
+        ":(top)Cargo.toml",
+        ":(top).cargo",
+        ":(top,glob)crates/*/Cargo.toml",
+        ":(top,glob)crates/*/build.rs",
+    ];
+    let changed = git(
+        &["status", "--porcelain", "--"],
+        &[&SOURCE[..], &BUILD].concat(),
+    );
     assert!(
         changed.is_empty(),
         "commit these before recording:\n{changed}"
     );
-    let commit = git(&["log", "-1", "--format=%H", "--"], &BUILT);
+    let commit = git(&["log", "-1", "--format=%H", "--"], &SOURCE);
     git(&["describe", "--tags", "--match", "v[0-9]*"], &[&commit])
 }
 

@@ -36,7 +36,7 @@ test('the recordings were made together', () => {
   assert.deepEqual(stop, outage);
 });
 
-/** The page says that a kill repeats records and a stop that drained repeats none. */
+/** The page says that a kill repeats records and the recorded stop repeated none. */
 test('the kill repeated records, and the stop and the outage repeated none', () => {
   assert.ok(sum(load('kill'), 2) > 0);
   assert.equal(sum(load('stop'), 2), 0);

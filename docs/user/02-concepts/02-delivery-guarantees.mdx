@@ -126,7 +126,8 @@ loudly (`spate_sink_abandoned_batches_total` plus a log line) and their offsets
 are *not* committed, so they replay on restart. See
 [Graceful shutdown](../03-guides/graceful-shutdown.mdx).
 
-A stop that drains before the deadline repeats nothing after the restart:
+In this run the stop drained and committed before the deadline, so the new
+process repeated nothing:
 
 <RecordedRun scenario="stop" />
 

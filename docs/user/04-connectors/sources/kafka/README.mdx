@@ -243,9 +243,12 @@ same `group.instance.id` stops the pipeline, and the error names the id.
 
 A process that is killed and restarted under the same id gets its partitions
 back as soon as it joins. Without an id, the group keeps the dead member until
-`session.timeout.ms` passes, and the restarted process waits for its partitions
-until then. [No lease](../../feeds/kafka/README.mdx#no-lease) states the
-default.
+`session.timeout.ms` passes, and gives the restarted process no partitions until
+then. [No lease](../../feeds/kafka/README.mdx#no-lease) states the default,
+which is longer than the default `startup_timeout`. A process started again
+right after the kill therefore exits with `no partition assignment within 30s`,
+and has to be started again. Set an id, or raise `startup_timeout` above the
+session timeout, to avoid that exit.
 
 ## Security (TLS, mTLS, SASL)
 

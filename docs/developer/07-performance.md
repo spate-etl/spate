@@ -246,7 +246,7 @@ cargo xtask bench recovery
 ```
 
 Record them again after a change to how the pipeline pauses, commits, drains or starts.
-Commit the change first, because the recorder refuses uncommitted changes to the engine or the example.
+Commit the change first, because the recorder refuses uncommitted changes to the engine, the example or their dependencies.
 Run nothing else on the machine meanwhile.
 Record from `main`, or from a branch that leaves the engine and the example as they are on `main`.
 

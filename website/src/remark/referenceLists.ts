@@ -25,13 +25,10 @@ type Node = {
 
 type VFileLike = {path?: string};
 
-/** The third column's word in an entry, and what the description opens with. */
-type Shape = {third: string; opening: string};
-
-const SHAPES = new Map<string, Shape>([
-  ['Key|Type|Default|Description', {third: 'default', opening: ''}],
-  ['Metric|Type|Extra labels|Description', {third: 'labels', opening: ''}],
-  ['Metric|Type|Extra labels|As', {third: 'labels', opening: 'Same as '}],
+/** Each header that renders as a list, and its third column's word in an entry. */
+const SHAPES = new Map<string, string>([
+  ['Key|Type|Default|Description', 'default'],
+  ['Metric|Type|Extra labels|Description', 'labels'],
 ]);
 
 const text = (value: string): Node => ({type: 'text', value});
@@ -75,7 +72,7 @@ function facts(type: Node, third: Node, word: string): Node[] {
   return out;
 }
 
-function entry(row: Node, shape: Shape, file: VFileLike): Node {
+function entry(row: Node, word: string, file: VFileLike): Node {
   const cells = row.children ?? [];
   if (cells.length !== 4) {
     throw new Error(
@@ -84,13 +81,13 @@ function entry(row: Node, shape: Shape, file: VFileLike): Node {
     );
   }
   const [name, type, third, description] = cells;
-  const stated = facts(type, third, shape.third);
+  const stated = facts(type, third, word);
   return element('div', [
     element('dt', [
       element('span', wrappable(name.children!), 'reference-list__name'),
       ...(stated.length > 0 ? [text(' '), element('span', stated, 'reference-list__facts')] : []),
     ]),
-    element('dd', [...(shape.opening ? [text(shape.opening)] : []), ...wrappable(description.children!)]),
+    element('dd', wrappable(description.children!)),
   ]);
 }
 
@@ -101,8 +98,8 @@ function walk(node: Node, file: VFileLike): void {
       return;
     }
     const [head, ...rows] = child.children!;
-    const shape = SHAPES.get(head.children!.map((cell) => plain(cell).trim()).join('|'));
-    if (shape) node.children![i] = element('dl', rows.map((row) => entry(row, shape, file)), 'reference-list');
+    const word = SHAPES.get(head.children!.map((cell) => plain(cell).trim()).join('|'));
+    if (word) node.children![i] = element('dl', rows.map((row) => entry(row, word, file)), 'reference-list');
   });
 }
 

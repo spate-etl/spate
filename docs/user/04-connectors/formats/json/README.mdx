@@ -152,7 +152,7 @@ let keyed = KafkaFormatEncoder::new(json.encoder::<Owned<Order>>()?).with_key_fn
 let encoder = sink.encoder_with(keyed);
 ```
 
-The [Kafka sink page](../../sinks/kafka/README.mdx#keys-headers-tombstones)
+The [Kafka sink page](../../sinks/kafka/README.mdx#keys-headers-and-tombstones)
 covers keys and headers.
 
 A sink's [`encoder:` block](../../../07-reference/configuration.mdx#encoder)

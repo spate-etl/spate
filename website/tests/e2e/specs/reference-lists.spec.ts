@@ -9,7 +9,7 @@ test('an option states its type and default on one line and its description belo
   const list = page.locator('dl.reference-list').first();
   const entry = list.locator('> div').filter({has: page.locator('dt code', {hasText: /^delivery_timeout$/})});
   await expect(entry.locator('dt')).toHaveText('delivery_timeout duration, default 30s');
-  await expect(entry.locator('dd')).toContainText('the bound on how long a batch write awaits');
+  await expect(entry.locator('dd')).toContainText('How long the sink waits for the brokers to confirm a message');
 
   const box = async (selector: string) => (await entry.locator(selector).boundingBox())!;
   const [name, facts, description] = [await box('.reference-list__name'), await box('.reference-list__facts'), await box('dd')];
@@ -46,7 +46,7 @@ test('a long metric name at 320px stays inline and wraps only after an underscor
   await page.setViewportSize(REFLOW);
   await gotoRoute(page, 'kafkaFeed', colorMode);
   const entry = page.locator('dl.reference-list > div', {hasText: 'spate_kafka_feed_rx_responses_total'}).first();
-  await expect(entry.locator('dd')).toHaveText('Same as spate_kafka_source_rx_responses_total');
+  await expect(entry.locator('dd')).toHaveText('Responses received from brokers.');
   await expect(page.locator('dl.reference-list pre')).toHaveCount(0);
 
   // Each run of text between two break points sits on one line. The name is at

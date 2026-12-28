@@ -199,13 +199,11 @@ lists the framework's keys.
 - The sink ignores the framework's batch dedup token. Kafka has no server-side
   window to hand it to.
 
-Consumers of the output topic have to tolerate duplicates, for example by
-keying idempotent handling on a payload identity, or by compacting the topic on
-the message key.
-[How a batch becomes durable](https://spate.kainth.dev/docs/user/connectors/sinks/kafka#how-a-batch-becomes-durable)
-and
-[Delivery semantics](https://spate.kainth.dev/docs/user/connectors/sinks/kafka#delivery-semantics)
-on the sink page cover each case.
+Consumers of the output topic have to tolerate duplicates, for example by keying
+idempotent handling on a payload identity, or by compacting the topic on the
+message key. The
+[Delivery section](https://spate.kainth.dev/docs/user/connectors/sinks/kafka#delivery)
+of the sink page covers each case.
 
 ### Keys and message size
 
@@ -294,24 +292,22 @@ says how to create each topic.
   cap goes there without being read. So does a message whose key is not UTF-8,
   since it names no unit.
 
-A write that fails transiently is sent again after a backoff from 200 ms up to
-5 s while the worker still owns its partition, and only its own partition waits
+A write that fails transiently is sent again after a backoff from 200 ms up to 5
+s while the worker still owns its partition, and only its own partition waits
 for it. Each wait is drawn at random between 80% and 100% of its step, so writes
 that fail together are sent again apart. A partition whose client librdkafka
 leaves on a broker that does not lead it stops the feed after
-`misplaced_partition_timeout`.
-[How a unit finishes](https://spate.kainth.dev/docs/user/connectors/feeds/kafka#how-a-unit-finishes)
-and
-[Counting deliveries](https://spate.kainth.dev/docs/user/connectors/feeds/kafka#counting-deliveries)
-cover each case.
+`misplaced_partition_timeout`. The
+[Delivery section](https://spate.kainth.dev/docs/user/connectors/feeds/kafka#delivery)
+of the feed page says when a unit is read again and when one is lost.
 
 ### Pairs with
 
 - The S3 source reads its work units from a feed, and fails at start when the
   pipeline has no `feed:` section.
 - A process that only publishes, such as a lister run, builds a
-  `KafkaFeedPublisher` from the same config and store. It joins no group and records no
-  attempts, so it takes no partition from the workers.
+  `KafkaFeedPublisher` from the same config and store. It joins no group and
+  records no attempts, so it takes no partition from the workers.
 - A job is bounded when its `feed:` section names a `location`. Its workers read
   the group's lag on the work and retry topics as the feed's depth, and the job
   can end only once that depth reads zero over the settling window. If the
@@ -321,7 +317,7 @@ cover each case.
   give each bounded job fresh work, retry, dead-letter and attempt topics.
 
 [Ending a bounded job](https://spate.kainth.dev/docs/user/connectors/feeds/kafka#ending-a-bounded-job)
-covers the depth reads, and the
+says what holds a job open, and the
 [S3 source page](https://spate.kainth.dev/docs/user/connectors/sources/s3#how-a-bounded-job-ends)
 states when a worker ends the job.
 
@@ -347,7 +343,7 @@ states when a worker ends the job.
   starts: the attempt topic compacted and nothing else, the other three not
   compacted, and the work topic with `message.timestamp.type=LogAppendTime`.
   See
-  [Startup checks](https://spate.kainth.dev/docs/user/connectors/feeds/kafka#startup-checks).
+  [Topics](https://spate.kainth.dev/docs/user/connectors/feeds/kafka#topics).
 - Each partition of the feed's work and retry topics is read by one worker at a
   time, so the larger of the two partition counts bounds how many workers read
   at once. If the counts differ and any worker sets a non-empty `client.rack`,
@@ -387,9 +383,10 @@ release is not a breaking change here.
   — every source key, authentication, delivery, tuning, errors and the metric
   families.
 - [Kafka sink page](https://spate.kainth.dev/docs/user/connectors/sinks/kafka)
-  — every sink key, error classes, keys and tombstones, and the metric families.
+  — every sink key, delivery, keys and tombstones, tuning, errors and the metric
+  families.
 - [Kafka feed page](https://spate.kainth.dev/docs/user/connectors/feeds/kafka)
-  — topics, startup checks, attempt counting, stopping and the metric families.
+  — topics, permissions, delivery, bounded jobs, errors and the metric families.
 - [API documentation on docs.rs](https://docs.rs/spate-kafka) — the source, the
   sink and the feed, and their configuration types.
 - [`kafka_avro_to_clickhouse.rs`](https://github.com/spate-etl/spate/blob/main/crates/spate/examples/kafka_avro_to_clickhouse.rs)

@@ -20,11 +20,10 @@ const MANIFEST: &str = "Cargo.toml";
 
 /// Every file holding an install snippet. A snippet anywhere else fails
 /// `check` with instructions to extend this list.
-const SNIPPET_FILES: [&str; 4] = [
+const SNIPPET_FILES: [&str; 3] = [
     "README.md",
     "crates/spate/README.md",
     "docs/user/01-getting-started/01-installation.mdx",
-    "docs/user/04-connectors/_securing-kafka.mdx",
 ];
 
 /// The tracked files `check` scans for snippet-shaped lines.

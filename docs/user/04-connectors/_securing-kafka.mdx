@@ -1,116 +1,16 @@
 {/*
-  Shared partial: Kafka TLS/mTLS/SASL configuration. Imported by the Kafka
-  source, sink and feed pages so the identical security matrix lives in one
-  place. The generic security model lives in
-  03-guides/securing-connections.mdx, which links here. Relative links below
+  Shared partial: the body of the Authentication section on the Kafka source,
+  sink and feed pages. State only what is true of all three. What a rejected
+  login does differs, so each page says it in Troubleshooting. Relative links
   resolve from this file's location (04-connectors/).
 */}
 
-The bundled librdkafka is built **without TLS/SASL by default**, so connecting
-to a secured cluster needs the opt-in **`kafka-tls`** feature. The feature
-builds OpenSSL from vendored sources, which adds to the
-[toolchain requirements](../01-getting-started/01-installation.mdx#toolchain-requirements).
-Once enabled, every security property is set in the `rdkafka:` map of the
-[`kafka` store](./sources/kafka/README.mdx#store-settings) the section names,
-and the configuration is identical for every Kafka connector. A private CA can
-also go in the store's typed `tls.root_ca` key. A component's own `rdkafka:`
-refuses security properties. The store's map takes them, except the four CA
-keys listed below while `tls.root_ca` is set. Setting any security property or
-`tls.root_ca` **without** the feature fails fast at config load with an
-actionable message rather than an obscure runtime error. Every `rdkafka:` value
-renders `<redacted>` in the config's `Debug` output; the keys stay visible.
+TLS and SASL need the `kafka-tls` feature. Without it, the pipeline refuses
+`tls.root_ca` and every security property at startup.
+[Toolchain requirements](../01-getting-started/01-installation.mdx#toolchain-requirements)
+lists what the build needs.
 
-```toml
-# Cargo.toml
-spate = { version = "0.6", features = ["kafka-tls"] }   # implies "kafka"
-```
-
-### TLS (server authentication only)
-
-Encrypt the connection and verify the broker's certificate against a CA, the
-minimum for a cluster that terminates TLS but authenticates clients by SASL (or
-not at all):
-
-```yaml
-stores:
-  cluster:
-    kafka:
-      brokers: kafka-1:9093
-      rdkafka:
-        security.protocol: ssl
-      tls:
-        root_ca: /etc/kafka/ca.pem   # omit to use the system trust store alone
-```
-
-`tls.root_ca` names a PEM file of CA certificates the connector trusts in
-addition to the system roots, as the S3, SQS and ClickHouse connectors do. It
-needs `security.protocol` set to `ssl` or `sasl_ssl` in the store's `rdkafka:`,
-and a store that sets it with any other protocol, or none, is refused at load.
-The connector reads the system roots and the file when the source opens, and
-when the sink, the feed and the feed publisher are built or connect. It passes
-both to librdkafka as `ssl.ca.pem`. A file it cannot read, or one that holds no
-certificate, fails that step with an error at the store's key, such as
-`stores.cluster.kafka.tls.root_ca`.
-
-With `tls.root_ca` set, the system roots come from the system trust store the
-other connectors read, where `SSL_CERT_FILE` and `SSL_CERT_DIR` replace the
-platform's. Without it, librdkafka finds the system roots through OpenSSL as
-described below, so the two sets can differ.
-
-While `tls.root_ca` is set, the store's `rdkafka:` may not hold
-`ssl.ca.location`, `ssl.ca.pem`, `ssl.ca.certificate.stores` or
-`enable.ssl.certificate.verification`. To trust a CA in a hashed certificate
-directory, leave `tls.root_ca` unset and name the directory in
-`ssl.ca.location`.
-
-Without `tls.root_ca`, `ssl.ca.location` or `ssl.ca.pem`, the CA default
-depends on which OpenSSL the build links:
-
-- **Vendored OpenSSL**, the `kafka-tls` default: the connector sets
-  `ssl.ca.location: probe`. On Linux and BSD, librdkafka then loads the first
-  standard CA location it finds, such as `/etc/ssl/certs/ca-certificates.crt`.
-  When that location is a bundle file, librdkafka reads no other, and a CA
-  installed only in a hashed certificate directory is not trusted; set
-  `ssl.ca.location` to that directory. The hashed directory `/etc/ssl/certs`
-  is itself on the probe list. When no standard location exists, librdkafka
-  falls back to the vendored OpenSSL's default verify paths under
-  `/usr/local/ssl`.
-- **System OpenSSL**, built with `OPENSSL_NO_VENDOR=1`: the connector leaves
-  the key unset and librdkafka's native default applies. On Linux and BSD that
-  is the system OpenSSL's default verify paths, including its hashed
-  certificate directory, unless librdkafka links libcrypto statically, in
-  which case it probes as above.
-
-If `SSL_CERT_FILE` or `SSL_CERT_DIR` is set, the connector leaves the key unset
-in either build. On macOS, librdkafka applies `probe` itself and does not read
-the Keychain. On Windows, it reads the system certificate store.
-
-### mTLS (client-certificate authentication)
-
-Add the client certificate and its private key; the broker authenticates the
-pipeline by certificate instead of (or alongside) SASL:
-
-```yaml
-stores:
-  cluster:
-    kafka:
-      brokers: kafka-1:9093
-      rdkafka:
-        security.protocol: ssl
-        ssl.certificate.location: /etc/kafka/client.pem
-        ssl.key.location: /etc/kafka/client.key
-        ssl.key.password: "${KAFKA_KEY_PASSWORD}"   # only if the key is encrypted
-      tls:
-        root_ca: /etc/kafka/ca.pem
-```
-
-A PKCS#12 keystore works too (`ssl.keystore.location` + `ssl.keystore.password`)
-if you prefer a single bundle to separate PEM files.
-
-### SASL SCRAM or PLAIN over TLS
-
-Username/password authentication carried inside the TLS tunnel. Use `sasl_ssl`
-and never `sasl_plaintext`, which sends credentials in the clear:
+This store uses SASL over TLS:
 
 ```yaml
 stores:
@@ -119,88 +19,38 @@ stores:
       brokers: kafka-1:9093
       rdkafka:
         security.protocol: sasl_ssl
-        sasl.mechanism: SCRAM-SHA-256          # or SCRAM-SHA-512, or PLAIN
+        sasl.mechanism: SCRAM-SHA-256
         sasl.username: "${KAFKA_USER}"
         sasl.password: "${KAFKA_PASSWORD}"
       tls:
-        root_ca: /etc/kafka/ca.pem             # for the TLS side of sasl_ssl
+        root_ca: /etc/kafka/ca.pem
 ```
 
-A store with a non-empty `sasl.password` and
-`security.protocol: sasl_plaintext`, the protocol in any letter case, loads.
-Each component that reads the store logs one warning when its client is built:
-the source from `open`, and the sink, the feed and the feed publisher when they
-are built or connect. The warning names the store's position:
+| Method | Properties to set in the store |
+|---|---|
+| TLS only | `security.protocol: ssl` |
+| Client certificate (mTLS) | `security.protocol: ssl`, `ssl.certificate.location`, `ssl.key.location`, and `ssl.key.password` if the key is encrypted |
+| SASL | `security.protocol: sasl_ssl`, `sasl.username`, `sasl.password`, and `sasl.mechanism` set to `PLAIN`, `SCRAM-SHA-256` or `SCRAM-SHA-512` |
 
-```text
-stores.cluster.kafka.rdkafka."sasl.password": rdkafka."security.protocol" is sasl_plaintext; the credential is sent without TLS
-```
+Do not use `sasl_plaintext`, because it sends the password without encryption.
+Kerberos and OAuth are not supported.
 
-For a store built in code, the line starts `kafka.rdkafka."sasl.password"`.
+If a private CA signed the broker certificate, set `tls.root_ca`. It needs
+`security.protocol` set to `ssl` or `sasl_ssl`. Spate then trusts the CAs in the
+file and the system certificates.
 
-Set `sasl.mechanism`: it defaults to `GSSAPI` (Kerberos), which the feature does
-not compile in. A client configured with `GSSAPI` fails at startup with
-`No provider for SASL mechanism GSSAPI`.
+Without `tls.root_ca`, the client reads these CA files:
 
-`OAUTHBEARER` has no production token source: the OIDC method is not compiled
-in, and the connector registers no token-refresh callback. With the default
-method, a client never connects to a broker and raises no authentication error.
-The source fails once `startup_timeout` passes; the sink retries as it would
-through a broker outage. librdkafka's unsecured token handler
-(`enable.sasl.oauthbearer.unsecure.jwt`) does connect, and is for development
-and testing only.
+- **Linux and BSD:** the first standard location that exists, such as
+  `/etc/ssl/certs/ca-certificates.crt`. If `SSL_CERT_FILE` or `SSL_CERT_DIR` is
+  set, the client reads that location instead. A build with
+  `OPENSSL_NO_VENDOR=1` reads the default locations of the system OpenSSL.
+- **macOS:** the first standard location that exists. The client does not read
+  the Keychain.
+- **Windows:** the system certificate store.
 
-### When authentication or TLS fails
+To trust the CAs in a directory of hashed certificates, set `ssl.ca.location` to
+the directory and leave `tls.root_ca` unset.
 
-The source fails at once on a SASL authentication failure or a rejected TLS
-handshake, and the exit report carries the reason. A rejected handshake is one
-of:
-
-- a broker certificate the client fails to verify. The reason reads
-  `certificate verify failed` whether the CA is untrusted, the name does not
-  match or the certificate has expired by the client's clock. librdkafka's
-  text then says to check `ssl.ca.location`. With `tls.root_ca` set, add the
-  issuing CA to that file or to the system trust store instead.
-- a TLS alert listed in `spate::error::TLS_REJECTION_ALERTS`, with which the
-  broker rejects the handshake. The reason carries the alert's name and
-  number, such as `handshake failure` (`SSL alert number 40`), which a TLS 1.2
-  broker sends for a missing client certificate or no cipher suite in common,
-  `unknown ca` (48), `protocol version` (70) or, under TLS 1.3,
-  `certificate required` (116).
-
-A rejection by any broker the source connects to fails it. Any other TLS
-failure, such as a connection reset or closed during the handshake, a
-malformed message or an `internal error` alert (80), is retryable. So is a
-connection that drops or times out during the SASL mechanism handshake, before
-the broker has answered the login.
-`startup_timeout` bounds the wait for a first partition assignment. If the
-group has taken the join by then and no start position is failing,
-`assignment_timeout` bounds that wait. It also bounds the wait after an
-assignment is lost. Either ends in a `no partition assignment` error that also
-names the last consumer error, such as a refused connection, and how long ago
-it arrived.
-
-The sink sees both failures as timed-out deliveries. A timed-out delivery is
-fatal when it follows a rejection by a broker the sink connects to, a SASL
-authentication failure or a rejected handshake as listed above, by at most
-`delivery_timeout` + 35s + `reconnect.backoff.max.ms` (10s by default). This
-holds for a delivery bound for any broker. The batch fails once
-`delivery_timeout` passes, and the pipeline fails once
-`checkpoint.stalled_fail_after` elapses. On a
-[seeded S3 run](./sources/s3/README.mdx#a-run-on-a-seeded-feed) the source fails
-each unit in the batch back to its feed. The `sink write failed` warning names
-how long ago the rejection arrived and librdkafka's text, such as
-`a broker rejected the connection 33.5300315s ago: … Invalid username or password`.
-`/readyz` reports not ready once the shard's breaker opens. A shard that no
-write has reached for 30 seconds is probed instead, and the `sink probe failed`
-warning carries the same text.
-
-Any other timed-out delivery is retryable. Under the default
-[`retry` settings](../07-reference/configuration.mdx#sink-pool) the pipeline
-then keeps running with nothing written, and `/readyz` reports not ready.
-
-Keep secrets out of the file with
-[interpolation](../03-guides/configuring-pipelines.mdx#environment-interpolation);
-`${VAR}` and `${file:/path}` are substituted before parsing. See
-[Securing connections](../03-guides/securing-connections.mdx) for the generic
-model.
+[Securing connections](../03-guides/securing-connections.mdx) shows how to keep
+passwords out of the file.

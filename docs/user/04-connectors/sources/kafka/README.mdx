@@ -4,6 +4,8 @@ description: "The Kafka source reads one topic as a consumer group member, with 
 
 # Kafka source
 
+import SecuringKafka from '../../_securing-kafka.mdx';
+
 The Kafka source reads records from one Kafka topic as a member of a consumer
 group.
 
@@ -90,37 +92,7 @@ Spate controls these properties and refuses them at startup:
 
 ## Authentication
 
-TLS and SASL need the `kafka-tls` feature.
-This store uses SASL over TLS:
-
-```yaml
-stores:
-  cluster:
-    kafka:
-      brokers: kafka-1:9093
-      rdkafka:
-        security.protocol: sasl_ssl
-        sasl.mechanism: SCRAM-SHA-256
-        sasl.username: "${KAFKA_USER}"
-        sasl.password: "${KAFKA_PASSWORD}"
-      tls:
-        root_ca: /etc/kafka/ca.pem
-```
-
-| Method | Properties to set in the store |
-|---|---|
-| TLS only | `security.protocol: ssl` |
-| Client certificate (mTLS) | `security.protocol: ssl`, `ssl.certificate.location`, `ssl.key.location` |
-| SASL | `security.protocol: sasl_ssl`, `sasl.username`, `sasl.password`, and `sasl.mechanism` set to `PLAIN`, `SCRAM-SHA-256` or `SCRAM-SHA-512` |
-
-If a private CA signed the broker certificate, set `tls.root_ca`.
-Do not use `sasl_plaintext`, because it sends the password without encryption.
-Kerberos and OAuth are not supported.
-
-[Securing connections](../../../03-guides/securing-connections.mdx) shows how to
-keep passwords out of the file. The
-[security section of the Kafka sink](../../sinks/kafka/README.mdx#security-tls-mtls-sasl)
-lists the CA files that the client reads, and it applies to the source too.
+<SecuringKafka />
 
 ## Delivery
 

@@ -150,7 +150,7 @@ Content that would be identical on several pages lives once, and the other pages
 - **Identical prose on several pages is an MDX partial**, a file named `_name.mdx`.
   Docusaurus does not render a file with that prefix as a page.
   Import it with `import X from '…/_name.mdx'` and render it as `<X />`.
-  `04-connectors/_securing-kafka.mdx` is the worked case: the one Kafka TLS and SASL matrix, imported by the Kafka source, sink and feed pages.
+  `04-connectors/_securing-kafka.mdx` is the worked case: the one Kafka Authentication text, imported by the Kafka source, sink and feed pages.
   A relative link inside a partial resolves from the partial's own location.
   A partial sits at the same position in every page that renders it.
 
@@ -347,7 +347,6 @@ A table under one of these headers renders as a list, with the name, type and de
 
 - `Key`, `Type`, `Default`, `Description`
 - `Metric`, `Type`, `Extra labels`, `Description`
-- `Metric`, `Type`, `Extra labels`, `As`, for a metric that mirrors another
 
 Write the header word for word, because any other header renders as a table.
 Prose around it says "listed", and never "the table".

@@ -260,8 +260,8 @@ session timeout takes its partitions back without this wait.
 
 A static member that is new to the group still fails at `startup_timeout`. The
 group does not tell such a member that it took the join until it assigns
-partitions. If the group's other members can take longer than `startup_timeout`
-to drain, raise it.
+partitions. If the group's other members can take longer than that to drain,
+raise `startup_timeout`.
 
 ## Security (TLS, mTLS, SASL)
 

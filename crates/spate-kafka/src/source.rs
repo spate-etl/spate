@@ -206,8 +206,9 @@ enum BrokerCall {
 }
 
 /// Since when the source has been without an assignment, and what it waits
-/// after. `startup_timeout` governs while `cause` is `None`, which is before the
-/// group has taken the first join. `assignment_timeout` governs once it is set.
+/// after. `startup_timeout` governs while `cause` is `None`, and
+/// `assignment_timeout` once it is set. That is after a loss, or once a first
+/// join the group has taken outlasts `startup_timeout`.
 struct AssignmentWait {
     since: Instant,
     cause: Option<String>,

@@ -939,6 +939,47 @@ fn an_assignment_on_another_topic_stops_the_feed() {
     drop(leader);
 }
 
+/// Pins that the feed stops when its consumer, and when its attempt
+/// follower, reads a partition from a broker that does not lead it for
+/// longer than `misplaced_partition_timeout`. The mock sends their fetches to
+/// a follower though neither client names a rack.
+#[test]
+fn a_partition_read_off_its_leader_stops_the_feed() {
+    for (topic, client) in [
+        (WORK, "the feed's consumer"),
+        (ATTEMPT, "the attempt follower"),
+    ] {
+        let cluster = MockKafka::with_brokers(2);
+        for name in [WORK, RETRY, DEAD] {
+            cluster.create_topic(name, 1, 2).expect("create topic");
+        }
+        cluster
+            .create_topic(ATTEMPT, ATTEMPT_PARTITIONS, 2)
+            .expect("create topic");
+        cluster.partition_leader(topic, 0, Some(1)).unwrap();
+        cluster.partition_follower(topic, 0, 2).unwrap();
+        let group = spate_test::unique_name("off-leader");
+        let yaml = feed_yaml(&cluster.bootstrap_servers(), &group, "", "").replace(
+            "statistics_interval: 0s",
+            "statistics_interval: 100ms\n    misplaced_partition_timeout: 300ms",
+        );
+        let worker = direct(&yaml);
+        let mut error = None;
+        wait_until(HANG, "the feed stops on the partition", || {
+            error = worker.feed.receive(1).err();
+            error
+                .as_ref()
+                .is_some_and(|e| e.kind() == FeedErrorKind::Fatal)
+        });
+        let reason = error.unwrap().reason().to_owned();
+        let expected = format!(
+            "{client}: partition 0 of {topic:?} has been fetched from broker 2, which does not \
+             lead it (broker 1 does), for "
+        );
+        assert!(reason.starts_with(&expected), "{reason}");
+    }
+}
+
 /// A message at offset `i64::MAX`, the top of the offset range, stops the
 /// feed before it is delivered: no position exists to commit past it. The
 /// unit read in the same fetch before it is not handed out either.

@@ -145,6 +145,13 @@ impl Parked {
         })
     }
 
+    /// Whether a due unit of `tp` waits to be read back.
+    pub(crate) fn has_due(&self, tp: &Tp) -> bool {
+        self.units
+            .get(tp)
+            .is_some_and(|units| units.values().any(|u| u.due))
+    }
+
     /// Keep only the units `keep` answers true for, by partition and
     /// receipt.
     pub(crate) fn retain(&mut self, mut keep: impl FnMut(&Tp, Receipt) -> bool) {

@@ -40,7 +40,10 @@ const PUBLISHER_ROLES: [FeedRole; 3] = [FeedRole::Admin, FeedRole::Reader, FeedR
 /// A credential a broker rejects, or a TLS handshake either side rejects,
 /// after connecting, or a fatal producer error such as a refused idempotent
 /// producer id, stops the handle with the reason, and every later publish
-/// fails with it. Dropping the handle reports each publish it has not
+/// fails with it. So does a partition its producer keeps writing through a
+/// broker that does not lead it, for longer than
+/// [`misplaced_partition_timeout`](KafkaFeedConfig::misplaced_partition_timeout).
+/// Dropping the handle reports each publish it has not
 /// confirmed to its caller as retryable; a unit published again after a
 /// retryable rejection can reach the work topic twice.
 pub struct KafkaFeedPublisher {
@@ -64,8 +67,8 @@ impl KafkaFeedPublisher {
     /// a worker refuses. It accepts a store property that only a worker's
     /// consumers own, such as `group.id`, and a worker refuses that store. Its
     /// writes use the store, `topic`, `delivery_timeout`,
-    /// `statistics_interval` and the `rdkafka` passthrough; the other
-    /// three topic names serve its checks. Connecting runs the checks
+    /// `statistics_interval`, `misplaced_partition_timeout` and the `rdkafka`
+    /// passthrough; the other three topic names serve its checks. Connecting runs the checks
     /// [`KafkaFeed::connect`](super::KafkaFeed::connect) runs, on the runtime
     /// `io`, in at most 30 seconds, then builds the producer.
     ///

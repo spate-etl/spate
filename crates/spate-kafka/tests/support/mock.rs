@@ -149,6 +149,17 @@ impl MockKafka {
         self.cluster().partition_leader(topic, partition, broker_id)
     }
 
+    /// See [`MockCluster::partition_follower`].
+    pub(crate) fn partition_follower(
+        &self,
+        topic: &str,
+        partition: i32,
+        broker_id: i32,
+    ) -> KafkaResult<()> {
+        self.cluster()
+            .partition_follower(topic, partition, broker_id)
+    }
+
     /// See [`MockCluster::broker_down`].
     pub(crate) fn broker_down(&self, broker_id: i32) -> KafkaResult<()> {
         self.cluster().broker_down(broker_id)

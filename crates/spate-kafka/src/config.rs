@@ -123,7 +123,7 @@ fn default_assignment_timeout() -> Duration {
     Duration::from_mins(5)
 }
 
-fn default_misplaced_partition_timeout() -> Duration {
+pub(crate) fn default_misplaced_partition_timeout() -> Duration {
     Duration::from_mins(1)
 }
 

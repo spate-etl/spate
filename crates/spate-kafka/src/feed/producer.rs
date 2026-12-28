@@ -2,13 +2,14 @@
 //! the feed's families, and librdkafka's errors.
 
 use super::Core;
+use super::leader::LeaderCheck;
 use super::write::{Failure, Write};
 use crate::client::{Hooks, ProducerHooks, SpateContext, log_error};
 use rdkafka::message::DeliveryResult;
 use rdkafka::statistics::Statistics;
 use spate_core::error::{REPLY_TEXT_MAX_CHARS, cut_to};
 use spate_core::feed::{FeedError, FeedErrorKind};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// The context the feed's producer runs under.
 pub(crate) type FeedProducerContext = SpateContext<FeedProducerHooks>;
@@ -18,17 +19,27 @@ pub(crate) type FeedProducerContext = SpateContext<FeedProducerHooks>;
 #[derive(Debug)]
 pub(crate) struct FeedProducerHooks {
     core: Arc<Core>,
+    /// Follows the feed's topics for a partition left off its leader. Locked
+    /// because the poll thread and a flush can each serve a snapshot.
+    leaders: Mutex<LeaderCheck>,
 }
 
 impl FeedProducerHooks {
     pub(crate) fn new(core: Arc<Core>) -> FeedProducerHooks {
-        FeedProducerHooks { core }
+        let leaders = Mutex::new(LeaderCheck::producer(&core, core.write_limit));
+        FeedProducerHooks { core, leaders }
     }
 }
 
 impl Hooks for FeedProducerHooks {
+    /// Translate the snapshot, and stop the feed on a partition left off its
+    /// leader, written to or not: its next write could not succeed.
     fn stats(&self, statistics: Statistics) {
         self.core.publish_producer_stats(&statistics);
+        let stuck = super::slot(&self.leaders).stuck(&statistics, |_, _| true);
+        if let Some(error) = stuck {
+            self.core.latch_running(error);
+        }
     }
 
     /// Log the error, and stop the feed on a fatal producer error or a

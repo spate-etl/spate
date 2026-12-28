@@ -128,6 +128,7 @@ use crate::epoch::{
 use crate::error::{StartFailure, classify_start_error};
 use crate::lane::{KafkaLane, Report, Shared};
 use crate::metrics::KafkaConsumerStatsMetrics;
+use crate::misplaced::LeaderWatch;
 use rdkafka::consumer::{BaseConsumer, Consumer};
 use rdkafka::error::{KafkaError, KafkaResult, RDKafkaErrorCode};
 use rdkafka::message::Message;
@@ -162,11 +163,6 @@ const COMMIT_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long an offer whose start could not be settled waits for its next
 /// attempt. Without a pace every poll repeats a blocking broker round trip.
 const START_RETRY_PACE: Duration = Duration::from_secs(1);
-
-/// Consecutive statistics snapshots that must show a partition off its leader
-/// before `misplaced_partition_timeout` can end the run, so a long
-/// `statistics_interval` cannot end it on two samples.
-const MIN_MISPLACED_SNAPSHOTS: u32 = 3;
 
 /// How long after the runtime pauses a lane, with no poll of its partition
 /// since, the partition is paused at the client. A client pause drops the
@@ -258,9 +254,8 @@ struct Member {
     /// paused at the client yet. Only the runtime's resume resumes a landed
     /// one.
     engine_paused: FastMap<i32, EnginePause>,
-    /// Owned partitions the latest statistics showed fetched from a broker
-    /// other than their leader.
-    misplaced: FastMap<i32, Misplaced>,
+    /// Follows this consumer's partitions for one left off its leader.
+    leaders: LeaderWatch,
     /// The generation [`Member::group_generation`] reads in place of the
     /// client's, since a unit test's consumer never joins a group.
     #[cfg(test)]
@@ -400,9 +395,6 @@ pub struct KafkaSource {
     /// by every consumer it accepts. Set from the client configuration at
     /// `open`.
     lookup_timeout: Duration,
-    /// `misplaced_partition_timeout`, or zero when `client.rack` lets the
-    /// brokers send fetches to a follower. Set at `open`.
-    misplaced_limit: Duration,
     /// The clock the assignment windows, the hold, the accept's lookup and
     /// commit bounds, the error's age and the wait before a client pause read.
     clock: SyncClock,
@@ -567,7 +559,6 @@ impl KafkaSource {
             last_consumer_error: None,
             main_queue_rewinds: 0,
             lookup_timeout: crate::client::COMMITTED_LOOKUP_MAX,
-            misplaced_limit: Duration::ZERO,
             clock: SyncClock::system(),
             client_pause_due: None,
             client_pause_warn: RateLimit::hot_path(),
@@ -1515,14 +1506,7 @@ impl KafkaSource {
     fn publish_stats(&mut self) -> Result<(), SourceError> {
         let reads_committed = self.config.reads_committed();
         for (k, member) in self.members.iter_mut().enumerate() {
-            let Some(mut stats) = member
-                .consumer
-                .context()
-                .stats
-                .lock()
-                .expect("stats lock")
-                .take()
-            else {
+            let Some(mut stats) = member.consumer.context().take_stats() else {
                 continue;
             };
             fill_lag(
@@ -1540,14 +1524,14 @@ impl KafkaSource {
             if let Some(stats_metrics) = member.stats.as_mut() {
                 stats_metrics.update(&stats, &self.config.topic, &owned);
             }
-            if let Some(stuck) = track_misplaced(
-                &mut member.misplaced,
-                &stats,
-                &self.config.topic,
-                &owned,
-                self.misplaced_limit,
-            ) {
-                return Err(SourceError::fatal(stuck.reason(k, &self.config.topic)));
+            let topic = &self.config.topic;
+            let held = |p| crate::metrics::is_owned(&owned, p);
+            if let Some(stuck) = member.leaders.check(&stats, topic, held) {
+                return Err(SourceError::fatal(format!(
+                    "consumer {k}: {}, so the partition is not being consumed, and a restart \
+                     resumes it from its committed offset",
+                    stuck.describe(topic, "fetched from")
+                )));
             }
         }
         Ok(())
@@ -2039,108 +2023,6 @@ fn assignment_deadline_error(
     })
 }
 
-/// A run of statistics snapshots in which one owned partition was fetched
-/// from a broker other than its leader.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Misplaced {
-    /// The `ts` of the run's first snapshot, in microseconds. librdkafka reads
-    /// it from a monotonic clock on Linux and from the wall clock on macOS.
-    since_ts: i64,
-    snapshots: u32,
-}
-
-/// A partition that stayed off its leader past the limit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct StuckPartition {
-    partition: i32,
-    broker: i32,
-    leader: i32,
-    elapsed: Duration,
-    snapshots: u32,
-}
-
-impl StuckPartition {
-    fn reason(&self, consumer: usize, topic: &str) -> String {
-        let StuckPartition {
-            partition,
-            broker,
-            leader,
-            elapsed,
-            snapshots,
-        } = self;
-        format!(
-            "consumer {consumer}: partition {partition} of {topic:?} has been fetched from \
-             broker {broker}, which does not lead it (broker {leader} does), for {elapsed:?} \
-             across {snapshots} statistics snapshots; the client does not move it back, so \
-             the partition is not being consumed, and a restart resumes it from its \
-             committed offset"
-        )
-    }
-}
-
-/// Follow each owned partition's broker and leader across statistics
-/// snapshots, and return one that has been fetched from a broker other than
-/// its leader for longer than `limit` and for at least
-/// [`MIN_MISPLACED_SNAPSHOTS`] snapshots. A zero `limit` turns the check off.
-///
-/// librdkafka can leave a partition on a broker that no longer leads it,
-/// where every fetch fails with `NOT_LEADER_OR_FOLLOWER` and nothing moves it
-/// back (confluentinc/librdkafka#5629).
-///
-/// Time is read from the snapshots' own `ts`, so a snapshot consumed late,
-/// after a drain held back the polls, does not shorten the run. A partition
-/// that is back on its leader, or no longer owned, leaves `runs`, which so
-/// never holds more than the owned set.
-///
-/// Free function taking the run map so a unit test drives it snapshot by
-/// snapshot, as `track_fetch_state` is.
-fn track_misplaced(
-    runs: &mut FastMap<i32, Misplaced>,
-    stats: &Statistics,
-    topic: &str,
-    owned: &[PartitionId],
-    limit: Duration,
-) -> Option<StuckPartition> {
-    let partitions = match stats.topics.get(topic) {
-        Some(t) if !limit.is_zero() => &t.partitions,
-        _ => {
-            runs.clear();
-            return None;
-        }
-    };
-    let limit_us = i64::try_from(limit.as_micros()).unwrap_or(i64::MAX);
-    let mut seen = Vec::new();
-    let mut stuck = None;
-    for (&pid, p) in partitions {
-        if !crate::metrics::is_owned(owned, pid) {
-            continue;
-        }
-        // `broker` is -1 while the partition has no fetching broker, and
-        // `leader` is -1 while it has no known leader.
-        if p.broker < 0 || p.leader < 0 || p.broker == p.leader {
-            continue;
-        }
-        seen.push(pid);
-        let run = runs.entry(pid).or_insert(Misplaced {
-            since_ts: stats.ts,
-            snapshots: 0,
-        });
-        run.snapshots = run.snapshots.saturating_add(1);
-        let elapsed_us = stats.ts.saturating_sub(run.since_ts);
-        if stuck.is_none() && run.snapshots >= MIN_MISPLACED_SNAPSHOTS && elapsed_us > limit_us {
-            stuck = Some(StuckPartition {
-                partition: pid,
-                broker: p.broker,
-                leader: p.leader,
-                elapsed: Duration::from_micros(elapsed_us.unsigned_abs()),
-                snapshots: run.snapshots,
-            });
-        }
-    }
-    runs.retain(|pid, _| seen.contains(pid));
-    stuck
-}
-
 fn fatal(what: &'static str) -> impl Fn(rdkafka::error::KafkaError) -> SourceError {
     move |e| SourceError::fatal(what).with_source(e)
 }
@@ -2217,11 +2099,8 @@ impl Source for KafkaSource {
         let first = crate::config::Consumer::member(&self.config, 0);
         let cc = base.config(&first);
         self.lookup_timeout = crate::client::committed_lookup_timeout(&cc);
-        self.misplaced_limit = if crate::client::fetches_from_followers(&cc) {
-            Duration::ZERO
-        } else {
-            self.config.misplaced_partition_timeout
-        };
+        let misplaced_limit =
+            crate::misplaced::fetch_limit(&cc, self.config.misplaced_partition_timeout);
         let mut consumer_stats = std::mem::take(&mut self.consumer_stats).into_iter();
         for k in 0..self.config.consumers {
             let role = crate::config::Consumer::member(&self.config, k);
@@ -2244,7 +2123,7 @@ impl Source for KafkaSource {
                 watermarks: FastMap::default(),
                 validating: Validating::new(self.lookup_timeout),
                 engine_paused: FastMap::default(),
-                misplaced: FastMap::default(),
+                leaders: LeaderWatch::new(misplaced_limit),
                 #[cfg(test)]
                 generation: None,
             });
@@ -8556,207 +8435,13 @@ mod tests {
 
     mod misplaced {
         use super::*;
-        use rdkafka::statistics::{Partition, Topic};
-        use std::collections::HashMap;
-
-        const LIMIT: Duration = Duration::from_mins(1);
-
-        /// A snapshot for `orders` taken at `ts` microseconds, from
-        /// `(partition, broker, leader)` triples.
-        fn snapshot(ts: i64, parts: &[(i32, i32, i32)]) -> Statistics {
-            Statistics {
-                ts,
-                topics: HashMap::from([(
-                    "orders".to_owned(),
-                    Topic {
-                        topic: "orders".to_owned(),
-                        partitions: parts
-                            .iter()
-                            .map(|&(partition, broker, leader)| {
-                                (
-                                    partition,
-                                    Partition {
-                                        partition,
-                                        broker,
-                                        leader,
-                                        ..Default::default()
-                                    },
-                                )
-                            })
-                            .collect(),
-                        ..Default::default()
-                    },
-                )]),
-                ..Default::default()
-            }
-        }
-
-        fn secs(s: i64) -> i64 {
-            s * 1_000_000
-        }
-
-        /// Runs `snapshots` through one tracker over owned partition 0 and
-        /// returns each snapshot's verdict.
-        fn verdicts(limit: Duration, snapshots: &[Statistics]) -> Vec<Option<StuckPartition>> {
-            let mut runs = FastMap::default();
-            snapshots
-                .iter()
-                .map(|s| track_misplaced(&mut runs, s, "orders", &[PartitionId(0)], limit))
-                .collect()
-        }
-
-        #[test]
-        fn the_limit_is_exclusive_and_read_from_the_snapshot_clock() {
-            let mut runs = FastMap::default();
-            let owned = [PartitionId(0)];
-            for ts in [0, secs(30), secs(60)] {
-                let s = snapshot(ts, &[(0, 1, 2)]);
-                assert_eq!(
-                    track_misplaced(&mut runs, &s, "orders", &owned, LIMIT),
-                    None
-                );
-            }
-            let s = snapshot(secs(60) + 1, &[(0, 1, 2)]);
-            assert_eq!(
-                track_misplaced(&mut runs, &s, "orders", &owned, LIMIT),
-                Some(StuckPartition {
-                    partition: 0,
-                    broker: 1,
-                    leader: 2,
-                    elapsed: Duration::from_micros(60_000_001),
-                    snapshots: 4,
-                })
-            );
-        }
-
-        /// Two snapshots further apart than the limit are not enough.
-        #[test]
-        fn the_error_waits_for_three_snapshots() {
-            let got = verdicts(
-                LIMIT,
-                &[
-                    snapshot(0, &[(0, 1, 2)]),
-                    snapshot(secs(120), &[(0, 1, 2)]),
-                    snapshot(secs(240), &[(0, 1, 2)]),
-                ],
-            );
-            assert_eq!(got[..2], [None, None]);
-            assert_eq!(got[2].map(|s| s.snapshots), Some(3));
-        }
-
-        #[test]
-        fn a_snapshot_on_the_leader_restarts_the_run() {
-            let mut runs = FastMap::default();
-            let owned = [PartitionId(0)];
-            for (ts, broker) in [
-                (0, 1),
-                (secs(30), 1),
-                (secs(45), 2),
-                (secs(61), 1),
-                (secs(90), 1),
-            ] {
-                let s = snapshot(ts, &[(0, broker, 2)]);
-                assert_eq!(
-                    track_misplaced(&mut runs, &s, "orders", &owned, LIMIT),
-                    None
-                );
-            }
-            assert_eq!(
-                runs.get(&0),
-                Some(&Misplaced {
-                    since_ts: secs(61),
-                    snapshots: 2,
-                })
-            );
-        }
-
-        /// `broker -1` with a known leader is what a partition shows between
-        /// brokers while it migrates; either id unknown is never misplaced.
-        #[test]
-        fn an_unknown_broker_or_leader_is_not_misplaced() {
-            for (broker, leader) in [(-1, 2), (1, -1)] {
-                let got = verdicts(
-                    LIMIT,
-                    &(0..10)
-                        .map(|i| snapshot(secs(30 * i), &[(0, broker, leader)]))
-                        .collect::<Vec<_>>(),
-                );
-                assert!(got.iter().all(Option::is_none), "{broker} {leader}");
-            }
-        }
-
-        /// Node id 0 is a broker, so a partition fetched from or led by it
-        /// is judged like any other.
-        #[test]
-        fn node_zero_is_a_broker() {
-            for (broker, leader) in [(0, 1), (1, 0)] {
-                let got = verdicts(
-                    LIMIT,
-                    &(0..3)
-                        .map(|i| snapshot(secs(31 * i), &[(0, broker, leader)]))
-                        .collect::<Vec<_>>(),
-                );
-                assert!(got[2].is_some(), "{broker} {leader}");
-            }
-        }
-
-        #[test]
-        fn a_negative_partition_id_is_skipped() {
-            let mut runs = FastMap::default();
-            for i in 0..10 {
-                let s = snapshot(secs(30 * i), &[(-1, 1, 2)]);
-                let got = track_misplaced(&mut runs, &s, "orders", &[PartitionId(0)], LIMIT);
-                assert_eq!(got, None);
-            }
-            assert!(runs.is_empty());
-        }
-
-        /// The snapshot carries every partition of the topic; one this
-        /// member does not own is not its to judge, and leaves its map.
-        #[test]
-        fn a_partition_not_owned_is_not_tracked() {
-            let mut runs = FastMap::default();
-            let s = snapshot(0, &[(0, 1, 2)]);
-            let _ = track_misplaced(&mut runs, &s, "orders", &[PartitionId(0)], LIMIT);
-            assert_eq!(runs.len(), 1);
-            for i in 1..10 {
-                let s = snapshot(secs(30 * i), &[(0, 1, 2)]);
-                let got = track_misplaced(&mut runs, &s, "orders", &[PartitionId(1)], LIMIT);
-                assert_eq!(got, None);
-                assert!(runs.is_empty());
-            }
-        }
-
-        #[test]
-        fn a_snapshot_without_the_topic_clears_the_runs() {
-            let mut runs = FastMap::default();
-            let owned = [PartitionId(0)];
-            let s = snapshot(0, &[(0, 1, 2)]);
-            let _ = track_misplaced(&mut runs, &s, "orders", &owned, LIMIT);
-            assert_eq!(runs.len(), 1);
-            let _ = track_misplaced(&mut runs, &s, "payments", &owned, LIMIT);
-            assert!(runs.is_empty());
-        }
-
-        #[test]
-        fn the_largest_limit_never_fails() {
-            let got = verdicts(
-                Duration::MAX,
-                &[
-                    snapshot(i64::MIN, &[(0, 1, 2)]),
-                    snapshot(0, &[(0, 1, 2)]),
-                    snapshot(i64::MAX, &[(0, 1, 2)]),
-                    snapshot(i64::MAX, &[(0, 1, 2)]),
-                ],
-            );
-            assert!(got.iter().all(Option::is_none));
-        }
+        use crate::misplaced::testing::{secs, snapshot};
 
         /// Places `parts` in consumer `k`'s statistics slot, as librdkafka's
         /// callback does.
         fn deliver(source: &KafkaSource, k: usize, ts: i64, parts: &[(i32, i32, i32)]) {
             *source.members[k].consumer.context().stats.lock().unwrap() =
-                Some(Box::new(snapshot(ts, parts)));
+                Some(Box::new(snapshot("orders", ts, parts)));
         }
 
         /// The poll that reads the snapshot past the limit ends the source.

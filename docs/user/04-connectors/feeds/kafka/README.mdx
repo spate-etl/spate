@@ -79,8 +79,9 @@ names with `store:` beside `kafka:`, which the source page documents.
 | `retry_topic` | string | `required` | Where a unit failed below the attempt cap is written again. The group reads it beside the work topic. Must differ from `topic`. |
 | `dead_letter_topic` | string | `required` | Where a unit goes at the attempt cap, failed by its reader or moved unread, and a message that names no unit. A bounded job reads its end offsets, as [Ending a bounded job](#ending-a-bounded-job) describes. Must differ from `topic` and `retry_topic`. |
 | `attempt_topic` | string | `required` | The compacted topic each unit's attempt is recorded on before the unit is read (see [Topics](#topics)). Must differ from `topic`, `retry_topic` and `dead_letter_topic`. |
-| `delivery_timeout` | duration | `30s` | How long one write waits for its delivery report (librdkafka `message.timeout.ms`), and the bound on how long one gate pass waits for the attempt follower, which can run up to 2 s past it. A pass reads a lagging attempt partition, and each one with parked units, outside that bound. An attempt, tombstone, retry or dead-letter write that times out is sent again, and a publish that times out is reported to its caller as retryable. From `1ms` to about 24.8 days. |
-| `statistics_interval` | duration | `5s` | librdkafka's statistics interval for the feed's consumer and producer, feeding the feed's [client statistics](#client-statistics). The attempt follower and the refetch reader send no statistics. `0s` disables statistics and those families with it; the feed's other families stay. A non-zero value under `1ms` or above `24h` is refused. |
+| `delivery_timeout` | duration | `30s` | How long one write waits for its delivery report (librdkafka `message.timeout.ms`), and the bound on how long one gate pass waits for the attempt follower, which can run up to 2 s past it. A pass reads a lagging attempt partition, and each one with parked units, outside that bound. An attempt, tombstone, retry or dead-letter write that times out is sent again, and a publish that times out is reported to its caller as retryable, until the feed stops on a [partition left off its leader](#a-partition-left-off-its-leader). From `1ms` to about 24.8 days. |
+| `statistics_interval` | duration | `5s` | librdkafka's statistics interval for the feed's consumer, producer, attempt follower and refetch reader. It feeds the feed's [client statistics](#client-statistics) and the check behind `misplaced_partition_timeout`. `0s` disables statistics, and those families and that check with it; the feed's other families stay. A non-zero value under `1ms` or above `24h` is refused. |
+| `misplaced_partition_timeout` | duration | `60s` | How long a partition may be read from or written through a broker other than its leader before the feed stops with an error (see [A partition left off its leader](#a-partition-left-off-its-leader)). It needs `statistics_interval` above zero, and the error also waits for three consecutive snapshots that show it. When either `rdkafka` map sets a non-empty `client.rack`, the check is off for the clients that read, and stays on for the producer. `0s` disables it. |
 | `rdkafka` | string map | `{}` | Raw librdkafka properties for every client of the feed, applied after the store's `rdkafka` and after validation — see below. |
 
 `units_held` beside `kafka:` sets how many units a worker holds at once, and
@@ -175,7 +176,9 @@ Once the feed has connected, its consumer, its attempt follower, its refetch
 reader, its producer and its depth reader treat a SASL authentication failure
 and a rejected handshake as the source does, and the feed stops with the reason.
 A publish-only handle stops the same way through its producer. An attempt,
-tombstone, retry or dead-letter write that times out is sent again.
+tombstone, retry or dead-letter write that times out is sent again, until the
+feed stops on a
+[partition left off its leader](#a-partition-left-off-its-leader).
 
 <LoggingKafka />
 
@@ -185,26 +188,29 @@ tombstone, retry or dead-letter write that times out is sent again.
 
 `KafkaFeedPublisher::connect` builds a handle that writes units to the work
 topic and reads none, for a process that only publishes, such as a lister run
-(see [The lister run](../../sources/s3/README.mdx#the-lister-run)). It takes
-the workers' own `KafkaFeedConfig` and a `KafkaStoreConfig`, and refuses any
+(see [The lister run](../../sources/s3/README.mdx#the-lister-run)). It takes the
+workers' own `KafkaFeedConfig` and a `KafkaStoreConfig`, and refuses any
 `KafkaFeedConfig` a worker refuses, so every key stays required. It accepts a
 store property that only a worker's consumers own, such as `group.id`, and a
-worker refuses that store.
-`KafkaFeedPublisher::from_section` builds the handle from the `feed:` section
-and the `kafka` store it names. Its writes use the store, `topic`,
-`delivery_timeout`, `statistics_interval` and the `rdkafka` passthrough, and
-the other three topic names serve its checks. Connecting runs
-the [startup checks](#startup-checks) a worker runs, then builds one producer
-with the settings the feed owns. The handle joins no group, starts none of the
-feed's threads and writes no attempt record, so it takes no partition
-from the workers and charges no unit an attempt. It registers no metric
-families of its own.
+worker refuses that store. `KafkaFeedPublisher::from_section` builds the handle
+from the `feed:` section and the `kafka` store it names. Its writes use the
+store, `topic`, `delivery_timeout`, `statistics_interval`,
+`misplaced_partition_timeout` and the `rdkafka` passthrough, and the other three
+topic names serve its checks. Connecting runs the
+[startup checks](#startup-checks) a worker runs, then builds one producer with
+the settings the feed owns. The handle joins no group, starts none of the feed's
+threads and writes no attempt record, so it takes no partition from the workers
+and charges no unit an attempt. It registers no metric families of its own.
 
 A publish is confirmed by its delivery report and fails as
 [Message mapping](#message-mapping) describes. A credential a broker rejects,
 or a TLS handshake either side rejects, after connecting stops the handle with
 the reason, and so does a fatal producer error such as a refused idempotent
-producer id; every later publish fails with it. Dropping the handle reports
+producer id; every later publish fails with it. A partition of the work topic
+that its producer leaves on a broker that does not lead it also stops the handle
+(see [A partition left off its leader](#a-partition-left-off-its-leader)). Until
+then, a publish to that partition times out and is reported to its caller as
+retryable. Dropping the handle reports
 each publish it has not confirmed to its caller as retryable. A caller that
 publishes such a unit again can leave two copies on the work topic, and both
 are read.
@@ -761,7 +767,9 @@ starts only while the buffer is not full. It logs an `info` line with the
 number of units it returned. A refetch that does not reach its last unit within
 `delivery_timeout` stops, and logs a `warn` line once until a refetch of that
 partition reaches its end. The next refetch of that partition starts at least
-a second later.
+a second later. If the refetch reader's client was left on a broker that does
+not lead the partition, the feed stops (see
+[A partition left off its leader](#a-partition-left-off-its-leader)).
 
 An attempt write that fails and waits to be sent again counts against a bound
 of its own, 128 writes, in place of the buffer. So writes in flight
@@ -835,9 +843,11 @@ the unit's partition and the feed is running. Otherwise it is dropped, the
 unit's offset stays unfinished, and the unit is read again. A write that
 retrying cannot fix stops the feed and the pipeline: a refused authorization, a
 topic the broker refuses, a message over the topic's size limit, or a fenced
-producer. [Topics](#topics)
-covers a write to a missing topic. A unit written to the retry topic is a new
-message, so it is read after the units already there.
+producer. A partition whose writes keep timing out because its client was left
+on a broker that does not lead it also stops them (see
+[A partition left off its leader](#a-partition-left-off-its-leader)).
+[Topics](#topics) covers a write to a missing topic. A unit written to the retry
+topic is a new message, so it is read after the units already there.
 
 A gate pass that cannot read an attempt partition's watermark logs a warning
 naming the partition, admits the units whose attempt partitions it could read,
@@ -885,6 +895,42 @@ The feed leaves `check.crcs` off unless the `rdkafka` passthrough sets it. With
 it off, a batch whose bytes no longer match its checksum is delivered as read,
 as it is for the
 [Kafka source](../../sources/kafka/README.mdx#how-offsets-are-committed).
+
+## A partition left off its leader
+
+A partition leader move can leave a librdkafka client using the broker that led
+the partition before. Every fetch or write there fails with
+`NOT_LEADER_OR_FOLLOWER`, and the client never moves the partition to its leader
+([confluentinc/librdkafka#5629](https://github.com/confluentinc/librdkafka/issues/5629)).
+The defect has been seen on Redpanda.
+
+Four of the feed's clients read the broker and the leader of each partition
+they use from their own statistics snapshots:
+
+| Client | Partitions it checks | What stands still |
+|---|---|---|
+| Consumer | The work and retry partitions the worker owns | The partition's units are not read. Its `partition_not_fetching` series reads 0, because its fetch state stays `active`. |
+| Attempt follower | Every partition of the attempt topic | Units counted on the partition stay at the gate, and can pause every work partition (see [Backpressure](#backpressure)). |
+| Refetch reader | The work and retry partitions with parked units to read back | The parked units are not read back, and the partition's commits wait for them. |
+| Producer | Every partition of the four topics, written to or not | Writes to the partition time out after `delivery_timeout`. The feed's own writes are sent again, and a publish is reported to its caller as retryable. |
+
+When the two brokers differ for longer than `misplaced_partition_timeout`,
+across at least three snapshots in a row, the feed stops with an error that
+names the client, the partition and both brokers. The pipeline stops with it.
+The feed commits nothing more, so a restart reads every unit since the last
+commit again. A unit with a recorded attempt has used that attempt. A
+publish-only handle runs the producer's check, and every later publish fails
+with the error.
+
+`statistics_interval: 0s` turns the check off, and connecting logs a `warn` line
+that says so. The check also ends once the feed starts to stop, so it does not
+cost a stopping worker its last commit.
+
+A non-empty `client.rack` in either `rdkafka` map turns the check off for the
+three clients that read, because a broker may then send their fetches to a
+follower on purpose. The producer's check stays on, because a write goes only to
+the leader. If a broker sends fetches to a follower without `client.rack`, set
+`misplaced_partition_timeout: 0s`.
 
 ## What counting costs
 
@@ -1034,7 +1080,8 @@ counters, the `broker` label and the rolling-window gauges. The consumer's
 snapshot is drained on its own thread, and the producer's on its poll thread.
 The consumer's families stop updating when the feed closes or stops on an
 error, and the producer's when the feed is dropped. Both keep their last
-values.
+values. The attempt follower and the refetch reader send statistics for the
+[leader check](#a-partition-left-off-its-leader) alone, and publish no family.
 
 The consumer reads the work and retry topics through one queue, so its
 fetch-queue gauges cover both topics and have no per-partition series. Its

@@ -17,6 +17,10 @@
 //! `builtin.features` can still ask for OpenSSL. A refused request then fails
 //! the same way everywhere, with an actionable message, before any client is
 //! created.
+//!
+//! `OAUTHBEARER` passes the guard and has no token source: the OIDC method is
+//! not compiled in, and no client registers a token callback. Such a client
+//! never connects and raises no authentication error.
 
 use crate::client::Passthrough;
 use spate_core::config::{ConfigError, SectionPath};

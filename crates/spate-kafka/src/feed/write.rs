@@ -371,6 +371,13 @@ pub(crate) enum WriteClass {
 /// Classify a failed write by
 /// [`classify_producer_error`](crate::error::classify_producer_error)'s table,
 /// except that an over-size message is refused.
+///
+/// librdkafka holds a write to a topic it has not yet seen in metadata. A
+/// topic deleted while the feed runs is marked missing by the first metadata
+/// response without it, once `topic.metadata.propagation.max.ms` has passed
+/// since the first write to it. Every write held until then fails with
+/// `UnknownTopicOrPartition`, which stops the feed. A later write fails with
+/// the local `UnknownTopic`, and is sent again until the topic exists.
 pub(crate) fn classify_write(code: Option<RDKafkaErrorCode>) -> WriteClass {
     match code {
         Some(RDKafkaErrorCode::MessageSizeTooLarge) => WriteClass::Refused,

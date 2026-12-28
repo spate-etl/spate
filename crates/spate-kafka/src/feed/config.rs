@@ -319,6 +319,15 @@ pub struct KafkaFeedConfig {
     /// store's `rdkafka`. Connection properties (`security.protocol`,
     /// `ssl.*`, `sasl.*`, `enable.ssl.*`, `enable.sasl.*`, `https.ca.*`) go in
     /// the store, and a property the store's `rdkafka` also sets is refused.
+    ///
+    /// Each client sends a `client.id` of its own unless either map sets one.
+    /// A set value is the identity of every feed client, so a broker quota on
+    /// it covers them all.
+    ///
+    /// The feed leaves `check.crcs` at librdkafka's default, which is off. A
+    /// batch with bytes that changed after its checksum was computed is then
+    /// delivered as read. With `check.crcs: "true"` such a batch stops the
+    /// feed, which stops at it again after a restart.
     pub rdkafka: BTreeMap<String, String>,
     /// The attempt at which a unit moves to the dead-letter topic: a unit
     /// failed on this attempt or later, or a unit whose recorded attempts

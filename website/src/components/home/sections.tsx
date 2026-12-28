@@ -103,7 +103,7 @@ export function Connect(): React.JSX.Element {
       title="Connect what you already run"
       lead={
         <p>
-          Each connector is a Cargo feature, off by default. Planned ones have a release milestone but no date yet.{' '}
+          Each connector crate is a Cargo feature, off by default. Planned ones have a release milestone but no date yet.{' '}
           <Link to="/connectors">See the full list or suggest one</Link>
         </p>
       }>

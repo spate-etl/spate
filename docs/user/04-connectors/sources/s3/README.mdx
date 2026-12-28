@@ -182,14 +182,20 @@ Records can repeat in these cases:
   published again.
 - An object is announced more than one time, for example by a listing and by a
   notification.
+- An object from a notification is overwritten during its read. The sink keeps
+  the records that were already read, and the source then reads all of the new
+  content.
+
+The page of your sink lists the cases in which the sink writes a record twice.
 
 [Delivery guarantees](../../../02-concepts/02-delivery-guarantees.mdx) explains
 how to handle duplicates.
 
 ### Failed objects
 
-The source tries a read up to eight times. If the object still fails, its unit
-goes back to the feed and is delivered again. After `attempt_cap` deliveries, or
+If a read fails for a reason that can pass, the source tries again, up to eight
+times in all. If the object still fails, its unit goes back to the feed and is
+delivered again. After `attempt_cap` deliveries, or
 the limit of the queue, the unit goes to the dead-letter destination with every
 object in it. The source continues with the other units.
 

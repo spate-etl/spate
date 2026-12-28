@@ -181,7 +181,7 @@ lister runs. The next run lists the whole prefix.
 |---|---|
 | AWS S3 | A general-purpose bucket supports resume. A directory bucket does not. |
 | RustFS, Ceph RGW | CI checks resume. A second lister with other settings is refused, even if both start together. |
-| Garage | CI checks resume. Garage accepts two listers that start together with different settings, so start one at a time. |
+| Garage | CI checks resume. Garage [ignores the check](https://garagehq.deuxfleurs.fr/documentation/reference-manual/known-issues/) that stops two listers with different settings that start together, so start one at a time. |
 | SeaweedFS | Not supported. Resume skips keys, and a listing can end early. |
 
 ## Troubleshooting

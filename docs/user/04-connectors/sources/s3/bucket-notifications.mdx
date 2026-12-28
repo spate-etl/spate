@@ -23,7 +23,7 @@ You need:
 | AWS S3 | SQS, directly or through EventBridge |
 | RustFS | Kafka |
 | Ceph RGW | Kafka |
-| Garage | Not supported. Garage sends no notifications. |
+| Garage | Not supported. Garage [sends no notifications](https://garagehq.deuxfleurs.fr/documentation/reference-manual/s3-compatibility/). |
 
 ## Configure the pipeline
 
@@ -34,8 +34,8 @@ Name the feed, and set no `location`:
 
 [`s3_sqs_notifications.rs`](repo:crates/spate/examples/s3_sqs_notifications.rs)
 is the complete program. The start of the file has the commands to run it on
-your machine, where it writes the objects and their notifications itself. Stop it
-with Ctrl-C.
+your machine, where it writes the objects and their notifications itself. Stop
+it with Ctrl-C.
 
 Set the source's `url` to the same bucket and prefix as the notification rule. A
 notification for another bucket, or for a key outside the prefix, goes to the

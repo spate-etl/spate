@@ -9,9 +9,10 @@
 //! # Transient, permanent and rejected
 //!
 //! Only a *permanent* verdict about an id is negatively cached: the registry
-//! answering `404` (unknown id/subject/version), a schema that is not Avro or
-//! uses unsupported references, or a schema the parser rejects or whose named
-//! types do not resolve (`CompiledSchema` pre-renders the reason). A
+//! answering `404` (unknown id/subject/version), a response over
+//! [`RESPONSE_MAX_BYTES`], a schema that is not Avro or uses unsupported
+//! references, or a schema the parser rejects or whose named types do not
+//! resolve (`CompiledSchema` pre-renders the reason). A
 //! *transient* outage (any other 5xx, `429`, a timeout, a refused/black-holed
 //! connection) leaves the id **absent** so the deserializer's next replay
 //! refetches it:
@@ -32,7 +33,7 @@
 //! it, so a fetch in flight is never started twice, and per-id backoff is
 //! preserved across the concurrency.
 
-use crate::cache::{CompiledSchema, Lookup, SchemaCache};
+use crate::cache::{BYTES_PER_SOURCE_BYTE, CompiledSchema, Lookup, MAX_READY_BYTES, SchemaCache};
 use reqwest::{StatusCode, Url};
 use rustls::AlertDescription;
 use serde::Deserialize;
@@ -65,6 +66,11 @@ const MAX_CONCURRENT_FETCHES: usize = 4;
 /// [`REPLY_TEXT_MAX_CHARS`] characters of any width, so a [`Failure::Status`]
 /// shows the full bound.
 const ERROR_BODY_MAX_BYTES: usize = REPLY_TEXT_MAX_CHARS * char::MAX_LEN_UTF8;
+/// The most bytes of a success response's body the client reads.
+const RESPONSE_MAX_BYTES: usize = 8 << 20;
+// A quote, a backslash or a newline in a schema is two bytes in the response,
+// so twice the longest schema the cache holds has to fit.
+const _: () = assert!(RESPONSE_MAX_BYTES >= 2 * (MAX_READY_BYTES / BYTES_PER_SOURCE_BYTE));
 /// Bound on one registry request, from connect to the end of the body. A
 /// fetch holds a slot in [`MAX_CONCURRENT_FETCHES`] until it ends.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -224,6 +230,9 @@ enum Failure {
     /// A [`tls_rejection!`](spate_core::tls_rejection): the fatal error,
     /// whose reason names the registry and whose source is the client's error.
     Rejected(DeserError),
+    /// The registry answered with a success whose body is over
+    /// [`RESPONSE_MAX_BYTES`].
+    TooLarge,
     /// Anything else, rendered with its source chain.
     Transient(String),
 }
@@ -236,6 +245,11 @@ impl std::fmt::Display for Failure {
             }
             Failure::Status { status, body } => write!(f, "the registry answered {status}: {body}"),
             Failure::Rejected(error) => f.write_str(&chain(error)),
+            Failure::TooLarge => write!(
+                f,
+                "the registry's response is over the {} MiB the client reads",
+                RESPONSE_MAX_BYTES >> 20
+            ),
             Failure::Transient(reason) => f.write_str(reason),
         }
     }
@@ -305,13 +319,35 @@ impl Endpoint {
                 body: body_text(&body.into_bytes(), complete),
             });
         }
-        let body = response.bytes().await.map_err(|e| self.client_error(e))?;
+        let body = self.read_capped(response, RESPONSE_MAX_BYTES).await?;
         serde_json::from_slice(&body).map_err(|e| {
             // serde quotes a string of the wrong type whole, then names the
             // type it expected.
             let error = cut_middle(&e.to_string(), REPLY_TEXT_MAX_CHARS);
             Failure::Transient(format!("unreadable registry response: {error}"))
         })
+    }
+
+    /// The body of `response`, or [`Failure::TooLarge`] when the length it
+    /// declares or the bytes that arrive are more than `max`.
+    async fn read_capped(
+        &self,
+        mut response: reqwest::Response,
+        max: usize,
+    ) -> Result<Vec<u8>, Failure> {
+        if response
+            .content_length()
+            .is_some_and(|len| len > max as u64)
+        {
+            return Err(Failure::TooLarge);
+        }
+        let mut body = CappedBody::new(max);
+        while let Some(chunk) = response.chunk().await.map_err(|e| self.client_error(e))? {
+            if !body.push(&chunk) {
+                return Err(Failure::TooLarge);
+            }
+        }
+        Ok(body.into_bytes())
     }
 
     /// The failure for a client error: `Rejected` when the TLS handshake was
@@ -674,6 +710,10 @@ async fn fetch_one(
         Err(Failure::Rejected(error)) => {
             record(rejection, error);
             FetchOutcome::Transient
+        }
+        Err(failure @ Failure::TooLarge) => {
+            cache.insert_failed(id, format!("schema {id} is not usable: {failure}"));
+            FetchOutcome::Resolved
         }
         Err(failure) => {
             // Leave the id absent: poisoning it here would drop (and ack)
@@ -1075,6 +1115,96 @@ mod tests {
         assert!(
             elapsed >= REQUEST_TIMEOUT && elapsed < REQUEST_TIMEOUT + Duration::from_secs(1),
             "{elapsed:?}"
+        );
+    }
+
+    /// A success response that declares a body over the cap is refused from its
+    /// headers, without waiting for the request timeout.
+    #[tokio::test(start_paused = true)]
+    async fn a_declared_length_over_the_cap_is_refused_unread() {
+        let url = serve_raw(
+            "HTTP/1.1 200 OK\r\nContent-Length: 1073741824\r\n\r\n",
+            Vec::new(),
+            Then::Hold,
+        )
+        .await;
+        tick_paused_clock();
+        let fetched = fetch(&url, None, vec![]).await;
+        assert!(matches!(fetched, Err(Failure::TooLarge)), "{fetched:?}");
+    }
+
+    /// Reads a chunked `200` of `chunks` under a cap of 10 bytes, with the
+    /// server doing as `then` says after it.
+    async fn read_capped_at_10(chunks: Vec<u8>, then: Then) -> Result<Vec<u8>, Failure> {
+        let url = serve_raw(
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n",
+            chunks,
+            then,
+        )
+        .await;
+        tick_paused_clock();
+        let http = http_client(None, "http", &test_path()).unwrap();
+        let response = http.get(&url).send().await.expect("the headers arrive");
+        endpoint(&url).read_capped(response, 10).await
+    }
+
+    /// A chunked success body that passes the cap and never ends is refused
+    /// at the byte past the cap, without waiting for the request timeout.
+    #[tokio::test(start_paused = true)]
+    async fn a_chunked_body_over_the_cap_is_refused_at_the_cap() {
+        let mut chunks = chunk(b"12345");
+        chunks.extend(chunk(b"678901"));
+        let read = read_capped_at_10(chunks, Then::Hold).await;
+        assert!(matches!(read, Err(Failure::TooLarge)), "{read:?}");
+    }
+
+    /// A chunked success body of exactly the cap is read whole.
+    #[tokio::test(start_paused = true)]
+    async fn a_chunked_body_at_the_cap_is_read() {
+        let mut chunks = chunk(b"12345");
+        chunks.extend(chunk(b"67890"));
+        chunks.extend_from_slice(LAST_CHUNK);
+        let read = read_capped_at_10(chunks, Then::Hold).await;
+        assert_eq!(read.expect("the body fits"), b"1234567890");
+    }
+
+    /// A body that yields one frame and then a TLS alert.
+    struct AlertAfterOneFrame {
+        frame: Option<Bytes>,
+    }
+
+    impl hyper::body::Body for AlertAfterOneFrame {
+        type Data = Bytes;
+        type Error = std::io::Error;
+
+        fn poll_frame(
+            mut self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Result<hyper::body::Frame<Bytes>, std::io::Error>>> {
+            std::task::Poll::Ready(Some(match self.frame.take() {
+                Some(frame) => Ok(hyper::body::Frame::data(frame)),
+                None => Err(std::io::Error::other(rustls::Error::AlertReceived(
+                    AlertDescription::CertificateRequired,
+                ))),
+            }))
+        }
+    }
+
+    /// A TLS alert that rejects the client while the body arrives is a
+    /// rejection, as one before the headers is.
+    #[tokio::test]
+    async fn a_rejecting_alert_during_the_body_is_a_rejection() {
+        let body = reqwest::Body::wrap(AlertAfterOneFrame {
+            frame: Some(Bytes::from_static(b"{")),
+        });
+        let response = reqwest::Response::from(hyper::Response::new(body));
+        let read = endpoint("https://sr").read_capped(response, 10).await;
+        let Err(Failure::Rejected(error)) = read else {
+            panic!("{read:?}");
+        };
+        assert!(
+            error.reason().contains("requires a client certificate"),
+            "{error}"
         );
     }
 

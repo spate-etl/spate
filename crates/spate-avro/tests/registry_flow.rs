@@ -1653,6 +1653,82 @@ async fn a_schema_above_the_byte_bound_poisons_the_id() {
     assert_eq!(stub.request_calls_to(&by_id(5)), 1, "the refusal is cached");
 }
 
+/// The longest success response the client reads.
+const RESPONSE_CAP: usize = 8 << 20;
+
+/// A by-id response of [`SCHEMA_V1`], padded with whitespace to `len` bytes.
+fn response_of(len: usize) -> String {
+    let body = schema_body(SCHEMA_V1);
+    let padding = " ".repeat(len - body.len());
+    body + &padding
+}
+
+/// A response of exactly the cap decodes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_response_at_the_cap_decodes() {
+    let stub = RegistryStub::start();
+    stub.script(&by_id(5), 200, response_of(RESPONSE_CAP), 0);
+    let mut deser = value_deserializer(&stub);
+    tokio::task::spawn_blocking(move || decode_each(&mut deser, [5]))
+        .await
+        .unwrap();
+}
+
+/// A response one byte over the cap poisons its id, though its schema is
+/// usable: records fail as schema-unavailable with the cap in the reason, and
+/// the id is fetched once. The negative cache reads a frozen clock, so the
+/// second record meets the cached refusal however long the first took.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_response_over_the_cap_poisons_the_id() {
+    let stub = RegistryStub::start();
+    stub.script(&by_id(5), 200, response_of(RESPONSE_CAP + 1), 0);
+    let clock = TestClock::frozen();
+    let mut deser = builder_on(stub.addr(), Duration::from_secs(30), &clock).value_deserializer();
+    let payload = confluent_payload(5, 1);
+
+    let results = tokio::task::spawn_blocking(move || {
+        let mut out = EmitCollector::new();
+        [(); 2].map(|()| drive_until_ready(&mut deser, &payload, &mut out))
+    })
+    .await
+    .unwrap();
+    for result in results {
+        let err = result.expect_err("the response is refused");
+        assert_eq!(err.kind(), DeserErrorKind::SchemaUnavailable, "{err}");
+        assert_eq!(
+            err.reason(),
+            "schema 5 is not usable: the registry's response is over the 8 MiB the client reads"
+        );
+    }
+    assert_eq!(stub.request_calls_to(&by_id(5)), 1, "the refusal is cached");
+}
+
+/// An oversized response leaves no fetch backoff, so its negative entry at
+/// the 100 ms TTL floor is refetched as soon as it expires.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_oversized_response_is_refetched_on_expiry() {
+    let stub = RegistryStub::start();
+    stub.script(&by_id(5), 200, response_of(RESPONSE_CAP + 1), 1);
+    stub.script(&by_id(5), 200, schema_body(SCHEMA_V1), 0);
+    let clock = TestClock::frozen();
+    let mut deser =
+        builder_on(stub.addr(), Duration::from_millis(100), &clock).value_deserializer();
+    let payload = confluent_payload(5, 1);
+
+    tokio::task::spawn_blocking(move || {
+        let mut out = EmitCollector::new();
+        let err =
+            drive_until_ready(&mut deser, &payload, &mut out).expect_err("the response is refused");
+        assert_eq!(err.kind(), DeserErrorKind::SchemaUnavailable, "{err}");
+        clock.advance(Duration::from_millis(100));
+        drive_until_ready(&mut deser, &payload, &mut out)
+            .expect("the expired entry is refetched with the clock unmoved");
+    })
+    .await
+    .unwrap();
+    assert_eq!(stub.request_calls_to(&by_id(5)), 2);
+}
+
 /// A schema whose named types do not resolve poisons its id: records fail as
 /// schema-unavailable with the resolution error in the reason, and the id is
 /// fetched once. The negative cache reads a frozen clock, so the second

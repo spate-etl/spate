@@ -27,8 +27,8 @@
 //! handled by the deserializer's `ErrorPolicy` like any other poison
 //! payload. The cache holds at most 1,024 compiled schemas and an estimated
 //! 64 MiB of them, and an evicted id is fetched again on its next payload. A
-//! schema estimated to hold more than that once compiled is refused and
-//! negatively cached. A registry that rejects the credentials or the TLS
+//! schema estimated to hold more than that once compiled, or a registry
+//! response over 8 MiB, is refused and negatively cached. A registry that rejects the credentials or the TLS
 //! handshake, or whose certificate fails verification, makes the next cache
 //! miss stop the pipeline, whatever the `ErrorPolicy`.
 //!

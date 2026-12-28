@@ -47,7 +47,7 @@ pub(crate) struct CompiledSchema {
 /// Bytes a compiled schema holds for each byte of its JSON, for each copy of
 /// it. The largest ratio measured over flat, nested, enum, attribute, alias
 /// and default-heavy schemas was 16.
-const BYTES_PER_SOURCE_BYTE: usize = 20;
+pub(crate) const BYTES_PER_SOURCE_BYTE: usize = 20;
 
 /// An estimate of the bytes a schema of `source_len` JSON bytes holds once
 /// compiled, when `cloned` of those bytes are held again: `cloned` comes from
@@ -216,7 +216,14 @@ impl CompiledSchema {
     }
 
     fn compile_within(id: u32, json: &str, limit: usize) -> Self {
-        let weight = weight_of(json).unwrap_or(0);
+        // Weighing builds the schema's JSON tree, which can hold many times
+        // the bytes of its text. The length alone settles the longest schemas.
+        let least = weigh(json.len(), 0);
+        let weight = if least > limit {
+            least
+        } else {
+            weight_of(json).unwrap_or(0)
+        };
         if weight > limit {
             let reason = format!(
                 "schema {id} is not usable: it would hold about {} MiB compiled, above the {} \
@@ -288,8 +295,9 @@ pub(crate) enum Lookup {
     /// Schema available.
     Ready(Arc<CompiledSchema>),
     /// The registry gave a *permanent* verdict about this id (unknown id,
-    /// unsupported schema, references, unusable schema), which is a poison
-    /// payload rather than a transient state. Transient outages never land here.
+    /// response too large, unsupported schema, references, unusable schema),
+    /// which is a poison payload rather than a transient state. Transient
+    /// outages never land here.
     Failed(String),
     /// Not cached: a fetch needs to happen (or is in flight).
     Missing,
@@ -1187,6 +1195,22 @@ mod tests {
             .unusable_reason()
             .expect("refused");
         assert!(reason.contains("MiB compiled"), "{reason}");
+    }
+
+    /// Text whose length alone puts it over the byte bound is refused for its
+    /// size before it is read as JSON. A schema with a weight of exactly the
+    /// bound, from its length alone, compiles.
+    #[test]
+    fn the_length_alone_can_refuse_a_schema() {
+        let text = "x".repeat(MAX_READY_BYTES / BYTES_PER_SOURCE_BYTE + 1);
+        let reason = CompiledSchema::compile_for_cache(7, &text)
+            .unusable_reason()
+            .expect("refused");
+        assert!(reason.contains("MiB compiled"), "{reason}");
+
+        let long = r#""long""#;
+        let at = CompiledSchema::compile_within(7, long, weigh(long.len(), 0));
+        assert!(at.schema.is_ok(), "{:?}", at.schema);
     }
 
     /// A schema weighing more than the cache's byte bound is unusable when

@@ -27,3 +27,13 @@ test('a violation inside a shadow root can be excluded', async ({page}, testInfo
     knownViolations: [{ruleId: 'image-alt', selector: 'x-card img'}],
   });
 });
+
+/** Pins that text in the same color as its background fails, which axe reports as undecided. */
+test('invisible text is reported', async ({page}, testInfo) => {
+  await page.setContent(
+    '<!doctype html><html lang="en"><head><title>text</title></head>' +
+      '<body style="background: #fff"><p style="color: #fff">Invisible text</p></body></html>',
+  );
+
+  await expect(expectNoAxeViolations(page, testInfo)).rejects.toThrow(/color-contrast/);
+});

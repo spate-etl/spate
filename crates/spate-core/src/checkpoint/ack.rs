@@ -4,6 +4,14 @@ use crate::checkpoint::sync::{Arc, AtomicU8, Ordering};
 use crate::record::PartitionId;
 use std::fmt;
 
+#[cfg(not(loom))]
+static LOST_ACK_WARN: crate::telemetry::RateLimit = crate::telemetry::RateLimit::hot_path();
+
+/// Bit of [`AckState::status`] set once a chain takes the batch.
+const ACCEPTED: u8 = 1;
+/// Bit of [`AckState::status`] set once anything fails the batch.
+const FAILED: u8 = 1 << 1;
+
 /// Identity of one source poll batch within a partition and assignment
 /// epoch. Epochs are bumped on every rebalance so acknowledgments from
 /// revoked assignments are recognized as stale and discarded.
@@ -25,8 +33,9 @@ pub enum AckStatus {
     /// Every record was durably delivered, filtered, or intentionally
     /// skipped by policy.
     Delivered = 0,
-    /// At least one record could not be delivered; the partition watermark
-    /// must not advance past this batch.
+    /// At least one record could not be delivered, no operator chain took the
+    /// batch, or its last handle dropped during a panic. The partition
+    /// watermark must not advance past this batch.
     Failed = 1,
 }
 
@@ -39,7 +48,7 @@ pub struct AckMsg {
     /// Highest source offset the batch covers (inclusive), which may hold no
     /// record. The committable position after this batch is `last_offset + 1`.
     pub last_offset: i64,
-    /// Worst status observed across the batch's records.
+    /// How the batch resolved.
     pub status: AckStatus,
 }
 
@@ -80,19 +89,23 @@ impl fmt::Debug for AckTx {
 ///
 /// Dropping the final handle sends an [`AckMsg`] on the checkpointer's
 /// unbounded channel. `Arc`'s release/acquire on the refcount orders all
-/// `fail()` calls before the drop-time status read, so no additional
-/// synchronization is needed.
+/// `accept()` and `fail()` calls before the drop-time status read, so no
+/// additional synchronization is needed.
 #[derive(Debug)]
 struct AckState {
     id: BatchId,
     last_offset: i64,
+    /// [`ACCEPTED`] and [`FAILED`]. Each call sets its own bit, so neither can
+    /// overwrite the other.
     status: AtomicU8,
     tx: AckTx,
 }
 
 impl Drop for AckState {
     fn drop(&mut self) {
-        let status = if self.status.load(Ordering::Relaxed) == AckStatus::Delivered as u8 {
+        let bits = self.status.load(Ordering::Relaxed);
+        // A thread that unwinds with the last handle did not finish the batch.
+        let status = if bits == ACCEPTED && !std::thread::panicking() {
             AckStatus::Delivered
         } else {
             AckStatus::Failed
@@ -102,11 +115,34 @@ impl Drop for AckState {
             last_offset: self.last_offset,
             status,
         });
+        // Loom does not model the rate limiter's clock and process-wide state.
+        #[cfg(not(loom))]
+        if bits == 0 {
+            crate::rate_limited_warn!(
+                LOST_ACK_WARN,
+                partition = self.id.partition.0,
+                last_offset = self.last_offset,
+                "a source lane lost the acknowledgment of a batch before the pipeline took it; \
+                 the partition commits nothing from that batch on"
+            );
+        }
     }
 }
 
 /// Refcounted handle to a batch's acknowledgment state. Clone = one atomic
 /// increment, no allocation; records hold one each.
+///
+/// The batch resolves when its last handle drops. It resolves
+/// [`Delivered`](AckStatus::Delivered) if a chain took the batch and nothing
+/// failed it. It resolves [`Failed`](AckStatus::Failed) in every other case:
+///
+/// - The handle dropped before
+///   [`RunnableChain::push_batch`](crate::ops::RunnableChain::push_batch) took
+///   the batch, such as in a source lane that returned an error.
+/// - Something called [`fail`](Self::fail).
+/// - The last handle dropped while its thread was panicking. A handle that
+///   outlives the panic elsewhere does not see it, so code that shares
+///   handles between threads calls [`fail`](Self::fail) itself.
 #[derive(Clone, Debug)]
 pub struct AckRef(Arc<AckState>);
 
@@ -117,17 +153,29 @@ impl AckRef {
         AckRef(Arc::new(AckState {
             id,
             last_offset,
-            status: AtomicU8::new(AckStatus::Delivered as u8),
+            status: AtomicU8::new(0),
             tx,
         }))
+    }
+
+    /// Record that a chain took the batch, so a drop that follows counts as
+    /// delivery. Has no effect on a batch that failed.
+    pub(crate) fn accept(&self) {
+        self.0.status.fetch_or(ACCEPTED, Ordering::Relaxed);
+    }
+
+    /// Accept the batch in a test that polls a lane and has no chain to push
+    /// the batch through.
+    #[cfg(any(test, feature = "testing"))]
+    #[doc(hidden)]
+    pub fn accept_for_test(&self) {
+        self.accept();
     }
 
     /// Mark the batch failed. Idempotent; any single failure poisons the
     /// batch (worst-of lattice), stalling the partition watermark.
     pub fn fail(&self) {
-        self.0
-            .status
-            .store(AckStatus::Failed as u8, Ordering::Relaxed);
+        self.0.status.fetch_or(FAILED, Ordering::Relaxed);
     }
 
     /// Identity of the batch this handle belongs to.
@@ -136,24 +184,24 @@ impl AckRef {
         self.0.id
     }
 
-    /// Build a handle plus the receiver its resolution message arrives on.
+    /// Build an accepted handle plus the receiver its resolution message
+    /// arrives on.
     /// Test-support constructor used across the workspace's test suites.
     #[doc(hidden)]
     #[must_use]
     pub fn test_pair() -> (Self, crossbeam_channel::Receiver<AckMsg>) {
         let (tx, rx) = crossbeam_channel::unbounded();
-        (
-            Self::new(
-                BatchId {
-                    partition: PartitionId(0),
-                    epoch: 0,
-                    seq: 0,
-                },
-                0,
-                AckTx::Channel(tx),
-            ),
-            rx,
-        )
+        let ack = Self::new(
+            BatchId {
+                partition: PartitionId(0),
+                epoch: 0,
+                seq: 0,
+            },
+            0,
+            AckTx::Channel(tx),
+        );
+        ack.accept();
+        (ack, rx)
     }
 }
 
@@ -177,6 +225,7 @@ mod tests {
     fn resolves_once_on_last_drop() {
         let (tx, rx) = crossbeam_channel::unbounded();
         let ack = make(tx, 3, 99);
+        ack.accept();
         let clones: Vec<_> = (0..8).map(|_| ack.clone()).collect();
         drop(ack);
         assert!(rx.try_recv().is_err(), "must not resolve while clones live");
@@ -192,11 +241,63 @@ mod tests {
     fn any_failure_poisons_the_batch() {
         let (tx, rx) = crossbeam_channel::unbounded();
         let ack = make(tx, 0, 10);
+        ack.accept();
         let sibling = ack.clone();
         sibling.fail();
         drop(sibling);
         drop(ack);
         assert_eq!(rx.try_recv().unwrap().status, AckStatus::Failed);
+    }
+
+    #[test]
+    fn a_batch_no_chain_took_resolves_failed() {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        drop(make(tx, 0, 10));
+        assert_eq!(rx.try_recv().unwrap().status, AckStatus::Failed);
+    }
+
+    #[test]
+    fn accepting_a_failed_batch_leaves_it_failed() {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let ack = make(tx, 0, 10);
+        ack.fail();
+        ack.accept();
+        drop(ack);
+        assert_eq!(rx.try_recv().unwrap().status, AckStatus::Failed);
+    }
+
+    /// An accepted batch resolves failed when a panic drops its last handle.
+    #[test]
+    fn a_panic_that_drops_the_last_handle_fails_the_batch() {
+        let (ack, rx) = AckRef::test_pair();
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _held = ack;
+            panic!("scripted panic");
+        }));
+        assert!(panicked.is_err());
+        assert_eq!(rx.try_recv().unwrap().status, AckStatus::Failed);
+    }
+
+    /// Only a batch that nothing accepted or failed is logged as lost.
+    #[test]
+    fn a_lost_ack_warns_with_its_partition() {
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let lines = spate_test::capture_logs(tracing::Level::WARN, || {
+            let accepted = make(tx.clone(), 0, 10);
+            accepted.accept();
+            drop(accepted);
+            let failed = make(tx.clone(), 1, 20);
+            failed.fail();
+            drop(failed);
+            drop(make(tx, 2, 30));
+        });
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].contains("a source lane lost the acknowledgment"),
+            "{lines:?}"
+        );
+        assert!(lines[0].contains("partition=1"), "{lines:?}");
+        assert!(lines[0].contains("last_offset=30"), "{lines:?}");
     }
 
     #[test]
@@ -211,8 +312,9 @@ mod tests {
 /// A fail-safe collection of acknowledgment handles for data that has not
 /// been durably written yet (encoded chunks, sink batches).
 ///
-/// A bare [`AckRef`] resolves *Delivered* on drop, the default for records,
-/// where drop means "consumed" (filtered out, skipped by policy, or written).
+/// Once a chain has taken its batch, a bare [`AckRef`] resolves *Delivered* on
+/// drop, the default for records, where drop means "consumed" (filtered out,
+/// skipped by policy, or written).
 /// On the sink path, drop without an explicit outcome means the data was torn
 /// down (task aborted, queue dropped, worker cancelled), and resolving
 /// Delivered would commit offsets for rows that never reached the sink.
@@ -252,8 +354,8 @@ impl AckSet {
     }
 
     /// Resolve the set as delivered, meaning the data it covers is durably
-    /// written. Consumes the set; the handles drop with their default
-    /// (Delivered) resolution.
+    /// written. Consumes the set; the handles drop without failing their
+    /// batches.
     pub fn deliver(mut self) {
         self.0.clear();
     }

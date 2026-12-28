@@ -26,7 +26,7 @@ use std::time::Duration;
 use support::MockKafka;
 use support::{
     Marker, RawBatch, Watched, await_assignment, control_batch, corrupt_batch, drain_lane,
-    drain_lane_with, produce, produce_batch, serve_events, v1_message, v2_batch,
+    drain_lane_with, offsets_of, produce, produce_batch, serve_events, v1_message, v2_batch,
 };
 
 const TOPIC: &str = "orders";
@@ -111,7 +111,7 @@ fn full_lifecycle_polls_acks_and_commits() {
         assert!(rows[3].0.starts_with(format!("a-p{p}-").as_bytes()));
         assert!(rows[3].1.starts_with(format!("k{p}-").as_bytes()));
     }
-    // Batches were dropped in drain_lane: acknowledgments resolve.
+    // drain_lane accepted and dropped the batches, so their acknowledgments resolve.
     drop(lanes);
     cp.drain();
     let mut watermarks = cp.take_watermarks();
@@ -1111,6 +1111,7 @@ fn a_corrupt_batch_fails_the_lane() {
             .poll(64, Duration::from_secs(5))
             .expect("the poll meeting the error delivers what precedes it")
             .expect("a batch");
+        batch.ack().accept_for_test();
         let mut offsets = Vec::new();
         for raw in spate_test::drain_batch(&mut batch, 64) {
             offsets.push(raw.offset);
@@ -1168,6 +1169,7 @@ fn a_skipped_v1_message_fails_the_lane() {
         serve_events(&mut source, &mut errors);
         match lane.poll(64, Duration::from_millis(200)) {
             Ok(Some(mut batch)) => {
+                batch.ack().accept_for_test();
                 for raw in spate_test::drain_batch(&mut batch, 64) {
                     offsets.push(raw.offset);
                 }
@@ -1237,6 +1239,7 @@ fn a_mid_batch_authorization_failure_fails_the_lane() {
             .poll(64, Duration::from_secs(5))
             .expect("the poll meeting the error delivers what precedes it")
             .expect("a batch");
+        batch.ack().accept_for_test();
         let mut offsets = Vec::new();
         for raw in spate_test::drain_batch(&mut batch, 64) {
             offsets.push(raw.offset);
@@ -1421,7 +1424,7 @@ impl Driver {
 
     /// Read every live lane, stepping between polls, until each partition has
     /// delivered `n` offsets, and return the offsets read per partition. Each
-    /// batch is dropped once read, which acks it.
+    /// batch is accepted and dropped once read, which acks it.
     fn read(&mut self, n: i64) -> BTreeMap<u32, std::collections::BTreeSet<i64>> {
         let mut got: BTreeMap<u32, std::collections::BTreeSet<i64>> = BTreeMap::new();
         let done = |got: &BTreeMap<u32, std::collections::BTreeSet<i64>>, parts: &[u32]| {
@@ -1444,11 +1447,12 @@ impl Driver {
     }
 
     /// Poll each live lane once for up to `wait`, handing every offset it delivers
-    /// to `read`. Each batch is dropped once read, which acks it.
+    /// to `read`. Each batch is accepted and dropped once read, which acks it.
     fn poll_lanes(&mut self, wait: Duration, mut read: impl FnMut(u32, i64)) {
         for lane in &mut self.lanes {
             let partition = lane.partition().0;
             if let Some(mut batch) = lane.poll(64, wait).expect("lane poll") {
+                batch.ack().accept_for_test();
                 for raw in spate_test::drain_batch(&mut batch, 64) {
                     read(partition, raw.offset);
                 }
@@ -1458,7 +1462,7 @@ impl Driver {
 
     /// Read every live lane while `produce` runs on each tick, until each
     /// partition has delivered a record, and return the first offset read per
-    /// partition. Each batch is dropped once read, which acks it.
+    /// partition. Each batch is accepted and dropped once read, which acks it.
     fn read_from_end(&mut self, mut produce: impl FnMut()) -> BTreeMap<u32, i64> {
         let mut first: BTreeMap<u32, i64> = BTreeMap::new();
         let mut tick = 0;
@@ -2557,7 +2561,7 @@ fn a_zero_timeout_poll_reads_the_position_in_turn() {
     assert_eq!(watched.commit(), [(PartitionId(0), 1)]);
 
     let poll = |lane: &mut <KafkaSource as Source>::Lane| {
-        lane.poll(64, Duration::ZERO).expect("lane poll").is_some()
+        offsets_of(lane.poll(64, Duration::ZERO).expect("lane poll"), 64).is_some()
     };
     assert!(!poll(&mut watched.lanes[0]), "read out of turn");
     wait_until(HANG, "the read's turn comes", || {
@@ -2592,6 +2596,7 @@ fn hold_a_record(watched: &mut Watched, lane: usize) -> spate_core::checkpoint::
             .poll(1, Duration::from_millis(100))
             .expect("lane poll")
         {
+            batch.ack().accept_for_test();
             held = Some(batch.ack().clone());
         }
         held.is_some()
@@ -2768,7 +2773,8 @@ fn two_consumers_each_advance_past_their_own_marker() {
         || {
             driver.step(Duration::from_millis(50));
             for lane in &mut driver.lanes {
-                let _ = lane.poll(64, Duration::from_millis(50)).expect("lane poll");
+                let batch = lane.poll(64, Duration::from_millis(50)).expect("lane poll");
+                let _ = offsets_of(batch, 64);
             }
             driver.commit();
             support::committed_by_once(&brokers, &group, TOPIC, 2)
@@ -3906,6 +3912,7 @@ mod latest_start {
         wait_until(HANG, "partition 1's read", || {
             let _ = driver.source.poll_events(Duration::from_millis(10));
             if let Some(mut batch) = lane.poll(64, Duration::from_millis(10)).expect("poll") {
+                batch.ack().accept_for_test();
                 read += spate_test::drain_batch(&mut batch, 64).len();
             }
             read >= 2
@@ -4075,6 +4082,7 @@ fn a_message_with_no_timestamp_reports_no_event_time() {
             .poll(64, Duration::from_millis(100))
             .expect("lane poll")
         {
+            batch.ack().accept_for_test();
             for raw in spate_test::drain_batch(&mut batch, 64) {
                 seen.push((raw.offset, raw.timestamp_ms));
             }

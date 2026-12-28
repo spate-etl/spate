@@ -131,9 +131,11 @@ fn ack_round_trip_advances_checkpointer_watermark() {
     // Two batches; drop them out of order. The watermark stays contiguous.
     let batch1 = lanes[0].poll(2, Duration::ZERO).unwrap().unwrap();
     let ack1 = batch1.ack().clone();
+    ack1.accept_for_test();
     drop(batch1);
     let batch2 = lanes[0].poll(2, Duration::ZERO).unwrap().unwrap();
     let ack2 = batch2.ack().clone();
+    ack2.accept_for_test();
     drop(batch2);
 
     drop(ack2); // second batch resolves first
@@ -157,6 +159,7 @@ fn failed_ack_stalls_the_watermark() {
     handle.push(P0, None, b"poison");
 
     let batch = lanes[0].poll(16, Duration::ZERO).unwrap().unwrap();
+    batch.ack().accept_for_test();
     batch.ack().fail();
     drop(batch);
     cp.drain();

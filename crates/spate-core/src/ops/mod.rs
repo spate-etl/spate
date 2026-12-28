@@ -240,6 +240,11 @@ pub enum PushOutcome {
 /// ```
 pub trait RunnableChain: Send + sealed::Sealed {
     /// Push payloads `from..` of `batch` through the chain.
+    ///
+    /// The first call for a batch takes it, whatever the outcome. From then on
+    /// dropping the last [`AckRef`](crate::checkpoint::AckRef) of the batch
+    /// counts as delivery, so a caller that gives up on the batch fails its
+    /// acknowledgment first.
     fn push_batch<'buf>(&mut self, batch: &mut dyn PayloadBatch<'buf>, from: usize) -> PushOutcome;
 
     /// Flush terminal-stage state (parked records, partial encoder

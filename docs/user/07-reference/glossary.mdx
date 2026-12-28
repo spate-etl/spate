@@ -16,7 +16,9 @@ refcounted `Arc` created **per batch**, not per record. Every record
 derived from the batch clones it. `flat_map` children share the parent's, and
 multi-output routing clones per output with worst-status merge. Dropping a
 record resolves its share, and an intentional drop (a `filter`, a Skip
-policy) counts as **success**. When the last clone drops, the batch's
+policy) counts as **success**. A batch counts as failed if its handle drops
+before a chain takes it, or if the last clone drops while a thread panics. When
+the last clone drops, the batch's
 `(partition, seq, status)` reaches the checkpointer over an unbounded
 channel, so the ack path can never block behind data.
 

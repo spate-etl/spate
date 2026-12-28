@@ -415,6 +415,7 @@ where
         if let Some(mut batch) = lane.poll(64, Duration::from_millis(5)).expect("lane poll")
             && let Some(raw) = batch.next_payload()
         {
+            batch.ack().accept_for_test();
             first = Some(raw.offset);
         }
         first.is_some()

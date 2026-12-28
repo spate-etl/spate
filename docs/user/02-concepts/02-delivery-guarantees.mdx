@@ -23,6 +23,11 @@ follows the data wherever it goes:
 - Routing to multiple outputs clones it per output and merges the worst
   status.
 
+The ack starts to count when the operator chain takes the batch. If a source
+lane loses it before then, by panicking or returning an error, the batch
+resolves as failed and the partition's watermark stops before it. A batch also
+resolves as failed when its last clone drops while a thread panics.
+
 When the last clone drops, `(partition, seq, status)` flows over an
 **unbounded** channel to the checkpointer, so the ack path can never block
 behind data.

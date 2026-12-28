@@ -200,6 +200,7 @@ impl Rig {
             match self.lane.poll(want, POLL_TIMEOUT).expect("lane poll") {
                 Some(mut batch) => {
                     empty = 0;
+                    batch.ack().accept_for_test();
                     while let Some(payload) = batch.next_payload() {
                         // Each poll asks for at most what is left, so a batch
                         // that never ends trips this before it fills memory.

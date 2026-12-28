@@ -133,11 +133,13 @@ messages are being skipped. See
   The pipeline transitions to Failed, and the process exits non-zero.
   Batches still in the operator chain resolve as Failed, and their
   partitions' watermarks stall. There is no thread resurrection; the
-  orchestrator restarts the process and the data replays. A panic in the
-  operator chain never commits past unwritten data
+  orchestrator restarts the process and the data replays. A panic in a source
+  lane or the operator chain never commits past unwritten data
   (see [Delivery guarantees](02-delivery-guarantees.mdx)).
 - **Stalled watermarks are bounded**: a fatal sink write abandons its batch
-  and permanently stalls that partition's watermark. If any partition stays
+  and permanently stalls that partition's watermark. So does a source lane that
+  loses the ack of a batch it never returned, which logs a warning naming the
+  partition. If any partition stays
   stalled behind a failed batch longer than
   `checkpoint.stalled_fail_after` (default 120s), the controller fails the
   whole pipeline, so it restarts and replays instead of running indefinitely

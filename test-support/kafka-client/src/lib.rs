@@ -11,7 +11,7 @@ use spate_core::deser::Owned;
 use spate_core::error::{ErrorClass, SourceError};
 use spate_core::record::RawPayload;
 use spate_core::sink::{ChunkEncoder, SealedBatch};
-use spate_core::source::{Source, SourceEvent, SourceLane as _};
+use spate_core::source::{PayloadBatch as _, Source, SourceEvent, SourceLane as _};
 use spate_kafka::KafkaSource;
 use std::time::Duration;
 
@@ -106,6 +106,7 @@ pub fn drain_lane_with<T>(
                 .poll(64, Duration::from_millis(500))
                 .expect("lane poll")
             {
+                batch.ack().accept_for_test();
                 for raw in spate_test::drain_batch(&mut batch, 64) {
                     got.push(keep(&raw));
                 }

@@ -45,7 +45,8 @@ pub trait PayloadBatch<'buf> {
     /// The next payload, or `None` when the batch is exhausted.
     fn next_payload(&mut self) -> Option<RawPayload<'buf>>;
 
-    /// The acknowledgment handle covering every payload in this batch.
+    /// The acknowledgment handle covering every payload in this batch. The
+    /// chain that takes the batch accepts it.
     fn ack(&self) -> &AckRef;
 }
 
@@ -77,6 +78,12 @@ pub trait SourceLane: Send {
     /// has issued: one over the same offsets spins, and one below them moves
     /// the committed position back.
     /// Implementations must not busy-spin when idle; block up to `timeout`.
+    ///
+    /// A lane issues the batch's [`AckRef`] last, after everything that can
+    /// fail. If the lane drops an issued handle and returns no batch, the
+    /// partition commits nothing from those offsets on until it is assigned
+    /// again.
+    ///
     /// A lane that reports [`finished`](Self::finished) may return its
     /// end-of-input `Ok(None)` without waiting out `timeout`, because the
     /// pipeline thread stops polling it.
@@ -521,7 +528,8 @@ pub trait Source: Send {
     }
 
     /// Hear which `partitions` have a watermark stalled behind a failed
-    /// batch, such as one the sink abandoned.
+    /// batch, such as one the sink abandoned or one a lane issued an
+    /// acknowledgment for and never returned.
     ///
     /// The controller calls this on each commit tick while any partition is
     /// stalled, naming every stalled partition each time. A stall lasts until

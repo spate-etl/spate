@@ -10,17 +10,19 @@
 //! [`EmitCollector`] have no handle. All are deterministic and need no
 //! external infrastructure.
 //!
-//! # Example: source → deserialize → encode → acknowledge → commit
+//! # Example: source → chain → sink queue → acknowledge → commit
 //!
 //! The full life of a record, as a pipeline thread drives it:
 //!
 //! ```
+//! use spate_core::backpressure::InflightBudget;
 //! use spate_core::checkpoint::Checkpointer;
-//! use spate_core::deser::Deserializer;
+//! use spate_core::ops::{ChunkConfig, PushOutcome, chain_owned};
 //! use spate_core::record::PartitionId;
-//! use spate_core::sink::ChunkEncoder;
-//! use spate_core::source::{LaneId, PayloadBatch, Source, SourceCtx, SourceEvent, SourceLane};
-//! use spate_test::{EmitCollector, TestDeserializer, TestEncoder, scripted_source};
+//! use spate_core::sink::{KeyHashRouter, shard_queues};
+//! use spate_core::source::{LaneId, Source, SourceCtx, SourceEvent, SourceLane};
+//! use spate_test::{TestDeserializer, TestEncoder, scripted_source};
+//! use std::sync::Arc;
 //! use std::time::Duration;
 //!
 //! // Wire a real checkpointer to the scripted source.
@@ -37,26 +39,32 @@
 //!     panic!("expected an assignment");
 //! };
 //!
-//! // Produce, then poll → deserialize → encode.
+//! // Build the chain, with a queue for its one shard.
+//! let (queues, mut receivers) = shard_queues(1, 16);
+//! let mut chain = chain_owned::<Vec<u8>, _>(TestDeserializer::passthrough(), "example", "main")
+//!     .sink(
+//!         TestEncoder,
+//!         KeyHashRouter,
+//!         ChunkConfig::default(),
+//!         queues,
+//!         Arc::new(InflightBudget::new()),
+//!     )
+//!     .build();
+//!
+//! // Produce, then poll → push → flush.
 //! handle.push(p, Some(b"key"), b"hello");
 //! let mut batch = lanes[0].poll(512, Duration::from_millis(100)).unwrap().unwrap();
-//! let ack = batch.ack().clone();
-//! let mut out = EmitCollector::new();
-//! let mut deser = TestDeserializer::passthrough();
-//! for raw in spate_test::drain_batch(&mut batch, 512) {
-//!     deser.deserialize(&raw, &ack, &mut out).unwrap();
-//! }
-//! let mut frame = bytes::BytesMut::new();
-//! for rec in &out.records {
-//!     TestEncoder.encode(rec, &mut frame).unwrap();
-//! }
-//! assert_eq!(spate_test::decode_rows(&frame), vec![b"hello".to_vec()]);
-//!
-//! // Dropping every record (and the batch) resolves the acknowledgement;
-//! // the watermark advances; the source records the commit.
-//! drop(out);
+//! assert!(matches!(chain.push_batch(&mut batch, 0), PushOutcome::Done));
 //! drop(batch);
-//! drop(ack);
+//! assert!(matches!(chain.flush(), PushOutcome::Done));
+//!
+//! // Play the sink: take the chunk, and mark it written.
+//! let chunk = receivers[0].try_recv().unwrap();
+//! assert_eq!(spate_test::decode_rows(&chunk.frame), vec![b"hello".to_vec()]);
+//! chunk.acks.deliver();
+//!
+//! // The chunk held the batch's last acknowledgement handle, so the watermark
+//! // advances and the source records the commit.
 //! cp.drain();
 //! let watermarks = cp.take_watermarks();
 //! assert_eq!(watermarks, vec![(p, 1)]);

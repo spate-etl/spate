@@ -17,7 +17,9 @@ use rdkafka::producer::{BaseProducer, BaseRecord, Producer as _};
 use spate_core::checkpoint::Checkpointer;
 use spate_core::metrics::names;
 use spate_core::record::PartitionId;
-use spate_core::source::{Source, SourceCtx, SourceEvent, SourceLane, SourceMetricsCtx};
+use spate_core::source::{
+    PayloadBatch as _, Source, SourceCtx, SourceEvent, SourceLane, SourceMetricsCtx,
+};
 use spate_kafka::{KafkaSource, KafkaSourceConfig, KafkaStoreConfig};
 use spate_test::HANG;
 use spate_test_kafka_read::{Take, read_kept};
@@ -1062,6 +1064,7 @@ fn real_broker_revocation_before_a_marker_loses_nothing() {
             .poll(want, Duration::from_millis(200))
             .expect("lane poll")
         {
+            batch.ack().accept_for_test();
             read += spate_test::drain_batch(&mut batch, want).len();
         }
         read == 5

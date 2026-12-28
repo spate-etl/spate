@@ -25,7 +25,8 @@ tls = [
 [dependencies]
 bytes = { workspace = true }
 rdkafka = { workspace = true, optional = true }
-spate-core = { workspace = true }
+# `testing` for `AckRef::accept_for_test`.
+spate-core = { workspace = true, features = ["testing"] }
 spate-kafka = { workspace = true }
 spate-test = { workspace = true }
 spate-test-support = { workspace = true, optional = true }

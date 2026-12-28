@@ -338,8 +338,8 @@ pub struct CheckpointSection {
     /// A partition watermark stalled behind a failed batch for longer than
     /// this fails the pipeline. Failed batches only stall watermarks
     /// permanently (their data replays after restart), so this converts a
-    /// permanent sink failure (a dropped table, revoked credentials) into a
-    /// clean `Failed` exit and a restart instead of a process that runs on
+    /// permanent sink failure (a dropped table, revoked credentials), or an
+    /// acknowledgment a source lane lost, into a clean `Failed` exit and a restart instead of a process that runs on
     /// forever, consuming the source but committing nothing for that
     /// partition. The check runs on each commit tick, and a stall fails the
     /// pipeline no earlier than the second tick that finds it.

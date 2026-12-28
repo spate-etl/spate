@@ -22,7 +22,8 @@ use spate_core::error::SourceError;
 use spate_core::metrics::{MetricRole, names};
 use spate_core::record::PartitionId;
 use spate_core::source::{
-    DrainBarrier, LaneId, Source, SourceCtx, SourceEvent, SourceLane, SourceMetricsCtx,
+    DrainBarrier, LaneId, PayloadBatch as _, Source, SourceCtx, SourceEvent, SourceLane,
+    SourceMetricsCtx,
 };
 use spate_kafka::{KafkaSource, KafkaSourceConfig, KafkaStoreConfig};
 use spate_test::HANG;
@@ -700,12 +701,13 @@ pub(crate) fn recorded_meter(
 }
 
 /// The offsets of `batch` from a poll for `max_records`, none for one that
-/// retires offsets, and acknowledges it by dropping it.
+/// retires offsets. Accepts the batch and drops it, which acknowledges it.
 pub(crate) fn offsets_of(
     batch: Option<<<KafkaSource as Source>::Lane as SourceLane>::Batch<'_>>,
     max_records: usize,
 ) -> Option<Vec<i64>> {
     batch.map(|mut b| {
+        b.ack().accept_for_test();
         spate_test::drain_batch(&mut b, max_records)
             .iter()
             .map(|raw| raw.offset)
@@ -779,7 +781,7 @@ impl Watched {
     }
 
     /// Poll lane `lane` once with a timeout, so an empty return reads the
-    /// position, and drop the batch, which acknowledges it. `None` when nothing
+    /// position, and accept and drop the batch, which acknowledges it. `None` when nothing
     /// came back, and otherwise the batch's offsets, none for one that retires
     /// offsets.
     pub(crate) fn poll(&mut self, lane: usize) -> Option<Vec<i64>> {

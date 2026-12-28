@@ -11332,6 +11332,63 @@ fn hold_next_poll(h: &Harness) -> mpsc::Sender<()> {
 const LANE_POLL_PANIC: &str = "pipeline thread panicked: scripted panic in a lane's poll";
 const LANE_DROP_PANIC: &str = "pipeline thread panicked: scripted panic in a lane's drop";
 
+/// Start a run on a frozen clock with a minute between commit ticks, whose one
+/// lane loses the acknowledgment of its one batch.
+fn start_losing_an_ack(lost: LostAck) -> (Harness, Arc<crate::clock::TestClock>) {
+    let clock = crate::clock::TestClock::frozen();
+    let mut cfg = stop_config(REVOKE_DRAIN);
+    cfg.checkpoint.interval = Duration::from_secs(60);
+    let h = start_on_clock(cfg, &clock, |runtime| runtime, ok_chain);
+    h.shared.lock().unwrap().lost_acks.insert(LaneId(0), lost);
+    assign_one_lane(&h, std::slice::from_ref(&(0..1)));
+    (h, clock)
+}
+
+/// A lane that loses the acknowledgment it issued commits nothing past the
+/// batch the pipeline never got. Regression for #3045.
+#[test]
+fn a_batch_whose_ack_the_lane_lost_is_not_committed() {
+    for lost in [
+        LostAck::Panic,
+        LostAck::PanicOnceStored,
+        LostAck::Error,
+        LostAck::NoBatch,
+    ] {
+        let (h, _clock) = start_losing_an_ack(lost);
+        let panics = matches!(lost, LostAck::Panic | LostAck::PanicOnceStored);
+        if !panics {
+            wait_until(HANG, "the poll after the lost one", || polls_of(&h, 0) >= 2);
+            h.shutdown.trigger();
+        }
+        joined(&h);
+        assert_eq!(h.chain.consumed.load(Ordering::Relaxed), 0, "{lost:?}");
+        let report = h.join.join().unwrap().expect("the run starts");
+        assert_eq!(report.final_watermarks, [], "{lost:?}");
+        assert_eq!(
+            matches!(report.state, ExitState::Failed(_)),
+            panics,
+            "{lost:?}: {:?}",
+            report.state
+        );
+    }
+}
+
+/// A partition whose lane lost an acknowledgment and polls on is stalled, so
+/// the source hears of it on the next commit tick.
+#[test]
+fn a_lost_ack_stalls_its_partition() {
+    for lost in [LostAck::Error, LostAck::NoBatch] {
+        let (h, clock) = start_losing_an_ack(lost);
+        wait_until(HANG, "the poll after the lost one", || polls_of(&h, 0) >= 2);
+        passes(&h, 3);
+        tick(&h, &clock, Duration::from_secs(60));
+        let stalled = h.shared.lock().unwrap().stalled.clone();
+        assert_eq!(stalled, [vec![PartitionId(0)]], "{lost:?}");
+        h.shutdown.trigger();
+        joined(&h);
+    }
+}
+
 /// A panic in a flush the thread makes between batches ends the run, for the
 /// flush of a commit hint, of a revocation and of a lull.
 #[test]

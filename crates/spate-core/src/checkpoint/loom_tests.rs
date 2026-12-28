@@ -31,6 +31,7 @@ fn recorded_ack() -> (AckRef, Arc<Mutex<Vec<AckMsg>>>) {
 fn resolves_exactly_once_with_worst_status() {
     loom::model(|| {
         let (ack, recorder) = recorded_ack();
+        ack.accept();
         let failing = ack.clone();
         let passing = ack.clone();
 
@@ -53,11 +54,33 @@ fn resolves_exactly_once_with_worst_status() {
     });
 }
 
+/// A failure that races the chain taking the batch is never lost.
+#[test]
+fn accept_racing_fail_resolves_failed() {
+    loom::model(|| {
+        let (ack, recorder) = recorded_ack();
+        let failing = ack.clone();
+
+        let t = loom::thread::spawn(move || {
+            failing.fail();
+            drop(failing);
+        });
+        ack.accept();
+        drop(ack);
+        t.join().unwrap();
+
+        let msgs = recorder.lock().unwrap();
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].status, AckStatus::Failed);
+    });
+}
+
 /// With no failure on any thread, every interleaving resolves `Delivered`.
 #[test]
 fn resolves_delivered_without_failure() {
     loom::model(|| {
         let (ack, recorder) = recorded_ack();
+        ack.accept();
         let a = ack.clone();
         let b = ack.clone();
 
@@ -79,6 +102,7 @@ fn resolves_delivered_without_failure() {
 fn clone_drop_races_resolve_once() {
     loom::model(|| {
         let (ack, recorder) = recorded_ack();
+        ack.accept();
         let seed = ack.clone();
 
         let t1 = loom::thread::spawn(move || {

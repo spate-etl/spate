@@ -3,7 +3,7 @@
 //! chain. The Checkpointer, DrainBarrier, and WatermarkController in the
 //! loop are always the real implementations.
 
-use crate::checkpoint::AckIssuer;
+use crate::checkpoint::{AckIssuer, AckRef};
 use crate::config::{
     AdminSection, BackpressureSection, CheckpointSection, ComponentConfig, MetricsExporter,
     MetricsSection, PinningMode, PipelineConfig, PipelineSection, SinkSection,
@@ -73,6 +73,8 @@ pub(crate) struct SourceLog {
     pub(crate) lane_polls: Vec<(LaneId, Duration)>,
     /// Lanes that panic in every poll, once a hold in `held_polls` ends.
     pub(crate) panicking_polls: BTreeSet<LaneId>,
+    /// How a lane loses the acknowledgment its next batch is issued.
+    pub(crate) lost_acks: BTreeMap<LaneId, LostAck>,
     /// Lanes that panic when they drop, unless their thread already unwinds.
     pub(crate) panicking_drops: BTreeSet<LaneId>,
     /// How many times the driver asked each lane whether it has finished.
@@ -298,6 +300,7 @@ impl Source for FakeSource {
                 let lanes = specs
                     .into_iter()
                     .map(|s| FakeLane {
+                        stored_ack: None,
                         id: s.id,
                         partition: s.partition,
                         batches: s.batches.into(),
@@ -314,6 +317,7 @@ impl Source for FakeSource {
                 let lanes = specs
                     .into_iter()
                     .map(|s| FakeLane {
+                        stored_ack: None,
                         id: s.id,
                         partition: s.partition,
                         batches: s.batches.into(),
@@ -461,7 +465,22 @@ impl Source for FakeSource {
     }
 }
 
+/// How a [`FakeLane`] loses the acknowledgment it issued for a batch.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum LostAck {
+    /// It panics with the handle on its stack.
+    Panic,
+    /// It panics after it stored the handle in itself.
+    PanicOnceStored,
+    /// It drops the handle and returns a retryable error.
+    Error,
+    /// It drops the handle and returns no batch.
+    NoBatch,
+}
+
 pub(crate) struct FakeLane {
+    /// Set by [`LostAck::PanicOnceStored`].
+    stored_ack: Option<AckRef>,
     id: LaneId,
     partition: PartitionId,
     batches: VecDeque<Vec<(i64, Vec<u8>)>>,
@@ -528,6 +547,19 @@ impl SourceLane for FakeLane {
                 self.current = batch;
                 let last = self.current.last().expect("non-empty batch").0;
                 let ack = self.issuer.issue(self.partition, last);
+                let lost = self.log.lock().unwrap().lost_acks.remove(&self.id);
+                match lost {
+                    None => {}
+                    Some(LostAck::Panic) => panic!("scripted panic in a lane's poll"),
+                    Some(LostAck::PanicOnceStored) => {
+                        self.stored_ack = Some(ack);
+                        panic!("scripted panic in a lane's poll");
+                    }
+                    Some(LostAck::Error) => {
+                        return Err(SourceError::retryable("scripted poll error"));
+                    }
+                    Some(LostAck::NoBatch) => return Ok(None),
+                }
                 let payloads: &[(i64, Vec<u8>)] = match self.current.as_slice() {
                     [(_, bytes)] if bytes == NO_PAYLOAD => &[],
                     all => all,
@@ -781,6 +813,7 @@ impl Sealed for FakeChain {}
 impl RunnableChain for FakeChain {
     fn push_batch<'buf>(&mut self, batch: &mut dyn PayloadBatch<'buf>, from: usize) -> PushOutcome {
         if from == 0 {
+            batch.ack().accept();
             self.batches_seen += 1;
         }
         match &self.mode {

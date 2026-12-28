@@ -361,6 +361,20 @@ fn a_feature_turned_on_through_a_dev_dependency_is_refused() {
     assert!(refused.contains("head 'shared/x,shared/y'"), "{refused}");
 }
 
+/// A target only the base declares is named, and it does not turn a feature on
+/// in the package the shared targets link.
+#[test]
+fn a_target_removed_since_the_base_is_named_and_the_rest_compare() {
+    let shared = shared(true, &["x", "y"]);
+    let bench = Bench::new(
+        &[shared, owner("aa", X), owner("bb", Y)],
+        &[shared, owner("aa", X)],
+    );
+    let report = report(&bench.ab(&[]));
+    assert_eq!(measured(&report), ["aa", "shared"]);
+    assert_eq!(left_out(&report), [("bb/bb_wall", "other")]);
+}
+
 /// Two trees with no target in common are refused before either is built.
 #[test]
 fn trees_that_share_no_target_are_refused_before_a_build() {

@@ -964,6 +964,30 @@ mod tests {
         }
     }
 
+    /// A failure body that stops at exactly the cap is not waited on for more.
+    #[tokio::test]
+    async fn a_failure_body_that_stops_at_the_cap_is_not_waited_on() {
+        const CAP: usize = 64 * 1024;
+        let url = test_servers::oversized_failure_server(CAP as u64 + 1, CAP);
+        let store = crate::testutil::stub_store_through(
+            &url,
+            crate::connector::StoreConnector::new(crate::UnaddressableKeys::default()),
+        )
+        .with_client_options(
+            object_store::ClientOptions::new()
+                .with_allow_http(true)
+                .with_timeout_disabled(),
+        )
+        .build()
+        .expect("build the S3 store");
+        // The server holds the connection and the client has no timeout of its
+        // own, so a read past the cap hangs.
+        let e = tokio::time::timeout(spate_test::HANG, get_error(&store))
+            .await
+            .expect("the read stops at the cap");
+        assert_eq!(e.to_string().matches('~').count(), CAP);
+    }
+
     /// A failure body cut inside a multibyte character keeps the store's
     /// status and class: the cut moves back to the character's start.
     #[tokio::test]

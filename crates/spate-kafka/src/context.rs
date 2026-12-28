@@ -98,6 +98,11 @@ impl SourceHooks {
         self.rewound.load(Ordering::Acquire)
     }
 
+    /// The latest statistics snapshot, if one arrived since the last call.
+    pub(crate) fn take_stats(&self) -> Option<Box<Statistics>> {
+        self.stats.lock().expect("stats lock").take()
+    }
+
     /// The text of this thread's latest error callback, when its code is
     /// `code`. The entry is removed either way.
     pub(crate) fn take_error(&self, code: RDKafkaErrorCode) -> Option<String> {
@@ -112,8 +117,8 @@ impl SourceHooks {
 
 impl Hooks for SourceHooks {
     fn stats(&self, statistics: Statistics) {
-        // Latest wins; the source's controller thread or the feed's consumer
-        // thread drains it.
+        // Latest wins; the source's controller thread or the thread
+        // polling the feed's client drains it.
         *self.stats.lock().expect("stats lock") = Some(Box::new(statistics));
     }
 

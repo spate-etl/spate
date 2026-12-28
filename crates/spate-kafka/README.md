@@ -252,6 +252,7 @@ feed:
     attempt_topic: orders-attempts  # required; compacted attempt records
     delivery_timeout: 30s           # bound on each write's delivery report
     statistics_interval: 5s         # librdkafka statistics; 0s turns them off
+    misplaced_partition_timeout: 60s  # time off a partition's leader before failing; 0s off
     rdkafka: {}                     # raw properties for every feed client
   attempt_cap: 10                   # a key of feed: itself, beside kafka:
 ```
@@ -297,7 +298,9 @@ says how to create each topic.
 A write that fails transiently is sent again after a backoff from 200 ms up to
 5 s while the worker still owns its partition, and only its own partition waits
 for it. Each wait is drawn at random between 80% and 100% of its step, so writes
-that fail together are sent again apart.
+that fail together are sent again apart. A partition whose client librdkafka
+leaves on a broker that does not lead it stops the feed after
+`misplaced_partition_timeout`.
 [How a unit finishes](https://spate.kainth.dev/docs/user/connectors/feeds/kafka#how-a-unit-finishes)
 and
 [Counting deliveries](https://spate.kainth.dev/docs/user/connectors/feeds/kafka#counting-deliveries)

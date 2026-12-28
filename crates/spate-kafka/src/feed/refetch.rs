@@ -16,6 +16,7 @@ use super::consumer::{COMMIT_INTERVAL, POLL_TIMEOUT, Read, read_message};
 use super::events;
 use super::gate::GATE_STEP;
 use super::inflight::Tp;
+use super::leader::LeaderCheck;
 use super::park::Job;
 use super::{Core, Gating, LatchOnPanic, READY_CAPACITY, State};
 use crate::client::list_offset;
@@ -48,7 +49,7 @@ enum End {
 /// The refetch thread's state.
 pub(crate) struct Refetch {
     core: Arc<Core>,
-    consumer: BaseConsumer<SourceContext>,
+    pub(super) consumer: BaseConsumer<SourceContext>,
     /// The bound on a job's reads, the feed's delivery timeout.
     delivery_timeout: Duration,
     /// The bound on each wait for due units.
@@ -58,6 +59,9 @@ pub(crate) struct Refetch {
     /// Partitions whose last job ran out of time, warned for once until a
     /// job of theirs reads to its end.
     timed_out: BTreeSet<Tp>,
+    /// Follows the partitions with due units for one left off its leader. A
+    /// run spans jobs, since a job can end before the limit.
+    leaders: LeaderCheck,
 }
 
 impl Refetch {
@@ -69,6 +73,7 @@ impl Refetch {
     /// when librdkafka refuses the client configuration.
     pub(crate) fn new(config: &Trusted, core: Arc<Core>) -> Result<Refetch, ConnectError> {
         let consumer = super::attempt::reader(config, FeedRole::Refetch, "the refetch reader")?;
+        let leaders = LeaderCheck::refetch(&core, config.fetch_limit(FeedRole::Refetch));
         Ok(Refetch {
             core,
             consumer,
@@ -76,6 +81,7 @@ impl Refetch {
             step: GATE_STEP,
             request: GATE_STEP,
             timed_out: BTreeSet::new(),
+            leaders,
         })
     }
 
@@ -128,8 +134,9 @@ impl Refetch {
 
     /// The next job, or `None` after waiting up to one step for one. No job
     /// starts while the reader's buffer is full or the feed is stopping.
-    pub(super) fn next_job(&self) -> Option<Job> {
+    pub(super) fn next_job(&mut self) -> Option<Job> {
         self.serve();
+        self.check_leaders();
         let mut st = self.core.lock();
         // Checked under the state lock that the gate marks units due under
         // and `stop` stores the stop flag under, so neither wake is missed.
@@ -170,6 +177,21 @@ impl Refetch {
                     &error,
                 );
             }
+        }
+    }
+
+    /// Stop the feed on a partition left off its leader while it holds due
+    /// units, read from the latest statistics snapshot, if one arrived since
+    /// the last call.
+    fn check_leaders(&mut self) {
+        let Some(stats) = self.consumer.context().take_stats() else {
+            return;
+        };
+        let core = &self.core;
+        let held =
+            |topic: &Arc<str>, partition| core.lock().parked.has_due(&Tp::new(topic, partition));
+        if let Some(error) = self.leaders.stuck(&stats, held) {
+            core.latch_running(error);
         }
     }
 
@@ -275,7 +297,7 @@ impl Refetch {
     /// it out of `due`. Returns how the read ended and how many units it
     /// returned.
     fn read_back(
-        &self,
+        &mut self,
         tp: &Tp,
         due: &mut BTreeMap<i64, Receipt>,
         started: std::time::Instant,
@@ -299,6 +321,7 @@ impl Refetch {
         }
         let mut returned = 0;
         let end = loop {
+            self.check_leaders();
             if self.core.stopped() || self.core.latched() {
                 break End::Ended;
             }

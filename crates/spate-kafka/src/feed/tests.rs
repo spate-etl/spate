@@ -2422,6 +2422,8 @@ mod cluster {
     //! The feed against rdkafka's in-process MockCluster, where a test reads
     //! the feed's buffer and ownership directly.
 
+    mod leaders;
+
     use super::super::attempt::{self, Follower};
     use super::super::config::Trusted;
     use super::super::consumer::{self, COMMIT_INTERVAL, Driver, POLL_BATCH, Wait, tpl_of};
@@ -4451,7 +4453,7 @@ mod cluster {
         let (config, core) = gate_parts(&cluster, "refetch-size", SyncClock::system());
         let core = Arc::new(core);
         let offsets: Vec<i64> = (0..i64::try_from(READY_CAPACITY).unwrap()).collect();
-        let refetch = refetching(&config, &core, &offsets);
+        let mut refetch = refetching(&config, &core, &offsets);
         core.lock().admitting = READY_CAPACITY;
         assert!(
             refetch.next_job().is_none(),
@@ -4570,7 +4572,7 @@ mod cluster {
         let cluster = cluster_with(0);
         let (config, core) = gate_parts(&cluster, "refetch-serve", SyncClock::system());
         let core = Arc::new(core);
-        let refetch = refetching(&config, &core, &[]);
+        let mut refetch = refetching(&config, &core, &[]);
         cluster.broker_down(1).unwrap();
         let capture = spate_test::LogCapture::new();
         capture.during(tracing::Level::WARN, || {
@@ -4698,7 +4700,7 @@ mod cluster {
         let cluster = cluster_with(0);
         let (config, core) = gate_parts(&cluster, "refetch-latched", SyncClock::system());
         let core = Arc::new(core);
-        let refetch = refetching(&config, &core, &[2]);
+        let mut refetch = refetching(&config, &core, &[2]);
         core.latch("a test latched the feed");
         assert!(refetch.next_job().is_none());
         assert!(core.lock().refetch_jobs.is_empty());

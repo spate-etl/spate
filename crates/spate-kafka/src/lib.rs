@@ -98,6 +98,7 @@ mod error;
 mod feed;
 mod lane;
 mod metrics;
+mod misplaced;
 mod security;
 mod sink;
 mod source;

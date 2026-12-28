@@ -86,7 +86,12 @@ impl Role for Client<'_> {
     }
 
     fn statistics(&self) -> bool {
-        matches!(self.role, FeedRole::Consumer | FeedRole::Producer)
+        // The follower's and the refetch reader's feed only the check behind
+        // `misplaced_partition_timeout`.
+        matches!(
+            self.role,
+            FeedRole::Consumer | FeedRole::Producer | FeedRole::Follower | FeedRole::Refetch
+        )
     }
 
     fn declare(&self, keys: &mut Keys<'_>) {
@@ -237,6 +242,11 @@ struct Body {
     delivery_timeout: Duration,
     #[serde(with = "humantime_serde", default = "default_statistics_interval")]
     statistics_interval: Duration,
+    #[serde(
+        with = "humantime_serde",
+        default = "crate::config::default_misplaced_partition_timeout"
+    )]
+    misplaced_partition_timeout: Duration,
     #[serde(default)]
     rdkafka: BTreeMap<String, String>,
 }
@@ -287,9 +297,24 @@ pub struct KafkaFeedConfig {
     /// reads a lagging attempt partition, and each one with parked units,
     /// outside that bound. Defaults to 30 s.
     pub delivery_timeout: Duration,
-    /// librdkafka's statistics interval. Zero disables statistics. Defaults
-    /// to 5 s.
+    /// librdkafka's statistics interval. Zero disables statistics, and the
+    /// check behind
+    /// [`misplaced_partition_timeout`](Self::misplaced_partition_timeout) with
+    /// them. Defaults to 5 s.
     pub statistics_interval: Duration,
+    /// How long a partition may be read from or written through a broker
+    /// other than its leader before the feed stops on a Fatal error, which
+    /// names the partition and both brokers. librdkafka can leave a partition
+    /// there after a leader move, and does not move it back.
+    ///
+    /// It is read from the statistics snapshots, so it needs
+    /// `statistics_interval` above zero, and the error also waits for three
+    /// consecutive snapshots that show it. When the store's or the feed's
+    /// `rdkafka` sets a non-empty `client.rack`, the check is off for the
+    /// clients that read, since fetching from a follower is then expected. It
+    /// stays on for the producer, which writes only to a leader. Zero disables
+    /// it. Defaults to 60 s.
+    pub misplaced_partition_timeout: Duration,
     /// Raw librdkafka properties for every feed client, applied after the
     /// store's `rdkafka`. Connection properties (`security.protocol`,
     /// `ssl.*`, `sasl.*`, `enable.ssl.*`, `enable.sasl.*`, `https.ca.*`) go in
@@ -315,6 +340,7 @@ impl std::fmt::Debug for KafkaFeedConfig {
             attempt_topic,
             delivery_timeout,
             statistics_interval,
+            misplaced_partition_timeout,
             rdkafka,
             attempt_cap,
         } = self;
@@ -326,6 +352,7 @@ impl std::fmt::Debug for KafkaFeedConfig {
             .field("attempt_topic", attempt_topic)
             .field("delivery_timeout", delivery_timeout)
             .field("statistics_interval", statistics_interval)
+            .field("misplaced_partition_timeout", misplaced_partition_timeout)
             .field("rdkafka", &redact::map(rdkafka.keys()))
             .field("attempt_cap", attempt_cap)
             .finish()
@@ -354,6 +381,7 @@ impl KafkaFeedConfig {
             attempt_topic: attempt_topic.into(),
             delivery_timeout: default_delivery_timeout(),
             statistics_interval: default_statistics_interval(),
+            misplaced_partition_timeout: crate::config::default_misplaced_partition_timeout(),
             rdkafka: BTreeMap::new(),
             attempt_cap: spate_core::feed::DEFAULT_ATTEMPT_CAP,
         }
@@ -380,6 +408,7 @@ impl KafkaFeedConfig {
             attempt_topic: body.attempt_topic,
             delivery_timeout: body.delivery_timeout,
             statistics_interval: body.statistics_interval,
+            misplaced_partition_timeout: body.misplaced_partition_timeout,
             rdkafka: body.rdkafka,
             attempt_cap: section.attempt_cap_or_default(),
         };
@@ -598,6 +627,17 @@ impl Trusted {
         .trusting(self.ca_pem.as_deref())
     }
 
+    /// How long a partition `role` reads may be off its leader: the
+    /// configured timeout, or zero when `client.rack` lets the brokers send
+    /// its fetches to a follower.
+    pub(crate) fn fetch_limit(&self, role: FeedRole) -> Duration {
+        let base = self.base(crate::security::openssl_env_overrides());
+        crate::misplaced::fetch_limit(
+            &base.config(&self.client(role)),
+            self.misplaced_partition_timeout,
+        )
+    }
+
     /// The config decoded from `section`, over a store for `brokers`, with
     /// no bundle, for a test that creates feed clients.
     #[cfg(test)]
@@ -698,6 +738,31 @@ mod tests {
         }
     }
 
+    /// Pins that `client.rack` in the store's `rdkafka` turns the leader check
+    /// off for the clients that read, as it does in the feed's own.
+    #[test]
+    fn a_rack_in_the_stores_map_turns_the_fetch_limit_off() {
+        for (rack, expected) in [("az1", Duration::ZERO), ("", Duration::from_secs(60))] {
+            let mut store = KafkaStoreConfig::new("localhost:9092");
+            store.rdkafka.insert("client.rack".to_owned(), rack.into());
+            let config = Trusted::with_bundle(
+                parse(MINIMAL).unwrap(),
+                store,
+                SectionPath::unplaced(crate::client::COMPONENT_TYPE),
+                &FeedRole::ALL,
+                |_| Ok(None),
+            )
+            .unwrap();
+            for role in [FeedRole::Consumer, FeedRole::Follower, FeedRole::Refetch] {
+                assert_eq!(
+                    config.fetch_limit(role),
+                    expected,
+                    "{role:?}, rack {rack:?}"
+                );
+            }
+        }
+    }
+
     /// A store's credential reaches every role's client as written, and the
     /// merge leaves the feed's own `rdkafka` as configured.
     #[test]
@@ -760,16 +825,18 @@ mod tests {
         assert_eq!(config.attempt_topic, "units-attempts");
         assert_eq!(config.delivery_timeout, Duration::from_secs(30));
         assert_eq!(config.statistics_interval, Duration::from_secs(5));
+        assert_eq!(config.misplaced_partition_timeout, Duration::from_mins(1));
         assert!(config.rdkafka.is_empty());
         assert_eq!(config.attempt_cap.get(), 10);
 
         let config = parse(&format!(
-            "{MINIMAL}  delivery_timeout: 10s\n  statistics_interval: 0s\n  \
+            "{MINIMAL}  delivery_timeout: 10s\n  statistics_interval: 0s\n  misplaced_partition_timeout: 90s\n  \
              rdkafka:\n    max.poll.interval.ms: \"60000\"\n"
         ))
         .unwrap();
         assert_eq!(config.delivery_timeout, Duration::from_secs(10));
         assert_eq!(config.statistics_interval, Duration::ZERO);
+        assert_eq!(config.misplaced_partition_timeout, Duration::from_secs(90));
         assert_eq!(config.rdkafka["max.poll.interval.ms"], "60000");
     }
 
@@ -889,7 +956,7 @@ mod tests {
             err,
             "feed.kafka.attempt_cap: unknown field `attempt_cap`, expected one of `group_id`, \
              `topic`, `retry_topic`, `dead_letter_topic`, `attempt_topic`, `delivery_timeout`, \
-             `statistics_interval`, `rdkafka`"
+             `statistics_interval`, `misplaced_partition_timeout`, `rdkafka`"
         );
     }
 
@@ -1118,7 +1185,7 @@ mod tests {
 
     /// Pins the follower's settings: the feed's group, the four keys that
     /// keep it a reader that commits nothing, over a passthrough that sets
-    /// them otherwise, and no statistics.
+    /// them otherwise, and the feed's statistics interval.
     #[test]
     fn the_follower_config_joins_the_feeds_group_and_only_reads() {
         let mut config = trusted(&format!(
@@ -1148,7 +1215,7 @@ mod tests {
         ] {
             assert_eq!(follower.get(key), Some(value), "follower {key}");
         }
-        assert_eq!(follower.get("statistics.interval.ms"), None);
+        assert_eq!(follower.get("statistics.interval.ms"), Some("5000"));
     }
 
     /// Pins that `Debug` shows every `rdkafka` key and none of the values.
@@ -1192,14 +1259,17 @@ mod tests {
         }
     }
 
-    /// Pins which of the feed's clients emit statistics: the consumer and
-    /// the producer, whose snapshots the feed reads, and no other.
+    /// Pins which of the feed's clients emit statistics: those whose
+    /// snapshots the feed reads, and no other.
     #[test]
-    fn only_the_consumer_and_producer_emit_statistics() {
+    fn only_the_clients_the_feed_checks_emit_statistics() {
         let config = trusted(&format!("{MINIMAL}  statistics_interval: 2s\n"));
         for role in FeedRole::ALL {
-            let expected =
-                matches!(role, FeedRole::Consumer | FeedRole::Producer).then_some("2000");
+            let expected = matches!(
+                role,
+                FeedRole::Consumer | FeedRole::Producer | FeedRole::Follower | FeedRole::Refetch
+            )
+            .then_some("2000");
             assert_eq!(
                 config.config(role, true).get("statistics.interval.ms"),
                 expected,

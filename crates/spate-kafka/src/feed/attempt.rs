@@ -35,6 +35,7 @@ use super::FeedRole;
 use super::config::COMPONENT;
 use super::config::Trusted;
 use super::consumer::POLL_TIMEOUT;
+use super::leader::LeaderCheck;
 use super::{Core, LatchOnPanic, Topics};
 use crate::client::read_position;
 use crate::context::{SourceContext, SourceHooks};
@@ -397,10 +398,12 @@ pub(crate) fn test_lister(config: &Trusted) -> Lister {
 /// partition from its start into the ledger.
 pub(crate) struct Follower {
     core: Arc<Core>,
-    consumer: BaseConsumer<SourceContext>,
+    pub(super) consumer: BaseConsumer<SourceContext>,
     ledger: SharedLedger,
     /// One list per attempt partition, to read its position into.
     positions: Vec<TopicPartitionList>,
+    /// Follows the attempt partitions for one left off its leader.
+    leaders: LeaderCheck,
 }
 
 impl Follower {
@@ -433,11 +436,13 @@ impl Follower {
             positions.push(one);
         }
         let ledger = Arc::clone(&core.ledger);
+        let leaders = LeaderCheck::follower(&core, config.fetch_limit(FeedRole::Follower));
         Ok(Follower {
             core,
             consumer,
             ledger,
             positions,
+            leaders,
         })
     }
 
@@ -462,16 +467,28 @@ impl Follower {
             thread: "follower",
         };
         while !self.core.stopped() && !self.core.latched() {
-            match self.consumer.poll(POLL_TIMEOUT) {
-                None => self.note_positions(),
-                Some(Ok(message)) => {
-                    if let Err(e) = self.on_message(&message) {
-                        // Latched with no ledger guard held.
-                        self.core.latch(&e.to_string());
-                    }
+            self.step();
+        }
+    }
+
+    /// Poll once, then check the latest statistics snapshot. A follower with
+    /// a backlog reads a message on every turn, so the check runs on each.
+    pub(super) fn step(&mut self) {
+        match self.consumer.poll(POLL_TIMEOUT) {
+            None => self.note_positions(),
+            Some(Ok(message)) => {
+                if let Err(e) = self.on_message(&message) {
+                    // Latched with no ledger guard held.
+                    self.core.latch(&e.to_string());
                 }
-                Some(Err(error)) => self.on_error(&error),
             }
+            Some(Err(error)) => self.on_error(&error),
+        }
+        // The follower assigns itself every attempt partition.
+        if let Some(stats) = self.consumer.context().take_stats()
+            && let Some(error) = self.leaders.stuck(&stats, |_, _| true)
+        {
+            self.core.latch_running(error);
         }
     }
 

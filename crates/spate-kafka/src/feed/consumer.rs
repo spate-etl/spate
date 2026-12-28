@@ -80,6 +80,7 @@ use super::attempt::{ORIGIN_HEADER_C, PublishId};
 use super::events::{self, Cause};
 use super::inflight::Point;
 use super::inflight::{Position, Tp};
+use super::leader::LeaderCheck;
 use super::write::{
     self, Destination, Finish, Move, OutHeaders, Outgoing, Producer, Tombstone, Write,
 };
@@ -145,6 +146,8 @@ pub(crate) struct Driver {
     /// Called before each call that reads end offsets or seeks, for a test.
     #[cfg(test)]
     pub(crate) on_call: Option<Box<dyn FnMut(Wait) + Send>>,
+    /// Follows the owned partitions for one left off its leader.
+    leaders: LeaderCheck,
     assigned_once: bool,
     last_commit: Instant,
     /// Each wait of the stop path and for a commit's answer, for a test to
@@ -239,8 +242,10 @@ impl Driver {
         consumer: BaseConsumer<SourceContext>,
         producer: Producer,
         call_bound: Duration,
+        fetch_limit: Duration,
     ) -> Driver {
         let core_now = core.clock().now();
+        let leaders = LeaderCheck::consumer(&core, fetch_limit);
         #[cfg(test)]
         let waits: Arc<std::sync::Mutex<Vec<Wait>>> = Arc::default();
         Driver {
@@ -261,6 +266,7 @@ impl Driver {
             seek_with: None,
             #[cfg(test)]
             on_call: None,
+            leaders,
             assigned_once: false,
             last_commit: core_now,
             #[cfg(test)]
@@ -510,21 +516,23 @@ impl Driver {
     }
 
     /// Translate the consumer's latest statistics snapshot, if one arrived
-    /// since the last turn. The owned set is copied under the state lock and
-    /// translated after it is released.
+    /// since the last turn, and stop the feed on an owned partition left off
+    /// its leader. The owned set is copied under the state lock and read after
+    /// it is released.
     pub(crate) fn publish_stats(&mut self) {
-        let Some(stats) = self
-            .consumer
-            .context()
-            .stats
-            .lock()
-            .expect("stats lock")
-            .take()
-        else {
+        let Some(stats) = self.consumer.context().take_stats() else {
             return;
         };
         let owned: Vec<Tp> = self.core.lock().tracker.owned().cloned().collect();
         self.core.publish_consumer_stats(&stats, &owned);
+        let held = |topic: &Arc<str>, partition| {
+            owned
+                .iter()
+                .any(|tp| tp.partition == partition && tp.topic == *topic)
+        };
+        if let Some(error) = self.leaders.stuck(&stats, held) {
+            self.core.latch_running(error);
+        }
     }
 
     /// Serve every rebalance the context recorded.

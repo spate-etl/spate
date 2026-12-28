@@ -13,6 +13,11 @@
 //! shared state, change it, and hand any write to the producer, so none of
 //! them waits on I/O (INV-2).
 //!
+//! The group member, the follower, the refetch reader and the producer each
+//! check their statistics snapshots for a partition librdkafka left on a
+//! broker that does not lead it, and stop the feed on one, as the `leader`
+//! module describes.
+//!
 //! # Offsets
 //!
 //! A unit is a message: its key, or its position
@@ -27,7 +32,8 @@
 //! to the dead-letter topic, once the tombstone sent after that write is
 //! confirmed. A write that fails transiently is sent again after a backoff,
 //! and its offset stays unfinished meanwhile, so a stuck write holds back
-//! only its own partition.
+//! only its own partition. The feed stops when writes keep failing because
+//! the producer was left on a broker that does not lead the partition.
 //!
 //! # Counting
 //!
@@ -50,6 +56,7 @@ mod depth;
 mod events;
 mod gate;
 mod inflight;
+mod leader;
 mod park;
 mod producer;
 mod publisher;
@@ -287,7 +294,9 @@ impl State {
 /// delivery reports and its [`Feed`] methods share.
 ///
 /// Lock order: the state lock, then the ledger's. The state lock is never
-/// taken while the ledger's is held. The metric slots are leaves: none is
+/// taken while the ledger's is held. The producer's leader check is locked
+/// with neither held, and released before either is taken. The metric slots
+/// are leaves: none is
 /// held while another lock is taken, and none is taken while the state lock
 /// is held.
 #[derive(Debug)]
@@ -314,9 +323,11 @@ pub(crate) struct Core {
     /// The clock the feed's timed reads take: the commit cadence, resend due
     /// times, the gate's pass bound and the durations it logs.
     clock: SyncClock,
-    /// Whether the consumer and producer emit statistics, from a non-zero
+    /// Whether the feed's clients emit statistics, from a non-zero
     /// `statistics_interval`.
     statistics_enabled: bool,
+    /// How long a partition the producer writes may be off its leader.
+    write_limit: Duration,
     /// The write families, empty until `attach_metrics`. An `Arc` so a settle
     /// counts without holding the slot.
     metrics: Mutex<Option<Arc<KafkaFeedMetrics>>>,
@@ -351,6 +362,7 @@ impl Core {
             fences: AtomicUsize::new(0),
             clock,
             statistics_enabled: !config.statistics_interval.is_zero(),
+            write_limit: config.misplaced_partition_timeout,
             metrics: Mutex::new(None),
             consumer_stats: Mutex::default(),
             producer_stats: Mutex::default(),
@@ -454,11 +466,28 @@ impl Core {
     /// taken, and wake the reader. The consumer thread then commits nothing
     /// more and ends. The first latch wins. Returns the latched error.
     pub(crate) fn latch_error(&self, error: FeedError) -> FeedError {
+        self.latch_in(self.lock(), error)
+    }
+
+    /// [`latch_error`](Self::latch_error), unless the feed is stopping. A
+    /// latch then would lose the last commit, and a stopping feed reads
+    /// nothing more.
+    pub(crate) fn latch_running(&self, error: FeedError) {
+        let st = self.lock();
+        // A feed dropped without a close sets only the stop flag. Both are
+        // set under the state lock, so neither changes before the latch.
+        if !st.stopping && !self.stopped() {
+            self.latch_in(st, error);
+        }
+    }
+
+    fn latch_in(&self, mut st: MutexGuard<'_, State>, error: FeedError) -> FeedError {
         let (error, first, close) = {
-            let mut st = self.lock();
             let (error, first) = st.signal.latch(error);
             st.resends.clear();
-            (error, first, st.close.take())
+            let close = st.close.take();
+            drop(st);
+            (error, first, close)
         };
         if first {
             tracing::error!(error = %spate_core::error::chain(&error), "the Kafka feed stopped");
@@ -662,6 +691,11 @@ impl Drop for LatchOnPanic {
 /// its writes. Units not yet finished are delivered again to the next owner of
 /// their partition. A feed that stopped on a Fatal error commits nothing
 /// more, so every unit since its last commit is delivered again.
+///
+/// A partition that one of the feed's clients keeps reading from or writing
+/// through a broker that does not lead it stops the feed on a Fatal error,
+/// once that lasts longer than
+/// [`misplaced_partition_timeout`](KafkaFeedConfig::misplaced_partition_timeout).
 ///
 /// [`read_depth`](Feed::read_depth) reports the group's lag on the work and
 /// retry topics, or the sum of the dead-letter topic's end offsets, read at the
@@ -1034,6 +1068,13 @@ fn producer_parts(
     attempt_partitions: NonZeroU32,
     clock: SyncClock,
 ) -> Result<(Arc<Core>, Producer), ConnectError> {
+    if config.statistics_interval.is_zero() && !config.misplaced_partition_timeout.is_zero() {
+        tracing::warn!(
+            topic = %config.topic,
+            "statistics disabled (statistics_interval: 0s): misplaced_partition_timeout is off, \
+             and the feed does not report a partition left on a broker that does not lead it"
+        );
+    }
     let openssl_env = crate::security::openssl_env_overrides();
     let core = Arc::new(Core::new(config, attempt_partitions, clock));
     let producer = config
@@ -1069,7 +1110,13 @@ fn parts(
     consumer
         .subscribe(&[&config.topic, &config.retry_topic])
         .map_err(|e| ConnectError::refused(COMPONENT, "subscribing").with_source(e))?;
-    let driver = Driver::new(Arc::clone(&core), consumer, producer.clone(), call_bound);
+    let driver = Driver::new(
+        Arc::clone(&core),
+        consumer,
+        producer.clone(),
+        call_bound,
+        config.fetch_limit(FeedRole::Consumer),
+    );
     Ok((core, producer, driver))
 }
 

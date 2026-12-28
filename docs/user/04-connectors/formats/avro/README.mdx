@@ -291,10 +291,10 @@ These settings and limits shape the edge cases:
   each thread that receives no records can hold up to the bounds again.
 - `prewarm_subjects` above either bound keeps the subjects listed last, and
   the rest are fetched by id when a record needs them.
-- A successful registry response over 8 MiB is refused before it is read in full,
-  whatever schema it holds. Its id is negatively cached and its records follow
-  the `ErrorPolicy`. A proxy that answers `200` with a longer page has the
-  same effect.
+- A successful registry response over 8 MiB is refused before it is read in
+  full, whatever schema it holds. Its id is negatively cached and its records
+  follow the `ErrorPolicy`. A proxy that answers `200` with a longer page has
+  the same effect.
 - A schema that does not parse, or whose named types do not resolve, is
   refused. Its id is negatively cached and its records follow the
   `ErrorPolicy`.

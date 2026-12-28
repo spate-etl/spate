@@ -58,7 +58,8 @@ Keep each page in exactly one quadrant:
 | `03-guides/` | How-to | goal-oriented steps | full key references |
 | `05-deployment/` | How-to | running it in production | framework internals |
 | `06-extending/` | How-to | writing your own components | connector tutorials |
-| `04-connectors/`, `07-reference/` | Reference | neutral, exhaustive facts | teaching, opinions |
+| `04-connectors/` | Reference | what a user needs to configure and run a connector | how the connector works inside |
+| `07-reference/` | Reference | neutral, exhaustive facts | teaching, opinions |
 
 - The reason behind a setting goes in `02-concepts/`, and the reference table leaves it out.
 - Reference tables do not live in tutorials or how-tos.
@@ -97,7 +98,30 @@ Connectors live under `docs/user/04-connectors/`, grouped by role:
 ### Build a connector page from the template
 
 Copy [`04-connectors/_template.mdx`](repo:docs/user/04-connectors/_template.mdx), and keep its headings in their order.
-The template is normative for a connector page's contents, and states each rule beside the section it governs.
+The template is normative for the contents of a connector page, and states each rule beside the section it governs.
+
+### Write a connector page for the person who configures it
+
+Put a detail on a connector page when one of these is true:
+
+- The user must act on it, for example with a setting.
+- It says when a record is lost or repeated.
+
+Put any other detail in the rustdoc of the item, or in a decision record.
+
+**Why:** each fix adds a true sentence about how the connector works.
+After enough fixes, a reader cannot find the settings among them.
+
+Aim for about 2,000 words on the page of a source, a sink or a feed, and about 900 on the page of a format.
+A pull request that takes a page past its size says why.
+
+### Give each connector one page
+
+Add a second page only for a task that needs setup outside Spate, such as the tables of a ClickHouse cluster or the notifications of a bucket.
+Tuning, metrics and permissions are sections of the one page.
+
+A source link on a connector page goes to an example that the reader can run.
+It never goes to a config struct.
 
 ### Keep the configuration appendix flat
 
@@ -122,7 +146,7 @@ Content that would be identical on several pages lives once, and the other pages
 - **Security is hub and spoke.**
   `03-guides/securing-connections.mdx` holds the generic model: secrets through `${VAR}`, what a security failure does at runtime, and the connector matrix.
   Each connector page holds its own specifics and links back.
-  The hub holds pointers and leaves mechanisms to the connector pages.
+  The hub holds pointers and leaves the settings to the connector pages.
 - **Identical prose on several pages is an MDX partial**, a file named `_name.mdx`.
   Docusaurus does not render a file with that prefix as a page.
   Import it with `import X from '…/_name.mdx'` and render it as `<X />`.
@@ -153,7 +177,7 @@ In framework prose, a connector or vendor name may appear only:
 - inside a link to a file in this repository, which points at code.
 
 Framework prose never holds vendor setting keys (`max.poll.interval.ms`), vendor tuning numbers, vendor troubleshooting or the behavior of a vendor's client library.
-State the rule in framework vocabulary, and let the connector page carry the mechanism.
+State the rule in framework vocabulary, and let the connector page say what to set.
 
 **Why:** the neutral statement is usually the truer one.
 "A source that stops servicing its liveness protocol loses its work assignment" holds for a consumer group and for a queue visibility timeout, where the vendor's version holds for one of them.
@@ -212,7 +236,7 @@ Each exemption is a decision, and nothing else is exempt:
 | `01-getting-started/**` | A tutorial must be concrete, because a reader cannot follow an abstract pipeline. | Declares its stack in the first paragraph. |
 | `06-extending/**` | Teaching someone to write a connector needs a real one to point at. | Shipped connectors appear as marked worked references (`worked reference: [spate-kafka/src/metrics.rs](repo:crates/spate-kafka/src/metrics.rs)`), never as the normative prose. |
 | Index pages: `04-connectors/README.mdx`, the role card indexes, `docs/user/README.mdx`, `07-reference/README.mdx`, the appendix's component mapping table | Indexing connectors and crates by name is their entire job. | Name and one-line summary; no behavior. |
-| `03-guides/securing-connections.mdx` | It is the security hub, and a hub's content *is* the per-connector matrix. | Matrix rows and the framework-wide model. The mechanism lives on each connector page. |
+| `03-guides/securing-connections.mdx` | It is the security hub, and a hub's content *is* the per-connector matrix. | Matrix rows and the framework-wide model. The settings live on each connector page. |
 | `07-reference/metrics.md` | A metrics reference lists the families each connector registers, and the values a label takes. | The connector table and example label values. The prose follows the rule. |
 | `07-reference/glossary.mdx` | Definitions need anchors. | The mapping line above, nothing looser. |
 
@@ -226,6 +250,7 @@ Each exemption is a decision, and nothing else is exempt:
   An instruction is an imperative: "pass `HANG` to `wait_until`".
 - **Impersonal** in explanation and reference (`02-concepts`, `04-connectors`, `07-reference`), because the text describes the system.
   Write "the sink retries", and leave out "you get a retry".
+  On a connector page, a warning, a tuning step or a solution to an error may give an instruction and may say "you".
 
 No rendered page uses the first-person plural: no "we recommend" and no "our design".
 The framework has no voice of its own, so state the thing.
@@ -523,6 +548,23 @@ For a moved directory, add one entry to `directories`, and list the pages it had
 The build writes those entries to `_redirects`, and the host answers each old address with a 301.
 The build fails when an old address leads to no page, or when a redirect would hide a page.
 `docusaurus serve` ignores the file, and `npx wrangler@4 dev` in `website/` applies it.
+
+### Pin the links to a section you remove
+
+When you remove a section, a decision record in a release or a dated blog post can still cite it.
+If the new page states the same fact, link to the new section.
+If it does not, link to the old page at a fixed commit:
+
+```markdown
+[Kafka source](https://github.com/spate-etl/spate/blob/<sha>/docs/user/04-connectors/sources/kafka/README.mdx#how-offsets-are-committed)
+```
+
+Change only the target of the link, and leave the text of the record as it is.
+
+**Why:** a record describes the behavior at its date, and the old page is where the reader finds that description.
+
+The build does not check a link with a full `https://spate.kainth.dev` address.
+Search the crate READMEs and the rustdoc for the section's anchor.
 
 ## Build the site before you push
 

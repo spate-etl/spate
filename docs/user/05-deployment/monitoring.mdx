@@ -139,11 +139,12 @@ window, with the pipeline under load:
 The poll share is the time pipeline threads spend waiting on the source, as a
 fraction of all their time. A third or more, with idle sink permits and spare
 CPU, is a pipeline waiting for records. The remedies follow the column: the
-source connector's own tuning page for a source-bound pipeline, more shards or
-`inflight.max_per_shard` for a sink-bound one, a larger `queue.max_bytes` for a
-queue-bound one ([Queues](tuning.mdx#queues)), more threads or partitions for a
-CPU-bound one. Raising the binding side usually moves the bound rather than
-removing it, so read the table again after each change.
+tuning section of the source connector's page for a source-bound pipeline, more
+shards or `inflight.max_per_shard` for a sink-bound one, a larger
+`queue.max_bytes` for a queue-bound one ([Queues](tuning.mdx#queues)), more
+threads or partitions for a CPU-bound one. Raising the binding side usually
+moves the bound rather than removing it, so read the table again after each
+change.
 
 A sink-bound reading can also be a slow-write tail: a few slow writes hold every
 permit while the store keeps up on average.

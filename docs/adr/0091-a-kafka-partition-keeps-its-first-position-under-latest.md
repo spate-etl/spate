@@ -90,7 +90,7 @@ passed under `earliest`
 
 - Landed in [#1723](https://github.com/spate-etl/spate/pull/1723). The Kafka
   source page states the rule, under
-  [How offsets are committed](../user/04-connectors/sources/kafka/README.mdx#how-offsets-are-committed).
+  [How offsets are committed](https://github.com/spate-etl/spate/blob/549d6fa04a311f203833daa0d7bad011bfb94fb6/docs/user/04-connectors/sources/kafka/README.mdx#how-offsets-are-committed).
 - [ADR-0002](0002-at-least-once-delivery.md) — the guarantee this restores.
 - [ADR-0090](0090-a-kafka-source-runs-a-configured-number-of-consumers.md) — the
   consumers whose starts settle together.

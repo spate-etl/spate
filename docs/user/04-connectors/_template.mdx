@@ -8,50 +8,59 @@ description: "REPLACE-ME: the connector in one or two sentences of 50 to 160 cha
 
   Underscore-prefixed, so Docusaurus does not render it as a page.
 
-  This file is normative for a connector page's contents. Each rule sits beside
-  the section it governs. The rules for every page, and how a Default cell is
-  written, are in docs/developer/09-documentation.md. What to get right before
-  anything else:
+  This file is normative for the contents of a connector page. Each rule sits
+  beside the section it governs. The rules for every page are in
+  docs/developer/09-documentation.md. `sources/kafka/README.mdx` is the worked
+  reference.
 
-    - This page names one vendor: its own. Link to other connectors, never
+  The reader wants to configure the connector and run it:
+
+    - A detail belongs here when the user must act on it, or when it says that a
+      record is lost or repeated. Any other detail goes in rustdoc or in a
+      decision record.
+    - Aim for about 2,000 words for a source, a sink or a feed, and 900 for a
+      format. A pull request that goes over says why.
+    - The page names one vendor: its own. Link to other connectors, and never
       explain them.
-    - Reference voice: describe the system, not the reader. "The sink retries",
-      not "you get a retry".
+    - Describe the system in the third person. A warning, a tuning step and a
+      solution to an error may give an instruction.
 
-  Delete every section that does not apply, but do not reorder the ones that
-  remain, and do not rename them. `sources/kafka/README.mdx` is the worked
-  reference if you want to see it filled in.
-
-  This wording is canonical, and opens its sentence verbatim: the summary
-  ("The `NAME` ROLE (`spate-NAME`, feature `NAME` on the `spate`
-  facade)"), "Construct it from the pipeline's opaque section", and "deserializes
-  into `NameConfig` (path); unknown fields are rejected with the offending key".
-  A paraphrase is a defect. A continuation is fine, as in "Construct it from the
-  pipeline's opaque section, with the runtime handle and a framer:", because a
-  reader scanning the connector pages still meets the same opening clause on
-  each. Do not improve the canonical part, and do not lose information to
-  preserve it.
+  Keep the sections in this order and keep their names. Delete each one that
+  does not apply. Headings are in sentence case.
 */}
 
-# `NAME` (source | sink | format | feed)
+# NAME source | sink | format | feed
 
-The `NAME` ROLE (`spate-NAME`, feature `NAME` on the `spate` facade) does
-ONE-PARAGRAPH-SUMMARY. Say what it connects to, the one design decision a reader
-most needs to know up front, and link to the relevant `docs/adr/` record if
-there is rationale worth reading.
+One sentence: what the connector reads or writes.
 
-Construct it from the pipeline's opaque section:
+- **Delivery:** at-least-once
+- **Works with:** the systems and versions it supports
+- **Feature on `spate`:** `NAME`
 
 {/*
-  This fence is a placeholder: `SECTION` and `NameThing` name nothing, so it
-  cannot compile. It claims the exemption for a snippet that deliberately does
-  not compile (docs/developer/09-documentation.md, "Write a snippet by hand only
-  where it is exempt") for exactly as long as it stays a scaffold. A real page's
-  Rust is rendered from a compiled source instead. Leave the fence empty and put
+  When a CI lane pins a release line of the system, put the support table here
+  and name this page in ci/<service>/DOCS.
+*/}
+
+## Example
+
+This configuration does ONE COMMON TASK:
+
+```yaml
+SECTION:
+  NAME:
+    key: value
+```
+
+Create it from the pipeline's configuration:
+
+{/*
+  This fence is a placeholder, so it cannot compile. A real page renders its
+  Rust from a compiled source. Leave the fence empty and put
   `file=crates/spate/examples/<example>.rs region=<name>` on the info string,
-  with `// ANCHOR: <name>` and `// ANCHOR_END: <name>` around those lines in the
-  example. The build puts the example's file name above the fence. Say once in
-  prose how to run it, with a `repo:` link to the whole program.
+  with `// ANCHOR: <name>` and `// ANCHOR_END: <name>` in the example. Link the
+  whole program once with a `repo:` link. That is the only kind of source link
+  on this page.
 */}
 
 ```rust
@@ -60,73 +69,92 @@ let x = NameThing::from_component_config(&pipeline.config().SECTION)?;
 
 ## Configuration
 
-The `SECTION: { NAME: ... }` section deserializes into `NameConfig`
-([`spate-NAME/src/config.rs`](repo:crates/spate-NAME/src/config.rs));
-unknown fields are rejected with the offending key.
+{/*
+  One table for each place the keys go: the section, then the store. A
+  description says what the key does and when to change it, in one to three
+  sentences. Put every key here, and no key of the framework: link to
+  ../../../07-reference/configuration.mdx#sink-pool for the sink pool.
 
-```yaml
-SECTION:
-  NAME:
-    key: value
-```
+  When the connector passes options to its client library, add a section that
+  links the library's own list, says where the options go, and names the ones
+  that Spate refuses.
+*/}
+
+These keys go under `SECTION.NAME`:
 
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `key` | string | `required` | What it does. |
-| `other` | duration | `5s` | Defaults are one of exactly three forms: `required`, a backticked literal, or `none`. Never prose. |
+| `other` | duration | `5s` | A default is `required`, a literal in backticks, or `none`. |
+
+## Authentication
 
 {/*
-  Framework-owned sink-pool keys (batch/inflight/retry/breaker) do NOT belong
-  here. Link to the appendix instead:
-  ../../../07-reference/configuration.mdx#sink-pool
+  Required when the connector takes a credential. Show one complete example,
+  then a table of the methods and what to set for each. Name what is not
+  supported in one line.
 */}
 
-## The `PASSTHROUGH` passthrough and the denylist
+[Securing connections](../../../03-guides/securing-connections.mdx) shows how to
+keep secrets out of the file.
 
-{/* Only if the connector has a raw passthrough. If it has one, it needs this
-    section; a table row on its own is not enough. */}
+## Delivery
 
-Why the passthrough exists, and that properties the framework owns for
-correctness are rejected at load time with an explanation.
+{/*
+  State the guarantee, each case that loses or repeats a record, and what to
+  set for it. Do not describe how the connector does it. Put a case that loses
+  records in a `:::danger` block.
+*/}
 
-| Denied property | Why |
-|---|---|
-| `some.property` | Which framework guarantee overriding it would break. |
+## BEHAVIOR SPECIFIC TO THE CONNECTOR
 
-## Security (TLS, mTLS, SASL)
+{/*
+  Only what a user configures or sees in a record, such as headers, keys or
+  column types. Use as many sections as the connector needs, each named for its
+  subject.
+*/}
 
-{/* MANDATORY if the connector takes credentials of any kind. Link the hub. */}
+## Tuning
 
-Connector-specific auth. Prose shared with another page goes in an MDX partial
-(`_name.mdx`) imported by both, and rendered at the same position in both.
+{/*
+  Say first that the defaults are correct for most pipelines, if they are. Then
+  one entry for each symptom. Explain no theory and give no benchmark results.
+*/}
 
-See [Securing connections](../../../03-guides/securing-connections.mdx) for the
-generic model (secrets via `${VAR}`, what a security failure does at
-runtime).
+**The symptom, in one short sentence.**
+The metric that shows it, and what it reads.
 
-## BEHAVIORAL SECTION
-
-{/* As many as the connector needs: delivery semantics, backpressure, offsets,
-    error handling, teardown. Sentence-case headings. */}
+1. The setting to change, and its default.
 
 ## Metrics
 
-{/* The families this connector registers, with their labels. This page is
-    their only home; docs/user/07-reference/metrics.md carries the taxonomy and the framework
-    families, not connector registries. */}
-
-Registered through a `Meter` under the `NAME` namespace, so every family is
-prefixed `spate_NAME_`. Standard labels (`pipeline`, `component`,
-`component_type`) are on all of them; extras are noted per family.
+{/*
+  Each metric that the connector registers, with one line each. This page is
+  their only home. ../../../07-reference/metrics.md has the metrics of the
+  framework. End with the conditions to set an alert for.
+*/}
 
 | Metric | Type | Extra labels | Description |
 |---|---|---|---|
-| `spate_NAME_thing_total` | counter | — | What it counts. |
+| `spate_NAME_thing_total` | counter | | What it counts. |
 
-See [Metrics](../../../07-reference/metrics.md) for the taxonomy, the reserved
-roots and the series-ownership rules.
+## Troubleshooting
+
+{/* One row for each error a user meets. Quote the fixed part of its text. */}
+
+| Error or symptom | Cause | Solution |
+|---|---|---|
+| `the text of the error` | Why it occurs. | What to do. |
+
+## Limits
+
+{/*
+  One line for each limit and each feature that is not supported, with the
+  alternative if there is one. Do not say why.
+*/}
+
+- WHAT IS NOT SUPPORTED. For that, use THE ALTERNATIVE.
 
 ## Related
 
-- [Page](path.mdx) — every entry carries an em-dash gloss saying why to follow
-  it. A bare link list is not a Related section.
+- [Page](path.mdx) — why to follow the link.

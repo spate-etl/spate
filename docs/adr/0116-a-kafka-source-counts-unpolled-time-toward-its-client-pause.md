@@ -98,4 +98,4 @@ wait on a real client.
 - [ADR-0115](0115-a-kafka-source-pauses-its-client-after-two-seconds.md)
   holds the rest of the decision: the 2 s wait, the deferral and its costs.
 - The behavior is described in the Kafka source's
-  [Backpressure: pause and resume](../user/04-connectors/sources/kafka/README.mdx#backpressure-pause-and-resume).
+  [Backpressure: pause and resume](https://github.com/spate-etl/spate/blob/549d6fa04a311f203833daa0d7bad011bfb94fb6/docs/user/04-connectors/sources/kafka/README.mdx#backpressure-pause-and-resume).

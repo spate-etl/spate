@@ -603,7 +603,7 @@ For a filled-in example, see [`crates/spate-kafka/Cargo.toml`](repo:crates/spate
 
 Give a connector crate's `README.md` these sections, in this order:
 
-1. `# <crate>`, then one paragraph that opens with the summary sentence that [`_template.mdx`](repo:docs/user/04-connectors/_template.mdx) fixes for a connector's docs page.
+1. `# <crate>`, then one paragraph that opens with what the crate connects to, its role, and the facade feature that enables it.
 2. `## Enable`, which names the facade feature and any further features, and sends the reader to the facade README for the Cargo snippet.
 3. `## Configuration`.
    A crate with several roles gives each role a `##` section instead, with `### Configuration` under it.
@@ -729,8 +729,7 @@ Give each parser of outside bytes a target in `fuzz/`, one `[[bin]]` per boundar
 
 A connector's page is the `README.mdx` of a folder under `docs/user/04-connectors/<role>/`.
 Copy it from [`_template.mdx`](repo:docs/user/04-connectors/_template.mdx), which fixes the heading order and says what each section holds.
-[Documentation](09-documentation.md) has the rules for every page.
-Add more pages to the folder when one page is not enough.
+[Documentation](09-documentation.md#write-a-connector-page-for-the-person-who-configures-it) says which details belong on the page, how long it is, and when a connector gets a second one.
 
 When the page has a support table, name the page in `ci/<service>/DOCS`.
 Then `cargo xtask tidy supported-versions` holds the table to the lanes that pin a release line.

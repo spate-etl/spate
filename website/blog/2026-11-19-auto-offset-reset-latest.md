@@ -236,6 +236,6 @@ source:
 A new group then reads the topic's whole history before it reaches new records.
 
 [How offsets are
-committed](/docs/user/connectors/sources/kafka#how-offsets-are-committed),
+committed](https://github.com/spate-etl/spate/blob/549d6fa04a311f203833daa0d7bad011bfb94fb6/docs/user/04-connectors/sources/kafka/README.mdx#how-offsets-are-committed),
 on the Kafka source page, has every start rule, including the `error` policy.
 

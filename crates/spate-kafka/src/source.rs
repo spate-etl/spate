@@ -111,6 +111,17 @@
 //! restores main-queue forwarding. The rewind in
 //! [`Source::poll_events`] stands against a librdkafka that stops holding
 //! the contract.
+//!
+//! # A client that stops for good
+//!
+//! A partition leader move can deadlock librdkafka's own threads
+//! ([librdkafka#5476](https://github.com/confluentinc/librdkafka/issues/5476)).
+//! The client then reports no error. A pipeline thread blocks once one of its
+//! lanes reads the partition's position from the client, so its heartbeat goes
+//! stale and `/healthz` answers 503. A lane skips that read while its last read
+//! of the partition returned an error. It also skips it for the client's whole
+//! life once the source has logged `message on the main queue; rewinding
+//! partition`. A deadlock in either state can leave `/healthz` at 200.
 
 use crate::KafkaStoreConfig;
 use crate::client::{

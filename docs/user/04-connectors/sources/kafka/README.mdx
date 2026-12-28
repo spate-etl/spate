@@ -1,42 +1,19 @@
 ---
-description: "The Kafka source: one consumer per process by default, its partitions split into per-partition queues and fanned across pipeline threads as zero-copy lanes."
+description: "The Kafka source reads one topic as a consumer group member, with at-least-once delivery. Settings, authentication, tuning, metrics and errors."
 ---
 
 # Kafka source
 
-import SecuringKafka from '../../_securing-kafka.mdx';
-import LoggingKafka from '../../_logging-kafka.mdx';
-import ClientIdKafka from '../../_client-id-kafka.mdx';
+The Kafka source reads records from one Kafka topic as a member of a consumer
+group.
 
-The Kafka source (`spate-kafka`, feature `kafka` on the `spate` facade) is built
-on `rdkafka` with **one consumer per process by default**: one consumer-group
-member per pod, whose assigned partitions are split into per-partition queues
-(`split_partition_queue`) and fanned across pipeline threads as lanes. Payload
-borrows stay local to the polling thread, with zero copies out of librdkafka's
-buffers. `consumers` runs several members in the process, each with its own
-share of the partitions, for a source bound by one client's fetch path; see
-[More consumers in one process](./performance-tuning.mdx#more-consumers-in-one-process).
-The rationale is in
-[ADR-0090](../../../../adr/0090-a-kafka-source-runs-a-configured-number-of-consumers.md).
+- **Delivery:** at-least-once
+- **Works with:** Apache Kafka and Redpanda
+- **Feature on `spate`:** `kafka`, or `kafka-tls` for TLS and SASL
 
-Construct it from the pipeline's opaque section:
+## Example
 
-```rust file=crates/spate/examples/kafka_avro_to_clickhouse.rs region=source
-```
-
-That is from
-[`kafka_avro_to_clickhouse.rs`](repo:crates/spate/examples/kafka_avro_to_clickhouse.rs),
-a complete program that builds under the `kafka`, `clickhouse` and `avro`
-features.
-
-## Configuration
-
-The `source: { kafka: ... }` section deserializes into `KafkaSourceConfig`
-([`spate-kafka/src/config.rs`](repo:crates/spate-kafka/src/config.rs));
-unknown fields are rejected with the offending key. The brokers, the TLS and
-SASL settings and the trust roots come from the
-[`kafka` store](#the-kafka-store) the section names with `store:` beside
-`kafka:`.
+This configuration reads the topic `orders`:
 
 ```yaml
 stores:
@@ -48,48 +25,75 @@ source:
   kafka:
     topic: orders
     group_id: orders-etl
-    commit_interval: 5s
     rdkafka:
       auto.offset.reset: earliest
-      fetch.message.max.bytes: "1048576"
 ```
+
+Create the source from the pipeline's configuration:
+
+```rust file=crates/spate/examples/kafka_avro_to_clickhouse.rs region=source
+```
+
+[`kafka_avro_to_clickhouse.rs`](repo:crates/spate/examples/kafka_avro_to_clickhouse.rs)
+is the complete program.
+
+## Configuration
+
+### Source settings
+
+These keys go under `source.kafka`:
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `topic` | string | `required` | The topic to consume. **One topic per pipeline**: the framework's `PartitionId` is the Kafka partition number, unique only within a topic. A name with a leading `^` is a subscription pattern, and is refused. So is a name Apache Kafka and Redpanda refuse: one of more than 249 characters, the names `.` and `..`, and one holding a character other than an ASCII letter, a digit, `.`, `_` or `-`. |
-| `group_id` | string | `required` | Consumer group id. |
-| `consumers` | int | `1` | Consumers this process runs, at least 1. Each is a separate member of `group_id` that owns its own share of the partitions. Raise it when one client's fetch path bounds the source; see [More consumers in one process](./performance-tuning.mdx#more-consumers-in-one-process). Static membership (`group.instance.id`) requires `1`. |
-| `commit_interval` | duration | `5s` | How often stored offsets are auto-committed (maps to librdkafka `auto.commit.interval.ms`). A value under `1ms` or above `24h` is refused. |
-| `startup_timeout` | duration | `30s` | How long to wait for the first partition assignment before the source reports a fatal startup error (fail fast on unreachable brokers or a wrong topic). The error names the last consumer error, such as a refused connection, and how long ago it arrived. If the group has taken the source's join by then, the source logs a `WARN` and keeps waiting under `assignment_timeout`. See [Waiting for other members](#waiting-for-other-members). `0s` disables it, and the source waits for as long as the group takes. |
-| `assignment_timeout` | duration | `5m` | How long the source may hold no partitions, after having held some, before it reports a fatal error. The window covers all of the source's consumers together, so a consumer the group assigns nothing keeps running while another holds partitions. The deadline counts from the moment ownership is released, and any accepted assignment clears it, an empty one included, so a member the group assigns nothing keeps running. An empty assignment accepted beside an offer the source discarded clears neither deadline. It also bounds a first assignment that takes longer than `startup_timeout` in a group that has taken the join, and then counts from the start. The error names the last consumer error and how long ago it arrived. `0s` disables it. |
-| `misplaced_partition_timeout` | duration | `60s` | How long an owned partition may be fetched from a broker other than its leader before the source reports a fatal error. The error names the partition and both brokers. It also waits for three statistics snapshots in a row that show the partition off its leader. The check reads statistics, so `statistics_interval: 0s` turns it off, and it is off when either `rdkafka` map sets a non-empty `client.rack`. `0s` disables it. See [A partition left off its leader](#a-partition-left-off-its-leader). |
-| `statistics_interval` | duration | `5s` | librdkafka statistics emission interval, feeding the lag metrics and the `spate_kafka_source_*` families (broker health, latency, queue saturation, group stability). `0s` disables statistics and those families with it — **including `spate_source_lag_records`**, and turns off `misplaced_partition_timeout`, which has no other source: the series then does not exist at all (the source logs a warning at startup). Consumer lag is a golden signal, and disabling statistics gives it up. A non-zero value under `1ms` or above `24h` is refused. |
-| `headers` | bool | `false` | Whether each payload reports its message's headers. Off, a payload reports its topic alone and no header block is read. See [Headers and topic](#headers-and-topic). |
-| `rdkafka` | string map | `{}` | Raw librdkafka properties for the source's consumers, applied after the store's `rdkafka` and verbatim after validation, except for an `auto.offset.reset` of `latest` — see below. |
+| `topic` | string | `required` | The topic to read. A source reads one topic, and patterns are not supported. |
+| `group_id` | string | `required` | The consumer group to join. Pipelines that share a group share the partitions of the topic. |
+| `consumers` | int | `1` | The number of consumers in this process. Each one is a member of the group. See [Tuning](#tuning). |
+| `commit_interval` | duration | `5s` | The time between offset commits. A longer interval repeats more records after a crash. |
+| `headers` | bool | `false` | Makes message headers available to the pipeline. See [Headers and topic](#headers-and-topic). |
+| `startup_timeout` | duration | `30s` | How long the source waits to join the group before the pipeline fails. `0s` waits forever. See [Restarts](#restarts). |
+| `assignment_timeout` | duration | `5m` | How long the source can be without partitions before the pipeline fails. It also limits the first wait, after the source joins the group. `0s` waits forever. |
+| `misplaced_partition_timeout` | duration | `60s` | How long a partition can be read from a broker that is not its leader before the pipeline fails. `0s` turns off the check. If the brokers send reads to followers, set `client.rack` or `0s`. |
+| `statistics_interval` | duration | `5s` | The time between metric updates. `0s` turns off consumer lag, the `spate_kafka_source_*` metrics and the `misplaced_partition_timeout` check. |
+| `rdkafka` | string map | `{}` | Client properties for this source. See [Client properties](#client-properties). |
 
-## The `kafka` store
+### Store settings
 
-The Kafka source, the [Kafka sink](../../sinks/kafka/README.mdx) and the
-[Kafka feed](../../feeds/kafka/README.mdx) read their connection from the
-`kafka` store their section names: an entry under the pipeline's top-level
-[`stores:` section](../../../07-reference/configuration.mdx#stores), named with
-`store:` beside the `kafka:` key. Several sections can name one store, so a
-source and a sink on one cluster share its brokers, credentials and trust
-roots.
+The connection is in a [store](../../../07-reference/configuration.mdx#stores),
+which other Kafka components can share. These keys go under
+`stores.<name>.kafka`:
 
-Every Kafka section names a store. A section that names none, or names a store
-of another kind, fails at load with an error at the section's `store` key, such
-as `source.store`.
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `brokers` | string | `required` | The bootstrap servers, separated by commas. |
+| `tls.root_ca` | path | `none` | A PEM file of CA certificates to trust with the system certificates. |
+| `rdkafka` | string map | `{}` | Client properties for every component that uses the store. |
 
-The store's body deserializes into `KafkaStoreConfig`
-([`spate-kafka/src/store.rs`](repo:crates/spate-kafka/src/store.rs)); unknown
-fields are rejected with the offending key.
+### Client properties
+
+Set any other
+[librdkafka property](https://github.com/confluentinc/librdkafka/blob/master/CONFIGURATION.md)
+in an `rdkafka` map. Connection properties, such as `security.protocol`, `ssl.*`
+and `sasl.*`, go in the store. Other properties can go in the store or in the
+source, but not in both.
+
+Spate controls these properties and refuses them at startup:
+
+- `bootstrap.servers`, `group.id`, `auto.commit.interval.ms` and
+  `statistics.interval.ms`. Use the Spate key for each one.
+- `enable.auto.commit`, `enable.auto.offset.store`, `enable.partition.eof`,
+  `group.protocol` and `allow.auto.create.topics`.
+- A `cooperative` value of `partition.assignment.strategy`.
+
+## Authentication
+
+TLS and SASL need the `kafka-tls` feature.
+This store uses SASL over TLS:
 
 ```yaml
 stores:
   cluster:
     kafka:
-      brokers: kafka-1:9093,kafka-2:9093
+      brokers: kafka-1:9093
       rdkafka:
         security.protocol: sasl_ssl
         sasl.mechanism: SCRAM-SHA-256
@@ -97,740 +101,228 @@ stores:
         sasl.password: "${KAFKA_PASSWORD}"
       tls:
         root_ca: /etc/kafka/ca.pem
+```
+
+| Method | Properties to set in the store |
+|---|---|
+| TLS only | `security.protocol: ssl` |
+| Client certificate (mTLS) | `security.protocol: ssl`, `ssl.certificate.location`, `ssl.key.location` |
+| SASL | `security.protocol: sasl_ssl`, `sasl.username`, `sasl.password`, and `sasl.mechanism` set to `PLAIN`, `SCRAM-SHA-256` or `SCRAM-SHA-512` |
+
+If a private CA signed the broker certificate, set `tls.root_ca`.
+Do not use `sasl_plaintext`, because it sends the password without encryption.
+Kerberos and OAuth are not supported.
+
+[Securing connections](../../../03-guides/securing-connections.mdx) shows how to
+keep passwords out of the file. The
+[security section of the Kafka sink](../../sinks/kafka/README.mdx#security-tls-mtls-sasl)
+lists the CA files that the client reads, and it applies to the source too.
+
+## Delivery
+
+The source commits an offset only after the pipeline finishes every record
+before it. After a crash, the source reads the records after the last commit
+again, so the sink can receive a record twice.
+[Delivery guarantees](../../../02-concepts/02-delivery-guarantees.mdx) explains
+how to handle duplicates.
+
+### Where the source starts
+
+The source continues from the group's committed offset. If a partition has no
+committed offset, `auto.offset.reset` sets where the source starts:
+
+| Value | The source starts at |
+|---|---|
+| `latest` (default) | The end of the partition |
+| `earliest` | The start of the partition |
+| `error` | Nowhere. The pipeline fails. |
+
+:::danger
+With `latest`, the source can skip records without an error. This occurs when
+you add a partition to the topic, or when the group's offsets expire. Kafka
+deletes the offsets of an empty group after seven days by default. To read every
+record, set `auto.offset.reset: earliest`.
+:::
+
+If Kafka deleted the records at the committed offset, the source continues from
+the oldest record that remains. With `error`, the pipeline fails instead.
+
+If an unclean leader election removes records that the group already read, new
+records take their offsets. The source detects this from the leader epoch in the
+commit, and reads the new records. It skips them without an error if the commit
+has no epoch, or if the check against the broker fails.
+
+### Restarts
+
+After a crash, the group keeps the partitions of the old consumer for
+`session.timeout.ms`, which is 45 seconds by default. The new process waits for
+them. To get the partitions back immediately, give each replica its own fixed
+identity:
+
+```yaml
 source:
   store: cluster
   kafka:
     topic: orders
     group_id: orders-etl
+    startup_timeout: 60s
+    rdkafka:
+      group.instance.id: ${HOSTNAME}
 ```
 
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `brokers` | string | `required` | Comma-separated bootstrap servers, for every client of every section that names the store. |
-| `rdkafka` | string map | `{}` | Raw librdkafka properties that every client of the store sets, applied before the component's own `rdkafka`. Connection properties go in this map alone. See [The `rdkafka` passthrough](#the-rdkafka-passthrough-and-the-denylist). |
-| `tls.root_ca` | path | `none` | A PEM file of CA certificates trusted in addition to the system roots. Needs the `kafka-tls` feature and `security.protocol` set to `ssl` or `sasl_ssl` in this store's `rdkafka`. See [Security](#security-tls-mtls-sasl). |
+The name must stay the same after a restart, as it does for a pod in a
+StatefulSet. `consumers` must be 1.
 
-Each of these fails at load, with an error that starts at the store's
-position, such as `stores.cluster.kafka`:
+An identity that is new to the group can wait for the partitions of other
+consumers. For that wait, set `startup_timeout` longer than `session.timeout.ms`
+and longer than `checkpoint.drain_timeout`.
 
-- an empty `brokers`;
-- a `brokers` entry with userinfo, such as `user:secret@host:9092`;
-- `bootstrap.servers`, `allow.auto.create.topics` or `statistics.interval.ms`
-  in `rdkafka`, under any name librdkafka reads as the same property;
-- a property in `rdkafka` that a component reading the store owns, such as
-  the source's `group.id` or the sink's `acks`;
-- under a source, a `cooperative` `partition.assignment.strategy`, or both
-  `auto.offset.reset` and `topic.auto.offset.reset`;
-- under a sink that sets `compression`, `compression.codec` or
-  `compression.type` in `rdkafka`, also under a `topic.` prefix;
-- `ssl.ca.location`, `ssl.ca.pem`, `ssl.ca.certificate.stores` or
-  `enable.ssl.certificate.verification` in `rdkafka` while `tls.root_ca` is
-  set;
-- `tls.root_ca` without `security.protocol` set to `ssl` or `sasl_ssl`;
-- a request for TLS or SASL in `rdkafka`, or a `tls.root_ca`, in a build
-  without the `kafka-tls` feature.
+When the pipeline stops, the final commit can take up to 10 seconds, and the
+close can take up to 10 seconds more.
+[Graceful shutdown](../../../03-guides/graceful-shutdown.mdx) shows how to set
+the time limits for a stop.
 
-librdkafka reads no login in a `brokers` entry, and the sink names each
-replica by its `brokers` value in metrics and log lines. The login goes in the
-store's `rdkafka` as `sasl.username` and `sasl.password`.
+### Damaged records
 
-A refused property names the key and the reason:
+By default, the source does not check for records that were damaged in storage
+or on the network. To stop the pipeline at a damaged record, set
+`check.crcs: "true"` in the `rdkafka` map.
 
-```text
-stores.cluster.kafka: rdkafka."group.id" cannot be overridden: owned by the typed `group_id` field
-```
+### Transactions
 
-Some properties apply to one client role only. A producer property such as
-`linger.ms`, set in a store that a source also names, reaches the source's
-consumers, which ignore it. Each such client logs a warning under the
-`librdkafka` target once, after it starts polling. The warning names the
-property under the name librdkafka writes, so an alias appears under its target,
-such as `queue.buffering.max.ms` for `linger.ms`:
+The source skips the records of aborted transactions.
+To read them, set `isolation.level: read_uncommitted`.
+This has no effect on records that the group already passed.
 
-```text
-Configuration property queue.buffering.max.ms is a producer property and will be ignored by this consumer instance
-```
-
-A property in a component's own `rdkafka` reaches only that component's
-clients.
-
-In code, `KafkaSource::new`, `KafkaSink::new`, `KafkaFeed::connect` and
-`KafkaFeedPublisher::connect` take the store as a `KafkaStoreConfig` from
-`spate::kafka`, and refuse what loading refuses for the clients they create.
-`KafkaFeedPublisher::connect` creates no consumer group member, so it accepts a
-store that sets `group.id`. Their store errors name the keys under `kafka`, such
-as `kafka.brokers`, since a store built in code has no name.
-
-## The `rdkafka` passthrough and the denylist
-
-The passthrough exists to reach anything librdkafka exposes (fetch sizing, and
-the prefetch depth `queued.min.messages` / `queued.max.messages.kbytes`, which
-the framework leaves at librdkafka's defaults; see
-[performance tuning](./performance-tuning.mdx#prefetch)) without waiting for a
-typed field. It is two maps: the `rdkafka` of the
-[`kafka` store](#the-kafka-store), which every section naming the store
-shares, and the source's own `rdkafka`, which only its consumers read. The
-store's map is applied first, then the source's.
-
-Connection properties go in the store's map: `security.protocol`, `ssl.*`,
-`sasl.*`, `enable.ssl.*`, `enable.sasl.*`, `https.ca.*` and
-`enable_sasl_queue`. The source's own map refuses each of them, also under a
-`topic.` prefix:
-
-```text
-source.kafka.rdkafka."security.protocol": is a connection property, which a Kafka component reads only from its store's `rdkafka`
-```
-
-Any other property can go in either map. A property set in both maps fails at
-load, at the source's key, including when the two maps spell it with two names
-librdkafka reads as one property:
-
-```text
-source.kafka.rdkafka."fetch.min.bytes": sets the same property as `stores.cluster.kafka.rdkafka."fetch.min.bytes"`; set it in one place
-```
-
-Properties the framework owns for correctness are **rejected at load time with
-an explanation** in either map, under their own name and under
-`topic.<name>`, because overriding them silently breaks the delivery
-guarantees or the threading model. A refusal in the store's map starts at the
-store's position, such as `stores.cluster.kafka`. librdkafka reads
-`topic.<name>` as `<name>` when `<name>` is a topic-level property. Every name
-librdkafka accepts for the same setting is denied, because passthrough and
-framework values apply in unspecified order.
-
-| Denied property | Why |
-|---|---|
-| `enable.auto.offset.store` | The framework stores offsets itself when checkpoint watermarks advance; overriding breaks at-least-once. |
-| `enable.auto.commit` | Interval auto-commit of framework-stored offsets *is* the commit mechanism; disabling it means nothing is ever committed. |
-| `auto.commit.enable` | librdkafka's legacy topic-level auto-commit property, which the consumer does not read; the framework commits through `enable.auto.commit`. |
-| `auto.commit.interval.ms` | Owned by the typed `commit_interval` field. |
-| `enable.partition.eof` | EOF events would pollute the partition queues the pipeline polls. |
-| `bootstrap.servers`, `metadata.broker.list` | One librdkafka property, owned by the store's typed `brokers` field. |
-| `allow.auto.create.topics` | Forced off: a metadata read of a missing topic fails, and never creates the topic with the broker's defaults. |
-| `group.id` | Owned by the typed `group_id` field. |
-| `statistics.interval.ms` | Owned by the typed `statistics_interval` field. |
-| `group.protocol` | Only the classic consumer protocol is supported; eager assignment is a framework invariant. |
-| `ssl.ca.location`, `ssl.ca.pem`, `ssl.ca.certificate.stores`, `enable.ssl.certificate.verification` | Refused in the store's map only while the store's `tls.root_ca` is set, which then sets the CA. The source's own map refuses them as connection properties. |
-
-The source also sets a few properties to values other than librdkafka's
-defaults. The passthrough may still set each of them, and its value wins, except
-that the source passes an `auto.offset.reset` of `latest` to librdkafka as
-`earliest`, and that `ssl.ca.location` is refused while the store's
-`tls.root_ca` is set.
-
-| Property | Source default | librdkafka default | Why |
-|---|---|---|---|
-| `fetch.queue.backoff.ms` | `10` | `1000` | Each partition has its own queue, so a partition that fills it is fetched again promptly once a pipeline thread drains it. See [the refill backoff](./performance-tuning.mdx#refill-backoff). |
-| `client.id` | `spate-source-consumer`, with `-k` appended above one consumer | `rdkafka` | Broker logs and quotas name the client. See [Client identity](#client-identity). |
-| `auto.offset.reset` | `earliest` when the policy is `latest` or unset | `latest` | The source settles each start under `latest` itself, so librdkafka's policy only moves a fetch position the log no longer holds. A partition with no commit still starts at its end. See [How offsets are committed](#how-offsets-are-committed). |
-| `ssl.ca.location` | `probe`, on builds with vendored OpenSSL when the store sets no `tls.root_ca`, neither map sets `ssl.ca.location` or `ssl.ca.pem`, and neither `SSL_CERT_FILE` nor `SSL_CERT_DIR` is in the environment | unset | See [Security](#security-tls-mtls-sasl). |
-
-`partition.assignment.strategy` is additionally validated, and any
-`cooperative` strategy is rejected, because the framework relies on eager
-(full) rebalances.
-
-librdkafka reads `topic.auto.offset.reset` as `auto.offset.reset`, and so does
-the source. A configuration
-that sets both fails at load, because the two keys reach librdkafka in no set
-order.
-
-### Restart under one identity
-
-Static membership is allowed through `group.instance.id` when `consumers` is
-`1`. Several consumers would all join under the one id and fence each other, so
-the combination is refused at load. A member fenced by another member with the
-same `group.instance.id` stops the pipeline, and the error names the id.
-
-A process that is killed and restarted under the same id gets its partitions
-back as soon as it joins. Without an id, the group keeps the dead member until
-`session.timeout.ms` passes, and gives the restarted process no partitions until
-then. The source [waits for them](#waiting-for-other-members).
-
-### Waiting for other members
-
-A group assigns partitions to a new member only after its other members give
-theirs up. Two cases can take longer than the default `startup_timeout`:
-
-- A member was killed and never left the group. The group keeps its partitions
-  until its `session.timeout.ms` lapses, 45 seconds by default.
-- A live member drains for up to `checkpoint.drain_timeout`, then commits for up
-  to 10 seconds, before it gives its partitions up.
-
-The source keeps waiting in both cases. When `startup_timeout` passes and the
-group has taken the join of every consumer, `assignment_timeout` bounds the
-wait, counted from the start. With `assignment_timeout: 0s` the wait has no
-bound. A source that cannot reach the brokers, or that names a missing topic,
-never joins, so it still fails at `startup_timeout`. A source that was offered
-partitions and is still retrying a start position it could not read or commit
-also fails there.
-
-A static member that is new to the group still fails at `startup_timeout`. The
-group does not tell such a member that it took the join until it assigns
-partitions. To start such a member while the group still holds a killed one, or
-beside members that drain slowly, set `startup_timeout` above both
-`session.timeout.ms` and the time a drain takes.
-
-## Security (TLS, mTLS, SASL)
-
-<SecuringKafka />
-
-<LoggingKafka />
-
-<ClientIdKafka />
-
-With `consumers` above 1, each consumer appends its index to the `client.id` it
-would otherwise send, so consumer `k` sends `spate-source-consumer-k`, or the
-passthrough's `client.id` with `-k` appended. A broker quota keyed on the
-unsuffixed id does not apply to these consumers. Every line these consumers
-forward under the `librdkafka` target carries a `consumer` field with the
-consumer's index.
-
-## Compression codecs
-
-The source reads batches compressed with gzip, snappy, lz4 and zstd. A batch
-in a codec librdkafka cannot read fails the pipeline with a fatal error, before
-any record after it is delivered. A retry would fetch the same batch again.
-A batch in a codec librdkafka reads whose payload does not decompress fails the
-same way. So does a zstd batch that decompresses to more than
-`receive.message.max.bytes`, which librdkafka reports as invalid compressed
-data.
-
-A batch in a message format librdkafka does not know fails the same way when
-the source reads it from its first record. When the committed offset falls
-inside such a batch, librdkafka fetches it again without reporting an error,
-and the partition reads nothing further.
-
-In each case the committed offset does not move past the batch, and a restart
-on the same group reads from it. A partition the group has never committed
-starts under `auto.offset.reset`.
-
-## How offsets are committed
-
-The framework never uses librdkafka's position-based auto-commit. Instead:
-
-- `enable.auto.offset.store` is forced to `false`, so librdkafka never stores
-  the "consumed" position on its own.
-- When the checkpointer advances a partition's watermark (every record up
-  to it durably written or intentionally dropped), the source **stores**
-  that offset explicitly.
-- `enable.auto.commit` is forced to `true`, so librdkafka commits the *stored*
-  offsets every `commit_interval`.
-- Rebalance revocations and shutdown drain first, then store and commit
-  **synchronously** while the member still owns the partitions (the removed
-  member below is the exception), so another member never starts from an offset
-  covering unwritten data.
-- That synchronous commit waits up to 10 seconds for the group's answer, so a
-  coordinator that stops answering holds a revocation or a stop for no longer.
-  A commit with no answer in that time counts as failed. It can still land
-  later, and if it does not, its partitions are read again from their last
-  committed offset. Each failed one counts in
-  `spate_checkpoint_commit_flushes_total{outcome="error"}`. A failed final
-  commit does not fail a run that a signal stopped: the controller logs
-  `final commit flush failed; offsets will replay` at `ERROR`, and the exit
-  report's `final_commit_error` holds the error.
-- When the source closes, it waits up to 10 seconds for its consumers' close. A
-  close the coordinator has not answered by then goes on in the background, so a
-  stop ends while the coordinator is silent, with or without a commit to make.
-  After some fatal errors, such as a broker fencing a member, a consumer's close
-  never returns. It goes on in the background the same way, and librdkafka's
-  main thread then holds one core until the process exits. `run` waits for the
-  source's close only for its grace
-  ([Graceful shutdown](../../../03-guides/graceful-shutdown.mdx#the-drain-choreography)),
-  and a process that exits once `run` returns stops a close still in progress.
-- A rebalance *error* (an event that is neither an assignment nor a
-  revocation) releases ownership immediately, as the client library's
-  contract requires. The lanes still drain, but their offsets can no longer
-  be stored; that work is redelivered after the member rejoins, and the
-  refusal is logged. At-least-once holds either way; the difference is
-  replay instead of a clean release.
-- The client refuses a commit from a member the group has removed, since another
-  member may already own its partitions. The refusal is logged and the
-  revocation continues, and the partition is redelivered from its committed
-  offset.
-- A partition with no committed offset starts under `auto.offset.reset`. Under
-  `latest`, the default, the source reads the partition's end and commits it
-  synchronously before any lane reads it. That commit acknowledges nothing.
-  Every later start resumes from a committed offset, so a restart, a process
-  joining and a member the group removes all read from that position. A failed
-  read or commit holds the assignment and retries it, until `startup_timeout` or
-  `assignment_timeout` ends the run, and a permanent refusal such as a failed
-  group authorization stops the run at once. A member the group has removed, or
-  whose commit it refuses during a rebalance, gets no lanes and rejoins. The
-  source passes `earliest` to librdkafka under `latest`, so a committed offset
-  below the log start or past the log end resumes at the log start. For a
-  commit below the log start, and for a commit with no epoch past the log end,
-  librdkafka logs that reset at `WARN` under the `librdkafka` target, naming
-  `BEGINNING`. The source starts a commit with an epoch past the log end at the
-  log start itself, and the lane's first batch logs it at `INFO`, as described
-  below. Under `earliest` the partition starts at its beginning.
-  Under `error` librdkafka applies the policy, and the source fails with a fatal
-  error that names the partition. That covers a partition with no committed
-  offset, such as one added to the topic or one whose group offsets expired, and
-  a partition whose fetch offset is out of range, such as a committed offset
-  below the log start or past the log end. A run stopped this way stops again on
-  each restart until the group has a valid offset for the partition.
-- A failed read of the committed offsets under `earliest` or `error` leaves the
-  start to librdkafka.
-- Each commit carries the leader epoch of the record before the committed
-  offset. A partition whose commit carries an epoch is sought to the commit
-  with that epoch before any lane reads it, so librdkafka asks the leader where
-  the epoch's records end. Under `latest` and `earliest` a commit above the
-  partition's end resumes at the log start instead. When an unclean leader
-  election truncated the log below the commit, the lane starts at the point of
-  truncation, and its first batch below the commit logs the committed offset
-  and the first offset at `INFO`. Under `error` a detected truncation, or an
-  epoch the leader does not know, fails the source with a fatal error.
-  Under `error` a leader change that truncated nothing, such as a broker
-  restart, starts the lane at the commit. So does a commit whose epoch has no
-  records left, while the commit is at or above the log start.
-- Under `earliest`, and under `latest` when every partition of the assignment
-  has a commit, a failed read of the partitions' ends leaves a commit above the
-  end sought as well, and a warning names up to 64 of those partitions and
-  counts the rest. So does an end read with no time left. When the leader
-  answers that the epoch's records end at the log's end, the lane starts there
-  and reads only records written after it.
-- The seek is refused while librdkafka defers the partition's start, such as
-  while a commit is still waiting for the group's answer. The partition stays
-  paused until a seek is accepted. Once the refusals have lasted a quarter of
-  `max.poll.interval.ms`, at most 10 seconds, a warning names the partition.
-- A lane starts at its commit without checking it when the commit carries no
-  epoch, as a commit from an earlier Spate release does. It also starts
-  unchecked when reading the committed offsets fails, or when the seek fails
-  with any error other than a refusal, which a warning names. A truncation
-  below such a commit goes unread on the reused offsets below it.
-- A held assignment from a generation the group has left is answered empty, and
-  the consumer rejoins after one more drain.
-- An assignment that names a partition of a topic other than `topic` stops the
-  run with a fatal error, under every `auto.offset.reset`. A stock assignor
-  never sends one.
-- An assignment that gives one consumer more than 10,000 partitions, or a
-  partition numbered below zero, also stops the run before the consumer is
-  assigned. A member's share grows when another leaves, and a member alone in
-  the group is assigned every partition. A topic with more partitions than that
-  needs enough members, through `consumers` or more processes, that none is
-  assigned more with one member gone.
-
-:::danger
-Under `latest` a partition added to the topic starts at its end, and records
-written before the group first assigned it are skipped.
-`topic.metadata.refresh.interval.ms` defaults to five minutes. A group left
-empty past its offset retention, `offsets.retention.minutes` on Apache Kafka and
-`group_offset_retention_sec` on Redpanda, seven days by default on each, starts
-at the end again. Set `auto.offset.reset: earliest` where that loss matters.
-:::
-
-A message librdkafka reports as corrupt, as `check.crcs` detects, fails the
-source with a fatal error, because librdkafka can read on past it
-([Kafka feed → Counting deliveries](../../feeds/kafka/README.mdx#counting-deliveries)
-says when). Records read before it that the sink has not yet written are not
-acknowledged. After a restart, a partition with a committed offset is read from
-it, and the source stops again at the same message until the group's committed
-offset is moved past it. Under `latest` a partition the group has been assigned
-has one. A partition with no committed offset under `earliest` stops at the same
-message too.
-
-A record at offset `i64::MAX`, the top of the offset range, also fails the
-source with a fatal error, since no position above it exists to commit past it.
-Records before it in the same poll are still delivered. No committed offset
-lies past it, so after each restart the source stops again at the same record
-for as long as the broker returns it.
-
-The source leaves `check.crcs` at librdkafka's default, which is off, unless
-the `rdkafka` passthrough sets it. With it off, librdkafka does not verify a
-record batch's checksum, so a batch whose bytes changed after the checksum was
-computed is delivered as read, and the committed offset moves past it. Set
-`check.crcs: "true"` under `rdkafka` to have the source stop on such a batch as
-described above.
-
-The check covers accidental corruption. A party able to change a batch can also
-write a checksum that matches.
-
-This is the mechanical heart of at-least-once; see
-[Delivery guarantees](../../../02-concepts/02-delivery-guarantees.mdx).
-
-### Transaction markers
-
-A transaction marker takes an offset and is never delivered. Under
-`read_committed`, the default, an aborted transaction's records are skipped the
-same way. librdkafka moves the consumer's position past them when a partition's
-queue is polled. When a poll finds nothing to deliver, every batch the source
-handed out on the partition has reached a watermark, and the position is past
-the last offset it handed out, the source issues an acknowledgement covering
-those offsets. So the committed offset passes a marker once every record below
-it is acknowledged, and markers behind a batch the sink has not acknowledged
-wait for it. A caught-up partition reads a lag of 0, and the broker's group lag
-agrees.
-
-A few readings differ:
-
-- A marker counts as lag until the partition's next poll serves it and the sink
-  acknowledges the records below it, which can take the sink's `batch.linger`.
-  The figure then settles within two `checkpoint.interval`, plus
-  `commit_interval` and `statistics_interval`. A partition idle beside a busy
-  one on the same pipeline thread reads its position less often, so its figure
-  settles later.
-- While a producer holds a transaction open, the last stable offset stays below
-  it, and later records stay unread until the transaction ends. Under
-  `read_committed` lag reads 0 for a group committed at that offset. A group
-  with no committed offset, or with one past it after reading under
-  `read_uncommitted`, has no lag series until the transaction ends. The broker's
-  group lag counts to the log's end, so it reads above the source's figure until
-  then.
-- A gap with no record and no marker, which compaction can leave, stays in the
-  figure until the next record or marker.
-- After a poll error, the source does not pass a marker until it delivers
-  another record.
-- A group's committed offset can be above a partition's end when the partition
-  is assigned. The consumer then reads the partition from an earlier offset,
-  and lag follows the backlog again once it commits a record from there.
-  Until then the figure for that partition can hold its last value, or be
-  measured from an older commit.
-- A fetch answered out of range can take a partition back. If that happens
-  within one `checkpoint.interval` of passing a marker, or while a commit is
-  being retried, the source does not pass a later marker until it delivers
-  another record, and lag reads above 0 until then.
-- After a message reaches the main queue, which the source logs at `WARN` as a
-  rewind, that consumer does not pass a marker again until the process restarts.
-
-A group keeps its committed offset when `isolation.level` changes. A group that
-passed an aborted transaction under `read_committed` does not deliver those
-records under `read_uncommitted`.
-
-## Changing the consumer count
-
-The count is read at startup, so changing it is a restart, and each restart is a
-group rebalance like any member joining or leaving. A process stopping drains
-its lanes and commits each partition through the consumer that owns it before
-the consumers leave the group, and the members that remain or replace them
-start from those commits. Lowering or raising `consumers` across a restart
-therefore replays nothing that was durably written, unless the group had already
-removed the consumer before its commit. A process that dies without
-draining replays from the last commit, as with one consumer.
-
-A release of `spate-kafka` without the `consumers` key refuses a configuration
-that sets it.
-
-## Lanes: partitions on pipeline threads
-
-Each assigned partition becomes one lane, mapped m:n onto pipeline threads
-under local control. The assignment choreography guarantees no message
-leaks past the split: newly accepted partitions are split into queues and
-paused before they are assigned, so no fetch can complete first, then resumed
-once their lanes exist. Kafka
-tombstones
-(null payloads) surface as empty payload slices. Splitting means group
-liveness never depends on the controller, because every lane poll resets
-`max.poll.interval.ms`.
-
-A lane poll allocates once for each message it hands out, on the pipeline
-thread. The `rdkafka` client wraps each message it takes off the queue in a
-24-byte `Arc`. The payload and the key stay in librdkafka's buffers.
+While a transaction is open, the source does not read the records after it.
+The broker then shows more lag than `spate_source_lag_records`.
 
 ## Headers and topic
 
-Each payload reports the topic it was read from as its attributes. With
-`headers: true` it also reports its message's headers. A chain reads them by
-wrapping its deserializer in `WithAttributes`, as
-[Custom operators](../../../06-extending/custom-operators.mdx#read-a-payloads-headers-with-withattributes)
-describes.
+The pipeline can read the topic name of each record. If `headers` is `true`, it
+can also read the message headers. If the client cannot read the headers of a
+message, the message has no headers in the pipeline, and no error occurs. A
+message without a value has an empty payload.
 
-With headers on, a payload reports them as the producer wrote them:
+[Read a payload's headers](../../../06-extending/custom-operators.mdx#read-a-payloads-headers-with-withattributes)
+shows how to use them in a pipeline.
 
-- Headers come in the order produced, repeated names included, and `last(name)`
-  returns the last one with that name.
-- A null value is `None`, and an empty value is `Some` of no bytes.
-- A name that is not UTF-8 reads as its bytes.
-- A name holding a NUL byte reads up to the NUL, because librdkafka gives no
-  length for a header name.
-- A message whose header block librdkafka refuses reads as having no headers,
-  and its payload is delivered unchanged. The client refuses a block of more
-  than 100,000 headers, and one that does not parse.
+## Tuning
 
-A chain that copies a header to the Kafka sink meets the limits the sink page
-states under
-[Keys, headers, tombstones](../../sinks/kafka/README.mdx#keys-headers-tombstones).
+The defaults are correct for most pipelines. First, find
+[which side is the limit](../../../05-deployment/monitoring.mdx#which-side-binds).
+If it is the source, find the symptom here.
 
-### Header memory
+**The source reads a backlog slowly.**
+`spate_kafka_source_fetch_queue_messages` stays near 0.
 
-The client parses a message's header block the first time a header is read,
-and keeps the parsed list until the lane's batch is released. A header block is
-read when the chain reads headers, and when a deserializer reports a payload
-not ready, because the chain then copies the payload with its attributes.
+1. Double `queued.min.messages`, which is `100000` by default, and measure
+   again.
+2. Continue until the source does not become faster.
+3. If the source is still slow, increase `consumers` to 2.
 
-Each parsed header takes about 50 bytes beyond its name and value: the size of
-librdkafka's header entry and the list slot that holds it. A message at the cap
-of 100,000 headers therefore takes about 5 MB more once parsed. A batch holds
-up to 512 messages by default, so with `headers: true` one pipeline thread can
-hold about 2.5 GB of parsed headers when every message is at the cap.
-`spate_kafka_source_fetch_queue_bytes` does not count it.
+**Records wait in the client's queue.**
+`spate_kafka_source_fetch_queue_messages` stays high.
 
-## Backpressure: pause and resume
+- If the `rdkafka` map sets `fetch.queue.backoff.ms`, remove it.
+- If CPU cores are idle, increase `pipeline.threads`, up to the number of
+  partitions. One thread reads each partition.
+- If all CPU cores are busy, run more replicas.
 
-When the in-flight budget crosses its high watermark, or a shard queue rejects
-while its sink is the limit, the runtime pauses the affected lanes
-**and keeps polling**. The pipeline thread stops taking records from a paused
-lane at once. Two seconds after the runtime pauses a lane, the source pauses its
-partition at the consumer, unless the pipeline thread has polled the lane since.
-A resume does not reset the 2 seconds: a pause after one with no poll in between
-counts from the earlier pause. A partition paused at the consumer fetches
-nothing, but the poll loop stays live for rebalance callbacks and liveness.
-Resume happens under hysteresis (low watermark + `backpressure.min_pause`),
-because a pause at the consumer purges the partition's prefetch buffer, so
-resume is not free and flapping would thrash the fetch pipeline.
+**Memory use is too high.**
+`spate_kafka_source_fetch_queue_bytes` shows how much memory the queue uses.
 
-A pause the runtime lifts within 2 seconds, with a poll of the lane before the
-next pause, never reaches the consumer. The partition keeps its prefetch buffer
-and is not fetched again. A pause that reaches the consumer purges the buffer,
-and on resume the partition is fetched from the offset after the last record the
-pipeline took. Until a pause reaches the consumer, the partition keeps fetching
-up to `queued.min.messages` and `queued.max.messages.kbytes`. On a topic that
-carries aborted transactions those limits do not count the aborted records, so
-for those 2 seconds the client can take in more than the limits. A poll of the
-lane frees what the aborted records held. A lane the runtime has resumed and
-the pipeline thread has not polled yet holds them and takes in more, with no
-bound in time.
+- Decrease `queued.max.messages.kbytes`.
+- Set `fetch.max.bytes` at the same time. If you do not, the client decreases it
+  too.
 
-A pause raised while the sink is the limit, with the budget under its high
-watermark, ends once no shard waits for a write permit, without
-`backpressure.min_pause`. Under a sink at its limit with many write permits,
-these pauses repeat as permits free, and each one that ends within 2 seconds,
-with a poll of the lane before the next, leaves the prefetch buffer in place.
+Each partition can keep 65.5 MB of records in memory by default, so 100
+partitions can use 6.6 GB. This memory is not part of
+`backpressure.max_inflight_bytes`.
 
-The runtime also pauses a partition that has stayed at
-`checkpoint.max_pending_batches` for `backpressure.min_pause`, and resumes it
-once acknowledgments retire batches. This pause reaches the consumer 2 seconds
-after the runtime asks for it, or sooner when the lane was not polled since an
-earlier pause. From the ceiling that is up to `min_pause` plus 2 seconds, and
-longer when a pass of the source's control loop runs long. From then the client
-holds nothing for the partition while it is paused.
-
-Neither pause covers a pipeline thread that is retrying a batch its chain
-reported as [not ready](../../../06-extending/contracts.mdx). That thread
-polls none of its partitions and pauses none.
-
-:::note
-A source thread never blocks on a channel send. A poll loop parked in
-`send()` would stop polling, trip `max.poll.interval.ms`, get the member
-evicted, and turn sink slowness into a rebalance storm. This is a
-framework invariant, not a tuning choice. See
-[Backpressure](../../../02-concepts/03-backpressure.mdx).
-:::
-
-## A partition left off its leader
-
-A partition leader move can leave librdkafka fetching the partition from the
-broker that led it before. Every fetch then fails with
-`NOT_LEADER_OR_FOLLOWER`, and the client never moves the partition to its leader
-([confluentinc/librdkafka#5629](https://github.com/confluentinc/librdkafka/issues/5629)).
-The defect has been seen on Redpanda. The partition stops being consumed while
-the group stays healthy. The partition's fetch state in the statistics stays
-`active`, so `spate_kafka_source_partition_not_fetching` reads 0.
-
-The source reads each owned partition's fetching broker and leader from the
-statistics snapshots. When the two differ for longer than
-`misplaced_partition_timeout`, across at least three snapshots in a row, the
-source reports a fatal error that names the partition and both brokers. The run
-ends, and a restart resumes the partition from its committed offset.
-
-The check needs statistics, so `statistics_interval: 0s` turns it off. It is
-also off when either `rdkafka` map sets a non-empty `client.rack`, because a
-broker may then send the client's fetches to a follower on purpose. If a broker
-sends fetches to a follower without `client.rack`, set
-`misplaced_partition_timeout: 0s`.
-
-A leader move can also deadlock librdkafka's own threads
-([confluentinc/librdkafka#5476](https://github.com/confluentinc/librdkafka/issues/5476)).
-The client then stops for good without reporting an error.
-A pipeline thread blocks once one of its lanes reads the partition's position
-from the client, so its heartbeat goes stale and `/healthz` answers 503.
-A lane skips that read while its last read of the partition returned an error.
-It also skips it for the client's whole life once the source has logged
-`message on the main queue; rewinding partition`.
-A deadlock in either state can leave `/healthz` at 200.
-A liveness probe on `/healthz` restarts the process, as
-[Probes and the admin server](../../../05-deployment/docker.mdx#probes-and-the-admin-server)
-describes. With `admin.listen: none` nothing reports the deadlock.
-
-## Dependency note
-
-`spate-kafka` deliberately re-exports nothing from `rdkafka`, so its types stay
-out of public signatures so `rdkafka` major bumps are not breaking changes
-here ([ADR-0011](../../../../adr/0011-msrv-and-dependency-policy.md)).
+A consumer without a partition does no work. Keep the total number of consumers,
+in all replicas, at or below the number of partitions.
 
 ## Metrics
 
-Registered through this source's `Meter` (namespace `kafka`, role `source`), so
-every family is prefixed `spate_kafka_source_`. They translate the librdkafka
-statistics snapshot, emitted every `statistics_interval` (default `5s`; `0s`
-disables the whole family) and drained on the controller thread, never on the
-record path.
-
-Each counter adds what a librdkafka total grew by between snapshots, so
-`rate()` and `increase()` work natively. A pipeline rebuilt in the same process
-gets a new consumer whose totals start from zero, and its series carry on from
-their last values. After a process restart the series restart from zero, an
-ordinary counter reset to PromQL. With `consumers` above 1, every family
-carries a `client` label, `consumer-0`, `consumer-1` and so on, one series per
-consumer, so a total across the source is a `sum without (client)` in the
-query.
-
-The message, message byte and rebalance counters follow the consumer's own
-totals. Each message total is librdkafka's sum over the consumer's partitions.
-A partition the consumer no longer holds leaves that sum when its topic's
-metadata drops it. The snapshot in which a total falls adds nothing, so the
-messages that arrived in that statistics interval can go uncounted. The next
-snapshot counts from the lower total.
-
-The request, byte, retry, timeout, connect, disconnect and per-broker error
-counters add what each broker's totals grew by between snapshots. A broker that
-a Metadata response drops leaves the snapshot and returns with its totals at
-zero, so these counters count a broker's new totals whole and keep counting
-through that.
-
-The `broker` label is the librdkafka broker name (`host:port/id`), bounded by
-cluster topology and always on. The `rtt`/ `throttle` gauges are librdkafka's
-HDR-histogram rolling-window estimates, converted to seconds; they are
-per-broker sampled quantiles and **cannot be aggregated** across brokers or
-processes (`max()` is the only defensible cross-series operator). Series backed
-by data librdkafka has not produced yet (an empty latency window, an unknown
-lag) are absent rather than `0`. A broker that leaves librdkafka's statistics
-keeps its series, with `broker_up` and its latency gauges at `0`.
-
-Standard labels (`pipeline`, `component`, `component_type`) are on all of
-them; extras, `broker` among them, are noted per family.
-
-This source keeps its stage metrics handle, so a close that is still running
-holds its `spate_source_*` series. See
-[Series ownership](../../../07-reference/metrics.md#series-ownership).
+Consumer lag is `spate_source_lag_records`, which
+[Metrics](../../../07-reference/metrics.md) describes with the other metrics
+that all sources have. The Kafka source adds these metrics. If `consumers` is
+more than 1, each metric has a `client` label.
 
 | Metric | Type | Extra labels | Description |
 |---|---|---|---|
-| `spate_kafka_source_tx_requests_total` | counter | | Requests sent to brokers. |
-| `spate_kafka_source_tx_bytes_total` | counter | | Bytes transmitted to brokers. |
+| `spate_kafka_source_group_healthy` | gauge | | 1 when the consumer is a stable member of the group. 0 during a rebalance. |
+| `spate_kafka_source_group_assignment_size` | gauge | | Partitions assigned to the consumer. |
+| `spate_kafka_source_group_rebalances_total` | counter | | Group rebalances that the client counted. |
+| `spate_kafka_source_fetch_queue_messages` | gauge | | Messages in the client's queue. |
+| `spate_kafka_source_fetch_queue_bytes` | gauge | | Bytes in the client's queue, without keys and headers. |
+| `spate_kafka_source_reply_queue_depth` | gauge | | Client events that wait for the source. |
+| `spate_kafka_source_rx_messages_total` | counter | | Messages received. |
+| `spate_kafka_source_rx_message_bytes_total` | counter | | Message bytes received. |
 | `spate_kafka_source_rx_responses_total` | counter | | Responses received from brokers. |
-| `spate_kafka_source_rx_bytes_total` | counter | | Protocol bytes received. |
-| `spate_kafka_source_rx_messages_total` | counter | | Messages consumed (excluding ignored). |
-| `spate_kafka_source_rx_message_bytes_total` | counter | | Message bytes consumed (including framing). |
-| `spate_kafka_source_broker_tx_retries_total` | counter | | Request retries, summed across brokers. |
-| `spate_kafka_source_broker_req_timeouts_total` | counter | | Requests timed out, summed across brokers. |
-| `spate_kafka_source_broker_connects_total` | counter | | Connection attempts (including failed), summed across brokers. |
-| `spate_kafka_source_broker_disconnects_total` | counter | | Disconnections (broker, network, or otherwise), summed across brokers. |
-| `spate_kafka_source_broker_up` | gauge | `broker` | 1 while any connection to the broker (regular or a logical coordinator link) is up. Each consumer reports every broker it connects to, so with `consumers` above 1, `sum()` counts a broker once per consumer; `count(max without (client) (spate_kafka_source_broker_up) == 1)` gives the brokers-up count. |
-| `spate_kafka_source_broker_tx_errors_total` | counter | `broker` | Transmission errors, attributed per broker. |
-| `spate_kafka_source_broker_rtt_avg_seconds` | gauge | `broker` | Mean broker round-trip time over the last statistics window. |
-| `spate_kafka_source_broker_rtt_p99_seconds` | gauge | `broker` | p99 broker round-trip time over the last window (non-aggregatable). |
-| `spate_kafka_source_broker_throttle_avg_seconds` | gauge | `broker` | Mean broker throttle time over the last window. |
-| `spate_kafka_source_broker_throttle_p99_seconds` | gauge | `broker` | p99 broker throttle time over the last window (non-aggregatable). |
-| `spate_kafka_source_fetch_queue_messages` | gauge | | Entries queued client-side for the pipeline's topic: prefetched messages, plus a zero-length entry for each transaction marker fetched, each error reported on a partition, and each time a partition's fetch starts, stops, seeks, pauses or resumes. |
-| `spate_kafka_source_fetch_queue_bytes` | gauge | | Bytes of prefetched message values queued client-side. Keys and headers are not counted. |
-| `spate_kafka_source_reply_queue_depth` | gauge | | librdkafka ops awaiting `poll()` service (poll starvation indicator). |
-| `spate_kafka_source_group_rebalances_total` | counter | | Rebalances counted by librdkafka. [The framework rebalance counter](#framework-rebalance-counter) counts this source's drains and lane sets instead. |
-| `spate_kafka_source_group_assignment_size` | gauge | | Partitions in the current group assignment. |
-| `spate_kafka_source_group_healthy` | gauge | | 1 while the member is settled (`up` + `steady`); 0 during joins/rebalances (state detail goes to debug logs). |
-| `spate_kafka_source_partition_fetch_queue_messages` | gauge | `partition` ⚠ | Per-partition count of the entries `spate_kafka_source_fetch_queue_messages` counts, so a non-zero value does not show that the partition has fetched. A partition this member has never held has no series at all, and one it has lost reads 0. |
-| `spate_kafka_source_partition_lag_stored_records` | gauge | `partition` ⚠ | Lag against the **stored** (not yet committed) offset — reflects processing progress between commits; `spate_source_lag_records` is the committed-basis view. Unlike that one, this series *is* gated by `per_partition_detail`. A partition this member has never held has no series at all; librdkafka reports `-1` while the lag is unknown, so the series stays absent through that window too. A partition this member has lost reads 0 once its lag has been known at least once. |
-| `spate_kafka_source_partition_not_fetching` | gauge | `partition` ⚠ | 1 while a partition this member holds is in a fetch state other than fetching, 0 while it is fetching and 0 once the member has lost it. A partition this member has never held has no series at all. The value holds through a rebalance and is released once the new assignment is known, so a partition handed straight back keeps reading 1. The state name goes to a log line rather than a label. A pause by the pipeline does not move the gauge, since librdkafka counts a paused partition as fetching. |
+| `spate_kafka_source_rx_bytes_total` | counter | | Bytes received from brokers. |
+| `spate_kafka_source_tx_requests_total` | counter | | Requests sent to brokers. |
+| `spate_kafka_source_tx_bytes_total` | counter | | Bytes sent to brokers. |
+| `spate_kafka_source_broker_up` | gauge | `broker` | 1 when the consumer has a connection to the broker. A broker that the consumer does not need also shows 0. |
+| `spate_kafka_source_broker_tx_errors_total` | counter | `broker` | Failed transmissions to the broker. |
+| `spate_kafka_source_broker_rtt_avg_seconds` | gauge | `broker` | Mean round-trip time. |
+| `spate_kafka_source_broker_rtt_p99_seconds` | gauge | `broker` | 99th percentile round-trip time. |
+| `spate_kafka_source_broker_throttle_avg_seconds` | gauge | `broker` | Mean throttle time. |
+| `spate_kafka_source_broker_throttle_p99_seconds` | gauge | `broker` | 99th percentile throttle time. |
+| `spate_kafka_source_broker_tx_retries_total` | counter | | Requests sent again. |
+| `spate_kafka_source_broker_req_timeouts_total` | counter | | Requests that timed out. |
+| `spate_kafka_source_broker_connects_total` | counter | | Connection attempts. |
+| `spate_kafka_source_broker_disconnects_total` | counter | | Closed connections. |
+| `spate_kafka_source_partition_not_fetching` | gauge | `partition` ⚠ | 1 when the consumer has the partition but does not read it. |
+| `spate_kafka_source_partition_fetch_queue_messages` | gauge | `partition` ⚠ | Messages in the client's queue for the partition. |
+| `spate_kafka_source_partition_lag_stored_records` | gauge | `partition` ⚠ | Lag from the last finished record, which can be ahead of the last commit. |
 
-Labels marked ⚠ are cardinality-sensitive and appear only under
-`metrics.per_partition_detail: true`.
+Metrics with ⚠ need `metrics.per_partition_detail: true`.
 
-### When lag is measured
+The lag of a partition appears after its first commit. With `earliest`, this
+takes up to 10 seconds at the default intervals. If the client cannot measure
+the lag, the metric keeps its last value. Lag can stay a little above 0 until
+the next record arrives, because transaction markers and compacted records also
+have offsets.
 
-`spate_source_lag_records` is set from the statistics snapshot. A partition's
-series appears at the first snapshot after it has a committed offset:
+Set an alert for each of these conditions:
 
-- Under `latest`, a partition has one when it is assigned.
-- Under `earliest`, a partition never committed before has one after the first
-  commit. With the default `commit_interval` and `statistics_interval`, that is
-  up to 10 seconds, and longer if the first assignment is slow.
+- `spate_kafka_source_group_healthy` stays at 0.
+- `spate_kafka_source_partition_not_fetching` stays at 1 for more than a minute.
+  This metric needs `metrics.per_partition_detail`.
+- `spate_source_lag_records` increases and does not recover.
 
-While librdkafka cannot measure a partition's lag, for example because its new
-leader has not answered yet, the series keeps its last value.
+## Troubleshooting
 
-### Framework rebalance counter {#framework-rebalance-counter}
+| Error or symptom | Cause | Solution |
+|---|---|---|
+| `no partition assignment within …` | The source cannot connect to the brokers, or the topic does not exist. For a new `group.instance.id`, the group can also be waiting for other consumers. | Read the end of the message, which has the last connection error. For a new identity, increase `startup_timeout`. |
+| `no partition assignment for … after joining the group` | Another consumer kept its partitions for longer than `assignment_timeout`. | Find the consumer that does not leave the group, or increase `assignment_timeout`. |
+| `Static consumer fenced` | Two consumers have the same `group.instance.id`. | Give each replica its own value, and set `consumers` to 1. |
+| `No provider for SASL mechanism GSSAPI` | `sasl.mechanism` is not set. | Set it to `PLAIN`, `SCRAM-SHA-256` or `SCRAM-SHA-512`. |
+| `certificate verify failed` | The client does not trust the broker certificate, or the certificate is not valid. | Examine the name and the expiry date of the certificate. For a private CA, set `tls.root_ca`. |
+| `uses a compression codec or message format this build cannot read`, or `does not decompress` | The source cannot read a batch, and stops there again after each restart. | Stop the pipeline. Then move the group's committed offset past the batch, which skips its records. |
+| `which does not lead it` | The client continued to read from the old broker after the partition moved. | Restart the process. If the brokers send reads to followers, set `misplaced_partition_timeout: 0s`. |
+| `assigned partition is not fetching` in the log | The client has the partition but does not read it. `state` in the message shows the cause: `stopped` is in the client, and `offset-query` or `offset-wait` is a broker that did not answer. | Make sure that the partition has a leader. If the state is `stopped`, restart the process. |
+| Lag increases on one partition, with no error | The committed offset can be inside a batch in a format that the client does not know. | Move the group's committed offset past the batch, which skips its records. |
+| The source stops but logs no error | The Kafka client can stop when a partition changes its leader. | Use `/healthz` as the [liveness probe](../../../05-deployment/docker.mdx#probes-and-the-admin-server). The probe does not find every such stop, so also set an alert on lag. |
 
-`spate_source_rebalances_total` counts what this source asks of the runtime.
-Its `revoke` value counts each drain of live lanes, and its `assign` value
-counts each new set of lanes. It does not count librdkafka's rebalances, and it
-has no `client` label.
+To see the debug lines of the client, set `debug: broker,cgrp` in the `rdkafka`
+map and start the process with `RUST_LOG=info,librdkafka=debug`.
 
-- Apart from the cases below, one eager rebalance counts one `revoke` and one
-  `assign`, whatever `consumers` is. The first revocation on any consumer
-  drains every consumer's lanes, and the source hands over the consumers' new
-  assignments as one set.
-- A revocation that finds no live lanes counts no `revoke`, and an assignment
-  that leaves the process no partitions counts no `assign`.
-- A rebalance error on a consumer with live lanes counts a `revoke` for that
-  consumer's lanes.
-- A held assignment from a generation the group has left costs one more drain,
-  so one more `revoke`.
-- With `consumers` above 1, the source holds each consumer's assignment for up
-  to 3 seconds so that it hands over one set. A consumer's assignment that
-  arrives after the others' lanes are live counts one more `revoke` and one
-  more `assign`, because the source drains every live lane and hands over all
-  of its consumers' partitions again as one set.
+## Limits
 
-`spate_kafka_source_group_rebalances_total` is the group's own count, one
-series per consumer.
-
-### Alerting
-
-- `spate_kafka_source_group_healthy == 0` sustained — the member is stuck
-  joining or rebalancing. Pair it with
-  `rate(spate_kafka_source_group_rebalances_total[15m])` to tell churn from a
-  wedged join.
-- `rate(spate_kafka_source_broker_tx_errors_total[5m]) > 0` or
-  `spate_kafka_source_broker_up == 0` — broker connectivity trouble, attributed
-  by the `broker` label. On large clusters a broker the member currently needs
-  no connection to also reads 0 (sparse connections), and so does a broker that
-  left librdkafka's statistics. Alert on brokers the assignment depends on
-  rather than on the cluster-wide sum.
-- `rate(spate_source_errors_total{error_type!="fatal"}[5m]) > 0` sustained — the
-  consumer keeps returning errors the source retries. The log
-  names the librdkafka error. An error that arrives in the same call as a
-  rebalance is logged, and the counter leaves it out.
-- `spate_kafka_source_partition_not_fetching == 1` — the member holds the
-  partition and is not consuming it. The pipeline then goes quiet with a full
-  assignment, a healthy group and no error anywhere. The alert wants a `for:`
-  window of a minute or so, since a partition reads 1 while librdkafka resolves
-  its offset after an assignment.
-
-A partition that is not fetching is logged as well as measured, whether or not
-`per_partition_detail` is on. The line names the librdkafka fetch state and the
-partition's offsets, and is emitted once for each state an episode goes
-through rather than once per statistics window. Six of librdkafka's seven fetch
-states are not fetching, so that is at most six lines. A long episode is
-restated every 60 windows on top of those, which is 5 minutes at the default
-`statistics_interval`, so a log read part-way through an episode still carries
-it.
-
-```text
-WARN assigned partition is not fetching partition=26 state=stopped windows=2 next_offset=-1001 query_offset=-1 hi_offset=1250000
-```
-
-`windows` counts the statistics windows in which this member held the partition
-and it was not fetching, so at the default `statistics_interval` each one is 5
-seconds. A rebalance in flight leaves the member holding nothing, and those
-windows are not counted, so an episode spanning one lasted a little longer than
-`windows` says. The state names the cause. `stopped` or `none` is a partition
-this process stopped fetching, and `offset-query` or `offset-wait` is a leader
-or an offset lookup that has not answered; librdkafka retries a failed lookup by
-moving the partition between those two, so an episode of one cause reports both.
-An `INFO` line closes the episode when the partition resumes, so the log says
-whether it is still going.
-
-Consumer lag is a framework family (`spate_source_lag_records`) and is alerted
-on separately; see [Metrics](../../../07-reference/metrics.md) for the taxonomy,
-the reserved roots and the series-ownership rules.
+- A source reads one topic. For more topics, run more pipelines.
+- One consumer can have at most 10,000 partitions.
+- Each rebalance stops all consumers in the group for a short time.
+- The source reads messages compressed with gzip, snappy, lz4 and zstd.
 
 ## Related
 
-- [Performance tuning](./performance-tuning.mdx) — prefetch depth (the dominant
-  throughput term for a backlogged consumer), thread sizing, and how to scale
-  past one consumer.
-- [Configuring pipelines](../../../03-guides/configuring-pipelines.mdx) — how
-  the opaque section reaches this connector.
-- [Graceful shutdown](../../../03-guides/graceful-shutdown.mdx) — the drain
-  choreography rebalances share.
-- [Monitoring](../../../05-deployment/monitoring.mdx) — consumer lag and
-  backpressure metrics, and what to alert on across a whole pipeline.
+- [Kafka sink](../../sinks/kafka/README.mdx) — writes records to a topic.
+- [Avro](../../formats/avro/README.mdx) and
+  [JSON](../../formats/json/README.mdx) — decode the messages that the source
+  reads.
+- [Tuning](../../../05-deployment/tuning.mdx) — settings that apply to every
+  pipeline.

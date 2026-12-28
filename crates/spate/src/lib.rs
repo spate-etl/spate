@@ -27,7 +27,7 @@
 //! | `datagen-apache-avro` | Avro payloads from [`datagen`] instead of JSON (implies `datagen`) |
 //! | `tls-roots` | The loader in [`tls`]: the trust roots a TLS client in a third-party connector verifies servers against, from the system trust store and a `root_ca` file, how a reqwest-based client takes them, and whether an endpoint is `https://`. `tls::TlsSection`, the `tls:` key itself, is there without the feature |
 //!
-//! [Kafka security section]: https://spate.kainth.dev/docs/user/connectors/sources/kafka#security-tls-mtls-sasl
+//! [Kafka security section]: https://spate.kainth.dev/docs/user/connectors/sources/kafka#authentication
 //!
 //! # Anatomy of a pipeline
 //!

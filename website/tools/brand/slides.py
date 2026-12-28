@@ -3,10 +3,10 @@
 
 Title, section, content, code and closing slides, each on the light and the
 dark ground. Layout is in pixels on a 1600×900 canvas, one pixel being 1/120
-in on the 13.333×7.5 in slide. The logo, the salmon and the section number are
-PNG pictures rendered by resvg at twice their size. Everything else is an
-editable text box set in Atkinson Hyperlegible Next or Mono, which the presenter
-installs. Reruns write the same bytes.
+in on the 13.333×7.5 in slide. The logo, the symbol, the streams and the section
+number are PNG pictures rendered by resvg at twice their size. Everything else is
+an editable text box set in Atkinson Hyperlegible Next or Mono, which the
+presenter installs. Reruns write the same bytes.
 
 Needs resvg on PATH.
 """
@@ -79,9 +79,14 @@ class Deck:
         body, w = brandgen.logo(0, 0, h, *brandgen.colors(ground))
         self.picture(s, f"logo-{ground}-{h}", brandgen.svg(f"0 0 {w:.2f} {h}", body), x, y, round(w), "Spate")
 
-    def salmon(self, s, ground, x, y, h):
-        body, w = brandgen.salmon(0, 0, h, *brandgen.colors(ground)[:2])
-        self.picture(s, f"salmon-{ground}-{h}", brandgen.svg(f"0 0 {w:.2f} {h}", body), x, y, round(w), "Spate")
+    def symbol(self, s, ground, x, y, h):
+        body, w = brandgen.symbol(0, 0, h, *brandgen.colors(ground))
+        self.picture(s, f"symbol-{ground}-{h}", brandgen.svg(f"0 0 {w:.2f} {h}", body), x, y, round(w), "Spate")
+
+    def streams(self, s, ground, y, bend, unit):
+        """The streams across the slide, with their top at `y` and their bend at x = `bend`."""
+        body, h = brandgen.streams_across(ground, W, bend, unit)
+        self.picture(s, f"streams-{ground}", brandgen.svg(f"0 0 {W} {h}", body), 0, y, W, "Three streams that join into one")
 
     def fill(self, shape, color):
         shape.fill.solid()
@@ -117,7 +122,7 @@ class Deck:
 
     def footer(self, s, ground, number):
         c = TOKENS[ground]
-        self.salmon(s, ground, 80, 790, 72)
+        self.symbol(s, ground, 80, 796, 60)
         self.text(s, [number], 1480, 847, 24, c["ink"])
 
     # ------------------------------------------------------------ slides
@@ -125,11 +130,11 @@ class Deck:
     def title(self, ground):
         c = TOKENS[ground]
         s = self.slide(c)
-        self.salmon(s, ground, 1130, 110, 680)
-        self.logo(s, ground, 80, 64, 104)
-        self.heading(s, c, ["Title of the talk,", "on two lines"], 76, 430, 100)
-        self.text(s, ["One sentence the audience leaves with"], 80, 632, 34, c["ink"])
-        self.text(s, ["Presenter name, organization"], 80, 826, 30, c["ink"], bold=True)
+        self.streams(s, ground, 310, 930, 17)
+        self.logo(s, ground, 80, 56, 64)
+        self.heading(s, c, ["Title of the talk,", "on two lines"], 76, 286, 100)
+        self.text(s, ["One sentence the audience leaves with"], 80, 472, 34, c["ink"])
+        self.text(s, ["Presenter name, organization"], 80, 846, 30, c["ink"], bold=True)
 
     def section(self, ground):
         c = TOKENS[ground]
@@ -144,7 +149,7 @@ class Deck:
         self.picture(s, f"number-{ground}", brandgen.svg(f"0 0 {w} {h}", [number]), 80, 820 - h, w, "2")
         self.heading(s, c, ["Section heading", "on two lines"], 640, 323, 84)
         self.text(s, ["One line on what this section covers"], 644, 498, 32, c["ink"])
-        self.salmon(s, ground, 1440, 730, 96)
+        self.symbol(s, ground, 1440, 730, 95)
 
     def content(self, ground):
         c = TOKENS[ground]
@@ -166,7 +171,7 @@ class Deck:
     def closing(self, ground):
         c = TOKENS[ground]
         s = self.slide(c)
-        self.logo(s, ground, 80, 250, 250)
+        self.logo(s, ground, 80, 300, 180)
         self.text(s, ["spate.kainth.dev"], 80, 632, 48, c["ink"], bold=True)
         self.text(s, ["github.com/spate-etl/spate"], 80, 694, 34, c["ink"])
 

@@ -57,7 +57,7 @@ html.docs-wrapper .main-wrapper > div {
 }
 
 .navbar__logo {
-  height: 61px;
+  height: 36px;
 }
 
 .navbar__brand {
@@ -171,8 +171,9 @@ html.docs-wrapper .main-wrapper > div {
   }
 }
 
-/* The search box widens on focus. Below 394px it would come closer than the
- * header's 16px gap to the wordmark, which steps aside until the box closes. */
+/* The search box widens on focus. On a narrow phone it would come closer to the
+ * wordmark than the header's 16px gap, so the wordmark steps aside until the box
+ * closes. */
 @media (max-width: 393px) {
   .navbar__inner:has(.navbar__search-input:focus) .navbar__brand {
     display: none;
@@ -207,7 +208,7 @@ html.docs-wrapper .main-wrapper > div {
 
 .site-footer__wordmark img {
   width: auto;
-  height: 61px;
+  height: 36px;
 }
 
 .site-footer__links {
@@ -262,32 +263,47 @@ html.docs-wrapper .main-wrapper > div {
 
 /* Not found --------------------------------------------------------------- */
 
-/* The 404 page: the salmon on the left and the message on its right. Below 901px
- * the message sits above the salmon. */
+/* The 404 page: the art runs off both sides of the window, with the message left of
+ * its bend and above its heavy bar. `--u` is one unit of the drawing, which is 28
+ * tall and has the bar in its last 8. The bend is in the middle of the file. */
 .not-found {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
-  column-gap: clamp(2rem, 5vw, 4.5rem);
-  align-items: center;
+  --u: min(1.18vw, 17px);
+  --bend: 55vw;
+  --art-bottom: clamp(2.5rem, 6vw, 5.25rem);
+  position: relative;
   box-sizing: border-box;
   width: 100%;
-  max-width: var(--spate-frame);
-  margin-inline: auto;
-  padding: 3rem var(--spate-gutter);
+  min-height: calc(28 * var(--u) + 2 * var(--art-bottom));
+  padding: clamp(3rem, 9vw, 8.5rem) 0 calc(8 * var(--u) + var(--art-bottom) + 3rem);
+  overflow: hidden;
 }
 
+/* Above the art, so the links stay clickable. */
 .not-found__copy {
-  grid-area: 1 / 2;
+  position: relative;
+  z-index: 1;
+  box-sizing: border-box;
+  max-width: var(--spate-frame);
+  margin-inline: auto;
+  padding-inline: var(--spate-gutter);
+}
+
+/* From the frame's left edge to 2.5rem before the bend. */
+.not-found__copy > * {
+  max-width: calc(var(--bend) - (100vw - min(100vw, var(--spate-frame))) / 2 - var(--spate-gutter) - 2.5rem);
 }
 
 .not-found__art {
-  grid-area: 1 / 1;
-  justify-content: center;
+  position: absolute;
+  bottom: var(--art-bottom);
+  left: var(--bend);
+  transform: translateX(-50%);
 }
 
 .not-found__art img {
   width: auto;
-  height: min(36rem, 65vh);
+  max-width: none;
+  height: calc(28 * var(--u));
 }
 
 .not-found__title {
@@ -313,25 +329,18 @@ html.docs-wrapper .main-wrapper > div {
   text-underline-offset: 0.25em;
 }
 
+/* The message first, and the whole drawing below it. */
 @media (max-width: 900px) {
   .not-found {
-    grid-template-rows: auto auto;
-    grid-template-columns: minmax(0, 1fr);
-    row-gap: 2.5rem;
-    align-content: start;
+    --u: min(2.3vw, 14px);
+    --bend: 18vw;
+    --art-bottom: 3.5rem;
+    min-height: 0;
+    padding: 3rem 0 calc(28 * var(--u) + var(--art-bottom) + 2.5rem);
   }
 
-  .not-found__copy {
-    grid-area: 1 / 1;
-  }
-
-  .not-found__art {
-    grid-area: 2 / 1;
-    justify-content: start;
-  }
-
-  .not-found__art img {
-    height: 18rem;
+  .not-found__copy > * {
+    max-width: none;
   }
 }
 

@@ -20,16 +20,26 @@ SVGs, names what it could not refresh, and exits non-zero.
 
 ## The logo
 
-The logo is a salmon curled into an s, beside the word `spate`. [`mark.py`](mark.py)
-holds the salmon as path data on a 32-unit canvas, in two drawings. `full` is for
-the logo, the art, the avatar and the touch icon. `small` is for the icon, with a
-larger eye, no spots and fewer fins. To change the shape, edit those paths in a
-vector editor and paste them back.
+The logo is a symbol beside the word `spate`. The symbol is an S made of three streams
+that join into one. [`mark.py`](mark.py) holds it as path data on a 32-unit canvas: the
+body, and the two colored streams on top of it. The icon is a second drawing in the same
+file, with one stream. Use it where the symbol is under 24 px tall.
 
-`brandgen.py` sets the word beside the salmon and colors both for each ground.
-The logo's box has fixed proportions, `LOGO_W` by `LOGO_H`, because the site's
-header and its phone search box are laid out around them. Use the logo at 96 px
-wide or more, a height of 44 px; below that, use the icon.
+The straight edges of the icon fall on even units, which are whole pixels at 16 px. Keep
+them there when you change it.
+
+`brandgen.py` sets the word beside the symbol and colors both for each ground. The width of
+the logo follows from the shaped word. The header and its phone search box are laid out
+around that width, so run the `docs-layout` spec after a change to the word. Use the logo at
+88 px wide or more, which is 24 px tall. Below that, use the icon.
+
+The 404 page has a drawing of its own. Its streams run off the right of the window, its body
+runs off the left, and the orange stream turns back. The page's layout in
+[`src/css/site.css`](../../src/css/site.css) works in units of that drawing: it is 28 units
+tall, the heavy bar is the last 8, and the bend is in the middle of the file.
+
+The title slide of the deck runs the symbol across the slide in the same way, with all three
+streams joined.
 
 The palette is the `TOKENS` table in `brandgen.py`, written to
 [`src/css/brand.css`](../../src/css/brand.css) as `--spate-*` custom properties
@@ -41,8 +51,8 @@ measures the `flood` pair, because the sweep cannot read text over a drawing.
 
 ## Typeface
 
-The word in the logo is Atkinson Hyperlegible Next at weight 800 with no
-tracking. The social cards use the same family. Glyphs are shaped with
+The word in the logo is Atkinson Hyperlegible Next at weight 700 with a tracking
+of -0.03 em. The social cards use the same family. Glyphs are shaped with
 HarfBuzz and baked to outlines, so no image carries a font dependency and the
 repository never redistributes font software. The site sets its text in the same
 family and its code in Atkinson Hyperlegible Mono, served from the
@@ -63,10 +73,11 @@ The site picks these up from the config. Nothing to do by hand:
 | --- | --- |
 | `img/brand/wordmark.svg`, `img/brand/wordmark-dark.svg` | Navbar, via `logo.src` and `logo.srcDark`, and the footer |
 | `img/logo.svg` | The icon, for pages that set it beside their own text |
-| `img/brand/*-mono.svg`, `img/brand/*-mono-dark.svg` | Grayscale output, one file per ground |
+| `img/brand/*-mono.svg`, `img/brand/*-mono-dark.svg` | Places that take one color, one file per ground |
 | `img/favicon.svg`, `favicon.ico`, `img/apple-touch-icon.png` | Browser tab, search-result thumbnails and the iOS home screen, via `favicon` and `headTags` |
 | `img/brand/social-spate.png` | Open Graph card, via `themeConfig.image` |
-| `img/brand/salmon.svg`, `img/brand/salmon-dark.svg` | The 404 page's art, via `src/theme/NotFound/Content` |
+| `img/brand/symbol.svg`, `img/brand/symbol-dark.svg` | The symbol alone, on the brand page |
+| `img/brand/not-found.svg`, `img/brand/not-found-dark.svg` | The 404 page's art, via `src/theme/NotFound/Content` |
 | `src/css/brand.css` | Every colour on the site, through `custom.css` |
 
 These three are uploaded by hand. GitHub exposes no REST endpoint for either

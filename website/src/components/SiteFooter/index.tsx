@@ -14,8 +14,6 @@ export default function SiteFooter(): React.JSX.Element {
           <ThemedImage
             sources={{light: useBaseUrl('/img/brand/wordmark.svg'), dark: useBaseUrl('/img/brand/wordmark-dark.svg')}}
             alt="Spate"
-            width={134}
-            height={61}
           />
         </Link>
         <nav aria-label="Footer">

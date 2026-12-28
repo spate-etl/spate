@@ -197,7 +197,7 @@ impl CompiledSchema {
     /// [`Self::compile`] for a schema the cache will hold. A schema whose
     /// weight is above [`MAX_READY_BYTES`] is unusable, and the reason says
     /// so. The check runs before the parser, which clones a nested named type
-    /// once per level, so a refused schema costs its JSON and no more.
+    /// once per level, so a refused schema never reaches it.
     ///
     /// Each reason is cut to [`REPLY_TEXT_MAX_CHARS`] characters, because it
     /// can quote the schema the registry served whole. The cut keeps the

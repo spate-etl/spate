@@ -9,7 +9,7 @@
 //! # Transient, permanent and rejected
 //!
 //! Only a *permanent* verdict about an id is negatively cached: the registry
-//! answering `404` (unknown id/subject/version), a response over
+//! answering `404` (unknown id/subject/version), a successful response over
 //! [`RESPONSE_MAX_BYTES`], a schema that is not Avro or uses unsupported
 //! references, or a schema the parser rejects or whose named types do not
 //! resolve (`CompiledSchema` pre-renders the reason). A

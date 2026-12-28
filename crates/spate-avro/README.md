@@ -112,7 +112,7 @@ payload.
 - `prewarm_subjects` fetches the latest schema of each listed subject at
   startup. Payloads that arrive after the fetch finds a schema need no fetch of
   their own.
-- A `404`, a response over 8 MiB, a schema that is not Avro or uses schema
+- A `404`, a successful response over 8 MiB, a schema that is not Avro or uses schema
   references, a schema the parser rejects, and a schema whose named types do
   not resolve are permanent answers. The id is negatively cached for
   `negative_cache_ttl`, and its payloads take the error policy. The negative

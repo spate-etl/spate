@@ -319,6 +319,30 @@ fn the_follower_checks_on_a_turn_that_reads_a_message() {
     assert!(follower.consumer.context().take_stats().is_none());
 }
 
+/// Pins that the consumer judges the partitions it owns by topic too: owning
+/// partition 0 of the work topic says nothing of the retry topic's.
+#[test]
+fn owning_a_work_partition_does_not_judge_the_same_retry_partition() {
+    let mut rig = Rig::unparked(&unreachable_config(""));
+    let _ = rig.core.lock().tracker.revoke(&[retry(0)]);
+    assert!(!rig.latches_on(Client::Consumer, "units-retry", 0));
+    rig.core.lock().tracker.assign([retry(0)]);
+    assert!(rig.latches_on(Client::Consumer, "units-retry", 0));
+}
+
+/// Pins that the refetch reader judges due units by topic too: one on
+/// partition 0 of the work topic says nothing of the retry topic's.
+#[test]
+fn a_due_work_unit_does_not_judge_the_same_retry_partition() {
+    let mut rig = Rig::unparked(&unreachable_config(""));
+    rig.park(&tp(0), 0);
+    rig.core.lock().parked.mark_due(&BTreeSet::from([0]));
+    assert!(!rig.latches_on(Client::Refetch, "units-retry", 0));
+    rig.park(&retry(0), 0);
+    rig.core.lock().parked.mark_due(&BTreeSet::from([0]));
+    assert!(rig.latches_on(Client::Refetch, "units-retry", 0));
+}
+
 /// Pins that a named rack turns the check off for the clients that read,
 /// since a broker may point their fetches at a follower, and leaves it on
 /// for the producer. An empty one names no rack.

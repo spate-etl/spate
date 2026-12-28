@@ -738,6 +738,31 @@ mod tests {
         }
     }
 
+    /// Pins that `client.rack` in the store's `rdkafka` turns the leader check
+    /// off for the clients that read, as it does in the feed's own.
+    #[test]
+    fn a_rack_in_the_stores_map_turns_the_fetch_limit_off() {
+        for (rack, expected) in [("az1", Duration::ZERO), ("", Duration::from_secs(60))] {
+            let mut store = KafkaStoreConfig::new("localhost:9092");
+            store.rdkafka.insert("client.rack".to_owned(), rack.into());
+            let config = Trusted::with_bundle(
+                parse(MINIMAL).unwrap(),
+                store,
+                SectionPath::unplaced(crate::client::COMPONENT_TYPE),
+                &FeedRole::ALL,
+                |_| Ok(None),
+            )
+            .unwrap();
+            for role in [FeedRole::Consumer, FeedRole::Follower, FeedRole::Refetch] {
+                assert_eq!(
+                    config.fetch_limit(role),
+                    expected,
+                    "{role:?}, rack {rack:?}"
+                );
+            }
+        }
+    }
+
     /// A store's credential reaches every role's client as written, and the
     /// merge leaves the feed's own `rdkafka` as configured.
     #[test]

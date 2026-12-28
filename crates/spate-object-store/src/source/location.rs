@@ -17,6 +17,7 @@ use futures_util::StreamExt as _;
 use object_store::aws::AmazonS3;
 use object_store::path::Path;
 use object_store::{ObjectStore, ObjectStoreExt, ObjectStoreScheme};
+use spate_core::body::CappedBody;
 use spate_core::clock::deadline_after;
 use spate_core::clock::tokio::{Clock, before};
 use spate_core::config::{ConfigError, redact};
@@ -281,13 +282,13 @@ pub(crate) async fn read_object(
     }
     // `meta.size` comes from the response's `content-length`, which a chunked
     // body need not honour, so the body is counted as it arrives.
-    let mut body = Vec::new();
+    let mut body = CappedBody::new(LOCATION_OBJECT_MAX_BYTES as usize);
     let mut stream = got.into_stream();
     while let Some(chunk) = stream.next().await {
         // A body failing mid-stream is a transport error, never a refused
         // read, so it carries no permission hint.
         let chunk = chunk.map_err(|e| io_error(location, object, &e))?;
-        if body.len() + chunk.len() > LOCATION_OBJECT_MAX_BYTES as usize {
+        if !body.push(&chunk) {
             return Err(location.fatal(
                 object,
                 format_args!(
@@ -296,9 +297,8 @@ pub(crate) async fn read_object(
                 ),
             ));
         }
-        body.extend_from_slice(&chunk);
     }
-    Ok(Some(Bytes::from(body)))
+    Ok(Some(Bytes::from(body.into_bytes())))
 }
 
 /// Read the end marker and return the run it names, or `None` when there is

@@ -8,12 +8,12 @@ test.use({colorMode: 'light', viewport: VIEWPORTS.desktop});
 
 /**
  * Presses Tab until `target` is the active element, so the check exercises
- * real keyboard navigation rather than a direct `.focus()` call. The Kafka
- * source page's navbar, sidebar and in-page links put roughly 80 focusable
- * elements before the Metrics table; the bound leaves headroom for the page
- * growing without letting a broken tab order spin until the test timeout.
+ * real keyboard navigation rather than a direct `.focus()` call. The
+ * monitoring page's header and in-page links put 25 focusable elements before
+ * the table at phone width; the bound leaves headroom for the page growing
+ * without letting a broken tab order spin until the test timeout.
  */
-async function tabTo(page: Page, target: Locator, maxPresses = 200): Promise<void> {
+async function tabTo(page: Page, target: Locator, maxPresses = 100): Promise<void> {
   for (let i = 0; i < maxPresses; i++) {
     await page.keyboard.press('Tab');
     if (await target.evaluate((el) => el === document.activeElement)) return;

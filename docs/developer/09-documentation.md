@@ -408,7 +408,7 @@ A page that needs two stretches wants two fences, with the sentence that belongs
 ### Say once where the code comes from
 
 The build names a fence after its source, by the rule that [labels a `repo:` link](#link-a-repository-file-with-repo).
-Write no `title="…"` for it.
+Write a `title="…"` only when it says more than that name, as `memory_pipeline.rs · excerpt` does on the homepage.
 Say once in prose where the source is and how to run it.
 That sentence carries a `repo:` link, so a reader who wants the whole program can open it.
 

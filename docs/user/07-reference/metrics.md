@@ -213,6 +213,8 @@ Consequences worth stating outright:
   ([Kafka source](../04-connectors/sources/kafka/README.mdx#metrics)). It also
   keeps any gauge the source or the feed claimed. A pipeline rebuilt in the same
   process with the same name fails to start until that close ends.
+- **A source call left running keeps every claim of its pipeline.** Its gauges
+  keep their last values until that call returns.
 - **Ownership is process-local.** Horizontal replicas never collide: each pod is
   its own recorder and Prometheus attaches `instance` at scrape, so identical
   label sets from different pods are different TSDB series. The one way to

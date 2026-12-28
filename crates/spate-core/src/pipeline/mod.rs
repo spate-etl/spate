@@ -29,13 +29,15 @@
 //! controller runs a final drain + commit + `flush_commits` → main closes the
 //! pipeline's feed within what is left of the deadline → the process
 //! reports an [`ExitReport`]. A sink that cannot flush by the deadline is
-//! abandoned loudly; unacknowledged offsets are never committed, so the
+//! abandoned loudly. A controller held in a source call past the drain
+//! deadline and a grace is left running; unacknowledged offsets are never committed, so the
 //! data replays after restart (at-least-once).
 
 mod builder;
 mod controller;
 pub(crate) mod driver;
 mod runtime;
+mod state_gauge;
 
 pub use builder::{BuildError, ChainCtx, Pipeline, PipelineError, SinkOptions};
 pub use runtime::{PipelineRuntime, RuntimeOptions, ShutdownHandle, StartError};
@@ -209,7 +211,10 @@ pub struct ExitReport {
     /// its entry when no lanes were added since its revocation; otherwise it
     /// is listed once it commits again. With
     /// [`final_commit_error`](Self::final_commit_error) set, a position listed
-    /// here may not be durable, and its records may replay.
+    /// here may not be durable, and its records may replay. When `run` gave up
+    /// on the final commit, the list is as it stood before that commit, which
+    /// can still land. Empty after a controller panic, and when `run` gave up on
+    /// a source call before the drain.
     pub final_watermarks: Vec<(PartitionId, i64)>,
     /// Why the run's last [`Source::commit`](crate::source::Source::commit) or
     /// the [`Source::flush_commits`](crate::source::Source::flush_commits)
@@ -217,7 +222,7 @@ pub struct ExitReport {
     /// durable position replay on the next start. The run can
     /// still read [`ExitState::Completed`]. `None` when both succeeded or neither
     /// ran, as after a controller panic. An earlier commit that failed is not
-    /// listed.
+    /// listed. When `run` gave up on one of the two calls, this says so.
     pub final_commit_error: Option<SourceError>,
     /// How many batches stayed past the last acknowledged position of the
     /// partitions assigned when the run ended, including those of a unit the
@@ -228,15 +233,16 @@ pub struct ExitReport {
     /// Batches of a partition revoked during the run are not counted.
     /// Acknowledged batches are not either, and they can replay when the final
     /// commit fails, when their unit is handed back, or when the feed's close
-    /// cannot send their acknowledgment. `None` after a controller panic, when
-    /// the count is unknown.
+    /// cannot send their acknowledgment. `None` when the count is unknown: after
+    /// a controller panic, and when `run` gave up on a source call before the
+    /// drain.
     pub unacknowledged_batches: Option<usize>,
     /// Why [`Source::stop_reading`](crate::source::Source::stop_reading)
     /// failed. Units the source did not hand back come back from the feed. A
     /// hand-back that fails in the feed's close is only logged. The run can
     /// still read [`ExitState::Completed`]. `None` when the call succeeded or
-    /// was not made, as on a run that drained its input, and after a controller
-    /// panic.
+    /// was not made, as on a run that drained its input, after a controller
+    /// panic, and when `run` gave up on a source call before the drain.
     pub hand_back_error: Option<SourceError>,
 }
 

@@ -479,6 +479,10 @@ pub trait Feed: Send + Sync {
     /// commit. Never waits: the returned [`Confirmation`] settles when the
     /// backend is done, and a caller stops waiting for it after `within`.
     ///
+    /// When `run` gives up on a source call that does not return, it calls this
+    /// while that call is still running, so the source can call the feed during
+    /// and after the close.
+    ///
     /// `None` means the backend has nothing to close. The default returns
     /// `None`.
     fn close(&self, _within: Duration) -> Option<Confirmation> {

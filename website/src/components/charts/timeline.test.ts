@@ -85,6 +85,12 @@ for (const width of WIDTHS) {
   });
 }
 
+test('a bar at the start stays right of the axis', () => {
+  const l = timeline({...KILL, batches: [{at: 0, rows: 9, repeated: 0}, {at: 1_000, rows: 9, repeated: 0}]}, 560, AXIS);
+  assert.equal(l.bars[0].whole.x, l.plot.x0);
+  assert.ok(Math.abs(l.bars[0].whole.w - l.bars[1].whole.w / 2) < 1e-9);
+});
+
 test('a chart refuses labels it cannot set', () => {
   assert.throws(() => timeline(KILL, 200, AXIS), /too narrow for the axis label/);
   const events = [{at: 1_000, what: 'killed'}, {at: 12_000, what: 'x'.repeat(40)}];

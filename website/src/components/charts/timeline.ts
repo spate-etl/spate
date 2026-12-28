@@ -100,11 +100,13 @@ export function timeline(run: Run, width: number, axisText: string): Timeline {
   const batches = 'batches' in run ? run.batches.filter((b) => b.at >= 0 && b.at <= run.length) : [];
   const w = barWidth(batches, (right - left) / run.length);
   const bars = batches.map((b): Timeline['bars'][number] => {
-    const whole = {x: x(b.at) - w / 2, y: y(b.rows), w, h: base - y(b.rows)};
+    // A batch at the very start keeps the part of its bar right of the axis.
+    const from = Math.max(left, x(b.at) - w / 2);
+    const whole = {x: from, y: y(b.rows), w: x(b.at) + w / 2 - from, h: base - y(b.rows)};
     if (b.repeated === 0) return {whole};
     const rect = {...whole, h: base - y(b.repeated)};
     const text = `${b.repeated.toLocaleString('en-US')} written twice`;
-    return {whole, again: {rect, label: label(text, whole.x + w + S2, rect.y + rect.h / 2 + MID, 'start')}};
+    return {whole, again: {rect, label: label(text, whole.x + whole.w + S2, rect.y + rect.h / 2 + MID, 'start')}};
   });
   for (const {again} of bars) {
     if (!again) continue;

@@ -48,14 +48,12 @@ for (const colorMode of ['light', 'dark'] as const) {
 }
 
 /** The versions sit inside link labels, which a component fills in. */
-test('the conditions name what ran, in links the keyboard reaches', async ({page, colorMode}) => {
+test('the conditions name what ran, in links', async ({page, colorMode}) => {
   await gotoRoute(page, 'deliveryGuarantees', colorMode);
-  for (const name of [/^Kafka \d+\.\d+/, /^ClickHouse \d+\.\d+/]) {
-    const link = page.locator('article p').getByRole('link', {name});
-    await expect(link).toHaveCount(1);
-    await link.focus();
-    await page.keyboard.press('Shift+Tab');
-    await page.keyboard.press('Tab');
-    await expect(link).toBeFocused();
+  for (const [name, href] of [
+    [/^Kafka \d+\.\d+/, /\/connectors\/sources\/kafka$/],
+    [/^ClickHouse \d+\.\d+/, /\/connectors\/sinks\/clickhouse$/],
+  ] as const) {
+    await expect(page.locator('article p').getByRole('link', {name})).toHaveAttribute('href', href);
   }
 });

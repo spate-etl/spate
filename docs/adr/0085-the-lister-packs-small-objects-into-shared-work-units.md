@@ -152,5 +152,5 @@ splits), [ADR-0034](0034-s3-split-identity.md) (the packing version),
 fewer units) and
 [ADR-0080](0080-a-work-feed-replaces-leased-fenced-split-coordination.md)
 (replay cost grows with unit size). The
-[S3 source page](../user/04-connectors/sources/s3/README.mdx#work-units)
+[S3 source page](https://github.com/spate-etl/spate/blob/e523e6995ff1bfcc57f92615ee09f9c959ee798c/docs/user/04-connectors/sources/s3/README.mdx#work-units)
 describes the resulting behavior.

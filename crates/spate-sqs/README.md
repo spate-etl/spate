@@ -178,7 +178,7 @@ cover each step.
 
 [Ending a bounded job](https://spate.kainth.dev/docs/user/connectors/feeds/sqs#ending-a-bounded-job)
 covers the depth reads, and the
-[S3 source page](https://spate.kainth.dev/docs/user/connectors/sources/s3#how-a-bounded-job-ends)
+[bounded backfill page](https://spate.kainth.dev/docs/user/connectors/sources/s3/bounded-backfill#run-the-job)
 states when a worker ends the job.
 
 ## Sharp edges

@@ -134,5 +134,5 @@ lister run beyond the fingerprint's read and its conditional create.
   — the checkpoint and resume.
 - [Scaling out](../user/05-deployment/scaling-out.mdx#reading-from-a-feed)
   — the lister run and worker shapes.
-- [S3 source](../user/04-connectors/sources/s3/README.mdx#the-lister-run)
+- [S3 source](../user/04-connectors/sources/s3/bounded-backfill.mdx#run-the-job)
   — running the lister.

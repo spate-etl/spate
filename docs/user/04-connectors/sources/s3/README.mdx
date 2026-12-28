@@ -1,55 +1,37 @@
 ---
-description: "The S3 source reads the objects and byte ranges that work units name, and the objects that storage notifications announce, from a feed."
+description: "The S3 source reads objects from Amazon S3 and S3-compatible stores, with at-least-once delivery. Settings, authentication, tuning and errors."
 ---
 
-# S3 (object storage) source
+# S3 source
 
-The S3 source (`spate-object-store`, feature `s3` on the `spate` facade) reads
-work units and storage notifications from a feed (see
-[Reading from a feed](#reading-from-a-feed)), and a pipeline with no `feed:`
-section fails at start. A
-[**work unit**](../../../07-reference/glossary.mdx#work-unit) names one object,
-one byte range of a [large object](#large-objects-and-byte-ranges), or several
-small objects read in turn on one lane, with each object's key, size and ETag,
-so a reader never lists. On a bounded backfill the source streams every object's
-records through the pipeline and terminates the pipeline itself: `run()` returns
-`ExitState::Completed` once the feed has given out every unit and the sink has
-acknowledged every record. `Completed` is a strong claim here. Every record was
-durably written by the sink(s) *and* committed. An unacknowledged tail converts
-the exit into a failure, so an incomplete backfill is never reported as done.
-The exception is a feed depth read that answers from stale state, as on Apache
-Kafka while a broker is cut off from its cluster
-([Kafka feed: A broker cut off from its cluster](../../feeds/kafka/README.mdx#a-broker-cut-off-from-its-cluster)).
+The S3 source reads the records in the objects of a bucket. It gets the list of
+objects to read from a [feed](../../feeds/README.mdx).
 
-Built on the [`object_store`](https://crates.io/crates/object_store)
-client (internal only, with no `object_store` types in the public API), so
-`s3://`, and `file://` for infrastructure-free runs and tests, work out of
-the box.
+- **Delivery:** at-least-once
+- **Works with:** AWS S3 and the S3-compatible stores in the table
+- **Feature on `spate`:** `s3`
 
-Construct it from the pipeline's opaque section, with the pipeline's I/O
-runtime handle and a framer (the framer is **required**; see
-[Decoding records](#decoding-records)):
+| Store | Tested in CI |
+|---|---|
+| AWS S3 | No. The page follows AWS's documentation. |
+| RustFS | Yes, the newest release |
+| Ceph RGW | Yes, the newest release |
+| Garage | Yes, the newest release. Garage sends no bucket notifications. |
 
-```rust file=crates/spate/examples/s3_backfill.rs region=source
-```
+Choose how to run it:
 
-The runnable example carries the Rust on this page and needs no
-infrastructure; it stages a `file://` bucket in a temporary directory.
-[`s3_backfill.rs`](repo:crates/spate/examples/s3_backfill.rs) runs a backfill on
-the in-process feed
-(`cargo run -p spate --features s3,json --example s3_backfill`).
+| To read | Use |
+|---|---|
+| A prefix, one time, in one process | The in-process feed, as in the [example](#example) |
+| A prefix, one time, with many workers or with resume | [A bounded backfill](bounded-backfill.mdx) |
+| New objects as they arrive | [Bucket notifications](bucket-notifications.mdx) |
+| New objects, in a function | [AWS Lambda](lambda.mdx) |
+| Objects that your code chooses | [A seeded run](#seeded-runs) |
 
-## Configuration
+## Example
 
-The `source: { s3: ... }` section deserializes into `ObjectSourceConfig`
-([`spate-object-store/src/source/config.rs`](repo:crates/spate-object-store/src/source/config.rs));
-unknown fields are rejected with the offending key. Code imports the type from
-`spate::object_store`, and `S3Source` from `spate::s3`. The feed is not a key of
-the source body: it is the pipeline's top-level
-[`feed:` section](../../../07-reference/configuration.mdx#feed), covered under
-[Reading from a feed](#reading-from-a-feed). Neither is the connection: the
-client's options, credentials and trust roots come from the
-[`s3` store](#the-s3-store) the section names with `store:` beside `s3:`.
+This configuration reads every object under a prefix, and then the pipeline
+ends:
 
 ```yaml
 stores:
@@ -58,153 +40,74 @@ stores:
       object_store:
         region: ${AWS_REGION:-eu-west-2}
 source:
+  store: exports
   s3:
     url: "s3://my-bucket/exports/2026-07/"
-    compression: auto
-    split_target_bytes: 64MiB
-  store: exports
+feed:
+  memory: {}
 ```
 
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `url` | string | `required` | Bucket and prefix to backfill. Every object under the prefix is read. `s3://`, `s3a://`, `https://` on an S3 endpoint host, and `file://`, which works for local runs, are read. The endpoint hosts are `s3.<region>.amazonaws.com/<bucket>`, `<bucket>.s3.amazonaws.com`, `<bucket>.s3.<region>.amazonaws.com`, their `dualstack` forms, `<account>.r2.cloudflarestorage.com/<bucket>` and `<account>.<jurisdiction>.r2.cloudflarestorage.com/<bucket>`. Another `amazonaws.com` or `r2.cloudflarestorage.com` host, such as `s3.amazonaws.com` or `s3-<region>.amazonaws.com`, fails at load. Another S3-compatible store takes `s3://` with its endpoint in the [`s3` store](#the-s3-store)'s `object_store`. A URL carrying userinfo, a query or a fragment fails at load, because the store reads none of them. Credentials go in the `s3` store or the environment. Write a `#` in the prefix as `%23` and a `?` as `%3F`. `memory://` fails at load, because it builds a fresh empty store per component and so cannot be shared, and so does any other scheme. Part of the job fingerprint — byte-identical across every worker of a [bounded job](#bounded-jobs-and-the-job-location). |
-| `compression` | `auto` \| `none` \| `gzip` \| `zstd` | `auto` | Object codec. `auto` decides per object by extension (`.gz`/`.gzip`, `.zst`/`.zstd`, else uncompressed). Multi-member gzip and multi-frame zstd are read fully; truncated or corrupt streams [fail their unit](#object-errors-fail-the-unit). Part of the job fingerprint. |
-| `split_target_bytes` | bytes | `64MiB` | Objects read whole are packed into shared units of at most this many bytes and 16 objects, in listing order, except one whose key is longer than 1,024 bytes or whose ETag is longer than 256. A larger object is [cut into byte ranges](#large-objects-and-byte-ranges) of at most this size when it qualifies, one unit each, and any other is one unit. Floor `1MiB`. Part of the job fingerprint. |
-| `prefetch_bytes` | bytes | `8MiB` | Target window size for ETag-pinned ranged GETs; see [read-ahead memory sizing](#read-parallelism). Must be at least `chunk_bytes`; a smaller value fails at load. |
-| `chunk_bytes` | bytes | `512KiB` | Target size of one buffered chunk. Read-ahead does not depend on it. Zero fails at load. |
+Create the source from the pipeline's configuration, with a framer that splits
+the objects into records:
 
-Mind the units on the fingerprinted keys: `MB` and `MiB` parse to
-different byte counts (`64MB` = 64,000,000; `64MiB` = 67,108,864), and
-`split_target_bytes` enters the job fingerprint as its **decoded byte
-count**, so a worker spelling it `64MB` is refused at startup against a
-fleet on the `64MiB` default. Spellings that decode to the same number of
-bytes (`64MiB`, `67108864`) are interchangeable; it is the value that must
-match across workers, not the text.
+```rust file=crates/spate/examples/s3_backfill.rs region=source
+```
 
-The framer's resync delimiter (see [Decoding records](#decoding-records)) is
-part of the job fingerprint too, so every worker of a job needs a framer that
-declares the same one.
+[`s3_backfill.rs`](repo:crates/spate/examples/s3_backfill.rs) is the complete
+program. It reads local files, so it needs no bucket.
 
-The record **format is not a config key**. The S3 source is a transport and
-owns no framing. The format's framer is wired into the source in code (see
-[Decoding records](#decoding-records)); the per-record size bound lives on the
-framer (e.g. `JsonFormat::framer_factory(max_record_bytes)`), not here.
+## Configuration
 
-A stale config still carrying `lanes` (read parallelism is the feed's
-`units_held`, one data lane per held unit; see
-[Read parallelism](#read-parallelism)), `refresh_listing`, or the source's own
-`checkpoint:` block (progress lives in the feed) fails at load with the
-offending key. The pipeline-level
-[`checkpoint:`](../../../07-reference/configuration.mdx#checkpoint) section is
-unaffected and still governs commit cadence.
+### Source settings
 
-### Sizing units against `pipeline.threads`
-
-A unit is read by one lane, and a lane is pinned to the pipeline thread it
-was handed to; there is no work stealing between threads. So the unit
-count, not just the unit size, sets how evenly the work divides: five equal
-units across two threads give one thread three and the other two, and the job
-finishes when the loaded thread does.
-
-Aim for a unit count that is a multiple of `pipeline.threads`, or large
-enough that one extra unit is a small share of the total. Prefixes of many
-objects get this for free, and so do large objects cut into byte ranges. Small
-objects share units of up to 16, so a prefix of a few hundred small objects
-makes about one unit per 16 of them and can read on fewer lanes than
-`units_held` allows. A handful of large objects read whole is where it bites,
-since each is a unit of its own and the count is then fixed by the data.
-Raising `split_target_bytes` makes fewer, larger units of both kinds and can
-make imbalance *worse*, so check the resulting count instead of assuming
-bigger is better.
-
-### Large objects and byte ranges
-
-The source cuts an object above `split_target_bytes` into
-`ceil(size / split_target_bytes)` byte ranges of near-equal length, one lane
-each, when all of these hold:
-
-- the object is uncompressed under `compression`;
-- the listing or notification reports an ETag for it;
-- the framer declares a resync delimiter (see
-  [Decoding records](#decoding-records));
-- it is at most 50,000 GiB, the largest object S3 can hold;
-- the S3 client can address its key (see
-  [Object errors fail the unit](#object-errors-fail-the-unit)).
-
-Any other object at or above the target is read by one lane from start to end.
-
-A byte range owns the records whose first byte lies inside it, so each record
-of the object belongs to exactly one range. The range reads from
-the byte before its range to find the first record that starts inside it, and
-past the range's end to finish its last record. The bytes around each boundary
-are therefore read twice. Records within one range reach the pipeline in
-order, but the ranges of one object are read in parallel, so the object's
-records as a whole arrive in no fixed order.
-
-## The `s3` store
-
-A source over an S3 `url` reads its connection from the `s3` store its section
-names: an entry under the pipeline's top-level
-[`stores:` section](../../../07-reference/configuration.mdx#stores), named with
-`store:` beside the `s3:` key. Several sections can name one store. A source
-over a `file://` URL may name one, which then builds the store of an `s3://`
-[job location](#bounded-jobs-and-the-job-location), and otherwise names none.
+These keys go under `source.s3`. The number of units that a worker reads at the
+same time is `units_held` in the
+[`feed:` section](../../../07-reference/configuration.mdx#feed), which a
+pipeline with this source must have.
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `object_store` | string map | `{}` | Raw `object_store` S3 options, applied on top of the environment. Bucket keys, keys `object_store` does not recognize, and a URL option or region that breaks its rule fail at load; see [The `object_store` options and the denylist](#the-object_store-options-and-the-denylist). |
-| `tls.root_ca` | path | `none` | PEM bundle of root CAs trusted in addition to the system trust store; see [Trust roots](#trust-roots). Refused when `object_store` sets an endpoint that is not `https://`. |
+| `url` | string | `required` | The bucket and prefix, such as `s3://bucket/prefix/`. The source reads every object under it. `s3a://` is also accepted, and `https://` with one of these hosts: `s3.<region>.amazonaws.com/<bucket>`, `<bucket>.s3.amazonaws.com`, `<bucket>.s3.<region>.amazonaws.com`, their `dualstack` forms, `<account>.r2.cloudflarestorage.com/<bucket>` and `<account>.<jurisdiction>.r2.cloudflarestorage.com/<bucket>`. For another store, use `s3://` and set `endpoint` in the store. `file://` reads local files. Write `#` as `%23` and `?` as `%3F`. |
+| `compression` | `auto` \| `none` \| `gzip` \| `zstd` | `auto` | The compression of the objects. `auto` uses the extension of the key: `.gz`, `.gzip`, `.zst` or `.zstd`. |
+| `split_target_bytes` | bytes | `64MiB` | The size of one unit of work. Larger objects are [cut into ranges](#large-objects), and smaller objects are read together, up to 16 in one unit. The minimum is `1MiB`. |
+| `prefetch_bytes` | bytes | `8MiB` | The size of one read from the store. It must be at least `chunk_bytes`. See [Tuning](#tuning). |
+| `chunk_bytes` | bytes | `512KiB` | The size of one piece of data between the store client and the pipeline. |
 
-An empty store, `s3: {}`, takes its credentials and region from the
-environment, as [Security](#security-credentials-and-region) describes.
+### Store settings
 
-Each of these fails at load, at `source.store`:
+The connection is in a [store](../../../07-reference/configuration.mdx#stores).
+A source with an S3 `url` must name one. A source with a `file://` `url` needs
+none. These keys go under `stores.<name>.s3`:
 
-- a source over an S3 `url` (`s3://`, `s3a://`, or an `https://` URL on an
-  `amazonaws.com` or `r2.cloudflarestorage.com` host) whose section names no
-  store;
-- a section naming a store of another kind, such as a `kafka` store.
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `object_store` | string map | `{}` | Client options. See [Client options](#client-options). |
+| `tls.root_ca` | path | `none` | A PEM file of CA certificates to trust with the system certificates. Refused with an `http://` endpoint. |
 
-### The `object_store` options and the denylist
+`s3: {}` takes the credentials and the region from the environment.
 
-`object_store` reaches any `object_store` client option without waiting for a
-typed field: `region`, `endpoint`, static credentials, `allow_http`, timeouts.
-Its values are applied **on top of the environment** when the client is built
-from the source's `url`, so anything set here overrides what the environment
-resolved. An `endpoint` or `aws_endpoint_url_s3` that is not a URL fails at
-load, under any spelling of either key, because the client builds each request
-URI from it. So does one carrying userinfo, because the client never reads it
-and its errors quote each request URI. So does one carrying a query, because
-the client appends each object's path to the endpoint, which would put the
-path inside the query. A fragment fails for the same reason: the path would
-land in the fragment, which is never sent. A scheme other than `http` or `https`
-fails too, because the client sends no request over it.
+### Client options
 
-The credential URLs meet a rule of their own. A `metadata_endpoint` or
-`endpoint_url_sts` fails at load when it is not an `http` or `https` URL or
-carries userinfo, a query or a fragment: the client never reads userinfo, it
-appends the metadata path to the endpoint, and it replaces an STS endpoint's
-query with its own. A `container_credentials_full_uri` fails when it is not an
-`http` or `https` URL or carries userinfo or a fragment. Its query loads,
-because the client sends that URI as written. The client's errors quote that URI
-whole, query included. A `proxy_url` is not checked, because its userinfo
-carries the proxy's credentials. `container_credentials_relative_uri` is not
-checked either: it is a path the client joins onto the ECS credential host.
+Set any
+[S3 option of the `object_store` client](https://docs.rs/object_store/latest/object_store/aws/enum.AmazonS3ConfigKey.html)
+in the `object_store` map, such as `region`, `endpoint` or `timeout`. An option
+in the map replaces the value from the `AWS_*` environment variables.
 
-A `region`, a `default_region` or any of the URLs above that holds whitespace or
-a control character fails at load too, whether or not the run uses the value. A
-request URI can hold neither, and the region is part of the AWS host the client
-builds.
+Spate refuses the bucket options, because the bucket comes from `url`. It also
+refuses an option that the client does not know, and an endpoint URL that has a
+user name, a query or a fragment.
 
-The same rules apply to these options when the `AWS_` environment sets them,
-such as `AWS_ENDPOINT_URL` or `AWS_METADATA_ENDPOINT`. That check runs when the
-source or a [lister run](#the-lister-run) builds its client, and covers every
-value set, including one that the run's credentials never read and an empty one.
-The refusal starts with the store and names the variable, such as
-`stores.exports.s3: the value AWS_ENDPOINT_URL sets carries a query`, and quotes
-no part of the value except a refused scheme.
+Spate sets these options. To change one, set it in the map. The environment
+variables for them have no effect.
 
-The client calls an `http://` endpoint only when `allow_http` is `"true"`:
+| Option | Value |
+|---|---|
+| `connect_timeout` | `5s` |
+| `read_timeout` | `30s` |
+| `pool_idle_timeout` | `30s` |
+| `user_agent` | `spate-object-store/<version>` |
+
+To connect to a store on `http://`, allow it:
 
 ```yaml
 stores:
@@ -215,1368 +118,306 @@ stores:
         allow_http: "true"
 ```
 
-`AWS_ALLOW_HTTP=true` in the environment sets the same option. Without either,
-the source or the lister run fails when it builds its client, before it sends a
-request. Loading the pipeline file does not fail, because the environment can
-still allow the endpoint. The error names the option or the variable that set
-the endpoint:
+To use the dual-stack hosts of AWS, set `use_dualstack_endpoint: "true"`.
 
-```text
-stores.exports.s3.object_store."endpoint": starts with http://, and neither `allow_http` under `object_store` nor AWS_ALLOW_HTTP sets the client to allow it
-```
+## Authentication
 
-The client calls STS over `https://` alone, whatever `allow_http` says. A store
-that takes its credentials from a web identity role therefore fails in the same
-place when `endpoint_url_sts` or `AWS_ENDPOINT_URL_STS` is an `http://` URL. A
-store that never calls STS, such as one with static keys, accepts that URL.
+The client takes credentials from the environment, so a pod or an instance with
+a role needs no credentials in the file:
 
-A source `url` on an R2 host or a regional `dualstack` host of AWS replaces
-`endpoint` and `AWS_ENDPOINT_URL`, so an `http://` value there has no effect on
-it. `aws_endpoint_url_s3` and `AWS_ENDPOINT_URL_S3` replace the host of every
-`url`.
-
-The source sets these client options of its own between the environment and
-`object_store`:
-
-| Option | Value |
+| Method | What to set |
 |---|---|
-| `connect_timeout` | `5s` |
-| `read_timeout` | `30s` |
-| `pool_idle_timeout` | `30s` |
-| `user_agent` | `spate-object-store/<version>` |
+| EKS Pod Identity, ECS task role | Nothing. AWS sets the environment variables. |
+| IAM role for a service account (IRSA) | Nothing. EKS sets `AWS_WEB_IDENTITY_TOKEN_FILE` and `AWS_ROLE_ARN`. |
+| EC2 instance role | Nothing |
+| Access key | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and, for temporary keys, `AWS_SESSION_TOKEN` |
 
-Each of these replaces the same option read from the environment, so
-`AWS_CONNECT_TIMEOUT`, `AWS_READ_TIMEOUT`, `AWS_POOL_IDLE_TIMEOUT` and
-`AWS_USER_AGENT` have no effect. Set the option in `object_store` to change it.
+Set the region in `AWS_REGION` or in the store. You can also set each value in
+the store's `object_store` map, from an environment variable.
+[Securing connections](../../../03-guides/securing-connections.mdx) shows how to
+keep secrets out of the file.
 
-`use_dualstack_endpoint: "true"` sends requests to AWS's dual-stack hosts, which
-answer over IPv4 and IPv6. `AWS_USE_DUALSTACK_ENDPOINT` sets the same option.
-It adds `.dualstack` to the host the client builds:
-
-| Bucket addressing | Host |
-|---|---|
-| Path style, the default | `s3.dualstack.<region>.amazonaws.com` |
-| `virtual_hosted_style_request`, or an `https://<bucket>.s3…` `url` | `<bucket>.s3.dualstack.<region>.amazonaws.com` |
-| `s3_express` | `<bucket>.s3express-<zone>.dualstack.<region>.amazonaws.com` |
-
-An egress allowlist needs the host in use. The option has no effect on requests
-sent to an `endpoint`, `aws_endpoint_url_s3` or their environment variables.
-Set `use_dualstack_endpoint: "false"` to ignore the environment variable.
-
-The source does not set the overall request `timeout`. It is `object_store`'s
-default of 30 seconds unless `object_store` or `AWS_TIMEOUT` sets it.
-
-Bucket keys are **rejected at load time with an explanation**. The client is
-built from the `url` of the component that reads the store, so a bucket in the
-store could never take effect. Rejecting it keeps the configuration honest
-instead of leaving two sources of truth to disagree silently.
-
-| Denied property | Why |
-|---|---|
-| `bucket` | Owned by the `url` of the component that reads the store. |
-
-Every spelling and case that `object_store` accepts for the bucket option is
-denied, such as `bucket_name`, `aws_bucket` and `Bucket`. The error names the
-key as written. When that is another spelling, the error also names `bucket`:
-
-```text
-stores.exports.s3: object_store."Bucket" cannot be overridden: owned by the `url` of the component that reads the store (`Bucket` sets the same object_store option as `bucket`)
-```
-
-A key that `object_store` does not recognize as an S3 option also fails at
-load, whatever URL the source reads. Every spelling and case `object_store`
-accepts is recognized. A misspelled `endpoint` would otherwise leave the client
-on the default AWS endpoint with the configured credentials:
-
-```text
-stores.exports.s3.object_store."endpont": is not an object_store S3 option
-```
-
-In code, `S3Source::new` takes the store as an `S3StoreConfig` from
-`spate::s3`, and refuses what loading refuses. Its errors name the keys under
-`s3`, such as `s3.object_store."endpont"`, since a store built in code has no
-name.
-
-## Security (credentials and region)
-
-For `s3://` URLs, credentials and region resolve from the **standard AWS
-environment variables** automatically; the source seeds the client with
-`AmazonS3Builder::from_env()`. That covers **EKS Pod Identity**
-(`AWS_CONTAINER_CREDENTIALS_FULL_URI` +
-`AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE`), **IRSA**
-(`AWS_WEB_IDENTITY_TOKEN_FILE` + `AWS_ROLE_ARN`), ECS task roles, EC2 IMDS,
-static keys (`AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` /
-`AWS_SESSION_TOKEN`), and `AWS_REGION` / `AWS_DEFAULT_REGION`. A correctly
-configured EKS pod (Pod Identity or IRSA) needs **no** credentials in the
-store at all.
-
-The store's `object_store` map can set the IRSA pair as
-`web_identity_token_file` and `role_arn`. `object_store` reads `role_arn` only
-beside a web identity token file, and assumes a role in no other way.
-
-Only **environment variables** are read, **not** file-based profiles
-(`AWS_PROFILE`, `~/.aws/credentials`, `~/.aws/config`) or SSO token caches;
-`object_store` carries no AWS SDK, so it resolves neither. To authenticate
-locally with a named profile or `aws sso login`, materialize that profile's
-credentials into the environment first. The AWS CLI v2 resolves the profile
-(SSO included) and prints ready-to-eval exports:
+AWS profiles and SSO are not supported. Export the credentials of a profile
+first:
 
 ```sh
 eval "$(aws configure export-credentials --profile my-profile --format env)"
 ```
 
-That sets `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_SESSION_TOKEN`,
-all of which `from_env` picks up (run `aws sso login` first if the session has
-expired). The alternatives are static keys in the store's `object_store`, or a
-`file://` URL to skip AWS entirely for local runs.
+These credentials are often temporary, and Spate does not renew them. Make sure
+that they stay valid for longer than the job. After they expire, reads fail,
+and the units can go to the dead-letter destination.
 
-Credentials can also be pinned explicitly in the store's `object_store` (values
-interpolate from the environment):
+A role can be assumed only with a web identity token.
 
-```yaml
-stores:
-  exports:
-    s3:
-      object_store:
-        # Usually unnecessary — EKS injects these and from_env picks them up;
-        # shown for when they need pinning explicitly.
-        aws_container_credentials_full_uri: "${AWS_CONTAINER_CREDENTIALS_FULL_URI}"
-        aws_container_authorization_token_file: "${AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE}"
-```
+### Certificates
 
-A listing, an object read, the HEAD after an overwrite, or a read or write at
-the [job location](#bounded-jobs-and-the-job-location) the store answers with
-`401` or `403`, and a client-configuration error, fail the pipeline
-immediately, because no peer would fare better. An S3 Express session the
-store refuses with `401` or `403` fails it the same way. So does a listing
-answered `404`, which a store sends for a bucket that does not exist. The error
-names the status.
+For a store with a private CA, set `tls.root_ca`. The client also uses it for
+the calls that get credentials. To trust only that file, set
+`disable_system_certificates: "true"` in the `object_store` map.
 
-A `401` or `403` from a service the client gets credentials from also fails the
-pipeline at once, at the first request that needs a credential. The services
-are instance metadata, STS for a web identity role, and the container
-credentials endpoint that ECS task roles and EKS Pod Identity use. The error
-names the status.
+A container image without CA certificates cannot connect to `https://`. Install
+the CA package of the image, or set `tls.root_ca`.
 
-A credential holding a byte that no HTTP header can carry, such as a newline in
-a session token, fails the pipeline at the first request too. The error reads
-`failed to parse header value`, or `Invalid Header Value` for a container
-authorization token, and does not show the credential.
+### Permissions
 
-Instance metadata's `401` is a refusal here, because `object_store` asks
-instance metadata for a new session token on every fetch, so a `401` that comes
-back does not clear. STS answering `IDPRejectedClaim` for a claim that has
-expired also fails the pipeline, though a later token file could clear it.
+| To | Permissions |
+|---|---|
+| Read a prefix in one process | `s3:ListBucket` on the bucket, and `s3:GetObject` on the prefix |
+| Run a bounded backfill | [Permissions of the lister and the workers](bounded-backfill.mdx#permissions) |
+| Read bucket notifications | [Permissions of a worker](bucket-notifications.mdx#permissions) |
 
-`object_store` fetches new credentials 5 minutes before the old ones expire, or
-1 minute before for an S3 Express session. A refusal at that fetch fails the
-pipeline while the old credentials are still valid.
+The pipeline stops at the first `401` or `403` from the store, or from the
+service that gives the credentials.
 
-The
-[SQS feed](../../feeds/sqs/README.mdx#security-credentials-permissions-and-tls)
-retries instance metadata's `401` and a refusal from the container credentials
-endpoint. The S3 source stops on both.
+## Delivery
 
-A listing page that carries the continuation token its request was sent with
-also fails the pipeline immediately, because asking again returns the same
-page.
+The feed gives the source units of work. A unit is a large object, a range of
+one, or up to 16 small objects. The source acknowledges a unit after the sink
+has written every record in it.
 
-A worker that reads [storage notifications](#storage-notifications) needs
-these permissions besides `s3:GetObject`:
+Records can repeat in these cases:
 
-- `s3:ListBucket` on the bucket, so that an object deleted before its read
-  answers `404`. Without it AWS S3 answers `403`, which fails the pipeline.
-- `s3:GetObjectVersion` on a versioned bucket, since a notification from one
-  names a version and the read sends it. Without it every such unit fails the
-  pipeline. It can be scoped to the source's prefix, and it lets anyone who
-  can write to the feed have a past version of an object there read.
-- The feed's send permission, for the unit it re-enqueues after an overwrite.
-  The
-  [SQS feed](../../feeds/sqs/README.mdx#security-credentials-permissions-and-tls)
-  and [Kafka feed](../../feeds/kafka/README.mdx#permissions) pages name it.
+- A unit is read again from its start after a crash, a stop, a failed read, or a
+  worker that held it too long. The records that were already written repeat.
+- With the in-process feed, a restart reads the whole prefix again. Two
+  processes that read the same prefix both read all of it.
+- The feed stored a unit but did not confirm it in time, so the unit is
+  published again.
+- An object is announced more than one time, for example by a listing and by a
+  notification.
+- An object from a notification is overwritten during its read. The sink keeps
+  the records that were already read, and the source then reads all of the new
+  content.
 
-RustFS and Ceph RGW have not been tested with a role that lacks list
-permission.
+The page of your sink lists the cases in which the sink writes a record twice.
 
-The operator provisions the feed's queues and the store's notification rules.
-Spate creates neither. Each role needs:
+[Delivery guarantees](../../../02-concepts/02-delivery-guarantees.mdx) explains
+how to handle duplicates.
 
-- **A worker:** the read permissions above, read access at the
-  [job location](#bounded-jobs-and-the-job-location), and the feed's receive,
-  acknowledge and send permissions, and the reads its startup check makes.
-- **A lister run:** list access to the prefix, read, write and delete access at
-  the job location, the feed's send permission, and the reads its startup
-  check makes.
-- **The operator:** whatever creates the queue, its dead-letter queue and the
-  bucket's notification configuration.
+### Failed objects
 
-The
-[SQS feed](../../feeds/sqs/README.mdx#security-credentials-permissions-and-tls)
-and [Kafka feed](../../feeds/kafka/README.mdx#permissions) pages list the
-feed's own actions.
+If a read fails for a reason that can pass, the source tries again, up to eight
+times in all. If the object still fails, its unit goes back to the feed and is
+delivered again. After `attempt_cap` deliveries, or
+the limit of the queue, the unit goes to the dead-letter destination with every
+object in it. The source continues with the other units.
 
-A TLS rejection by the store or by the credential endpoint fails the pipeline
-the same way. That covers a certificate that fails verification, including one
-expired by the client's clock, and a TLS alert with which the server rejects
-the handshake, such as `HandshakeFailure` or `CertificateRequired`. It also
-covers a server that shares no protocol version, cipher suite or other
-handshake parameter with the client. The message names the alert, the mismatch
-or the verification failure. Before a handshake failure reaches the source, the
-client retries the connection up to 10 times, usually for a few seconds and at
-most about a minute. A refusal after the handshake, when the alert arrives, is
-not retried. Any other TLS failure, such as a malformed message or an
-`InternalError` alert, is retried like a transport error.
+A job that ends with a dead-lettered unit fails with
+`bounded feed job stalled:`. A [seeded run](#seeded-runs) does not fail. With
+the in-process feed, fix the cause and run the job again.
 
-Any other failed listing is retried as [The lister run](#the-lister-run)
-describes, and fails the run once its attempts are spent. Any other failure to
-resolve or refresh credentials is retried like a transport error. For a read,
-the unit is then failed back to the feed, which dead-letters it at its cap. A
-`401` or `403` whose body is not valid UTF-8, from the store or from a
-credential service, is retried the same way, because the client then reports no
-status. Non-S3 schemes (`file://`) do not read the AWS environment. See
-[Securing connections](../../../03-guides/securing-connections.mdx) for the
-generic model.
+### Records that are not read
 
-### Trust roots
-
-On macOS and Windows the client verifies the store through the operating
-system's verifier. On Linux and other Unix systems it verifies against the
-system trust store, which the certificates `SSL_CERT_FILE` or `SSL_CERT_DIR`
-name replace when set.
-
-The store's `tls.root_ca` adds its certificates to those roots, so a private CA
-can go there alone. The client trusts them for the store and for the credential
-calls. A relative path resolves against the working directory. A file that
-cannot be read, holds no certificate or holds one that does not parse fails
-opening the source at the store's key, such as `stores.exports.s3.tls.root_ca`.
-With `disable_system_certificates: "true"` in `object_store`, the client trusts
-the `tls.root_ca` certificates alone. With that set and no `tls.root_ca`, every
-call over `https://` fails the handshake unless `allow_invalid_certificates` is
-set.
-
-The store is called over `https://` unless `aws_endpoint_url_s3`, or else
-`endpoint`, names an `http://` endpoint, from `object_store` or the environment.
-An `endpoint` does not count beside a `url` on an R2 or regional `dualstack`
-host, which replaces it. On Linux, when the store is called over `https://` and
-neither the system trust store nor `tls.root_ca` holds a certificate the client
-can use, as on a container image without a CA package, opening the source fails
-at the store's `tls.root_ca` with an error that names the fixes. With an
-`http://` endpoint that `allow_http` permits, the source opens without one, and
-a credential call over TLS then fails the handshake.
-
-A store that needs no system root opens without one too: one with
-`allow_invalid_certificates: "true"` in `object_store`, which verifies no
-certificate, and one with `proxy_url` and `proxy_ca_certificate`, whose proxy
-CA the client trusts. The proxy CA is then the only root the client holds, so
-through a proxy that does not issue the store's certificates, every store call
-fails the handshake.
-
-A server whose certificate comes from an unknown issuer fails the request with
-a hint to add the issuing CA to the system trust store, or to the store's
-`tls.root_ca` unless `object_store` sets an endpoint that is not `https://`.
-With `disable_system_certificates`, the hint names only `tls.root_ca`. When
-`object_store` sets an endpoint that is not `https://`, the error carries no
-hint.
-
-## Scaling out
-
-Every worker of a pipeline reads the same feed, and the feed divides the work:
-a unit goes to one worker at a time, returns to the feed when its worker stops
-before the sink acknowledges all of it, and is read again from its start. The
-[work feed](../../../02-concepts/09-work-feed.mdx) page states the rule, and
-each [feed backend's page](../../feeds/README.mdx) says how it delivers, how
-long it holds a unit and what it does with one that keeps failing. A
-single instance that must resume runs as a fleet of one with a durable feed, a
-dead-letter destination and a separate [lister run](#the-lister-run).
-[Scaling out](../../../05-deployment/scaling-out.mdx) covers the deployment
-shape and the failure modes.
-
-### Read parallelism
-
-A worker reads `units_held` units at once, one lane each. Unset, it holds two
-units per pipeline thread, so each thread has a second lane to read while the
-first opens its next object. A lane is pinned to one pipeline thread, so no
-more pipeline threads do source work than there are lanes. A unit naming
-several objects takes one of `units_held`, and its lane reads them in turn.
-
-On the ETag-pinned ranged path, read-ahead memory grows with active lanes,
-current GET windows and backing windows retained by queued chunks. A lane reads
-its next window while it hands on the current one, including the first window of
-the next object in a unit. A paused lane finishes the window it is reading ahead
-and starts no other. As
-[`spate-object-store/src/source/fetch.rs`](repo:crates/spate-object-store/src/source/fetch.rs)
-shows, chunks share an entire GET buffer, so the previous window, the current
-window and the next window can coexist. That overlap uses about
-`3 × units_held × prefetch_bytes` across fully active lanes. This is an overlap
-estimate: short windows can leave several distinct backing buffers queued, and
-byte-range boundary reads can add `chunk_bytes` to a GET window, as specified in
-[`spate-object-store/src/source/trim.rs`](repo:crates/spate-object-store/src/source/trim.rs).
-Framing, decoded records and client overhead require additional memory. The
-estimate gives no total-process memory ceiling.
-
-A lane decodes a compressed chunk in steps of about 256 KiB of output and
-moves each step's records into the batch it is building before decoding the
-next, so a chunk that expands far beyond its compressed size holds at most
-one step of records on top of that batch. Each lane's decoder holds its own
-state: a fixed 32 KiB window plus buffers for gzip, and for zstd the window
-the object's frame header declares, up to 128 MiB. A zstd frame that declares
-a larger window fails its unit as undecodable. Across fully active lanes, zstd
-objects written with large windows, such as `zstd --long` or `--ultra`, can
-hold up to `units_held × 128 MiB`.
-
-The unit count still sets how evenly the lanes divide over threads; see
-[Sizing units against `pipeline.threads`](#sizing-units-against-pipelinethreads).
-
-## Reading from a feed
-
-The pipeline's [`feed:` section](../../../07-reference/configuration.mdx#feed)
-names the feed, and a pipeline with none fails at start with an error that
-names the section to add. The source reads
-[work units](../../../07-reference/glossary.mdx#work-unit) from the feed the
-section names. On a durable feed it lists nothing itself: a bounded job's units
-come from a [lister run](#the-lister-run), and a continuous job's from
-[storage notifications](#storage-notifications) or code. On the in-process feed
-the run lists the prefix itself; see
-[A solo run on the in-process feed](#a-solo-run-on-the-in-process-feed). On an
-in-process feed that code seeded the source lists nothing; see
-[A run on a seeded feed](#a-run-on-a-seeded-feed). Every
-delivery is read in full, resuming from no earlier delivery, and the unit is
-acknowledged once the sink has acknowledged every record in it. Two units are
-the exceptions: a notification unit whose object is overwritten while it is
-read, as [Reading a notification's object](#reading-a-notifications-object)
-describes, and a unit handed back at a [graceful stop](#a-graceful-stop).
-
-```yaml file=crates/spate/examples/s3_backfill.rs region=feed
-```
-
-### Work units
-
-The lister packs objects read whole into units of at most 16 objects and
-`split_target_bytes` bytes, in listing order, and publishes each larger object
-alone or cut into byte ranges. An object whose key the S3 client cannot
-address, whose key is longer than 1,024 bytes, or whose ETag `If-Match` cannot
-carry or is longer than 256 bytes, is a unit of its own. The
-largest body a lister unit carries is 48 KiB, under the message limit of the
-[SQS feed](../../feeds/sqs/README.mdx) and the
-[Kafka feed](../../feeds/kafka/README.mdx). Each unit is an encoded
-`SplitDescriptor`, and a notification message is one unit with one
-part per non-empty created object (see
-[Storage notifications](#storage-notifications)). A descriptor may name
-several whole objects, at most `MAX_UNIT_MEMBERS` (4,096), which one lane
-reads in order. A unit whose body is neither, or a descriptor naming no object
-or more than that, is failed back to the feed. So is a descriptor naming a key
-outside the prefix of the source's `url`, by the rule a notification's key
-meets. A whole-object part over one
-object is cut into byte ranges on the conditions in
-[Large objects and byte ranges](#large-objects-and-byte-ranges), with the ETag
-taken from the descriptor or the notification, so a part with no ETag is read
-whole on one lane. A unit naming a byte range is failed back when its range is
-cut on a delimiter other than the framer's, or when `compression` decodes its
-object. The unit is acknowledged once, after every part and range has been read
-and committed. An object failure on one range fails the whole unit back, and its
-other parts and ranges stop. An overwrite of a notification unit's object stops
-that object's ranges and re-enqueues the object once, as
-[Reading a notification's object](#reading-a-notifications-object) describes.
-
-The lister publishes no unit for an object of size 0, which holds no records.
-An object whose key the S3 client cannot address is one whole unit, which
-poisons on its first read and names the key; one with no bytes, such as a
-folder marker `dir/`, gets none.
-
-Each range in progress takes one slot of `units_held`. Deliveries received
-alongside a large object wait until all of its ranges have opened, and the
-deliveries held stay at or below `units_held`. A waiting delivery is held
-unread, and a stop on a feed that hands back hands it back unread. SQS ends
-every hold 12 hours after the receive, so a delivery still waiting then goes
-back to the queue unread, one receive closer to `maxReceiveCount`. On Kafka a
-waiting delivery's offset holds back its partition's commit point.
-
-`units_held` bounds the lanes the source reads at once, one per unit or range in
-progress, and with them its read parallelism. The default is twice the pipeline
-thread count, the value `spate_pipeline_threads` reports. A source opened
-outside a pipeline, with no thread count, holds 96. At startup the source logs
-at `INFO` the units it holds and their `origin`: `explicit` for `units_held`,
-`derived` for the thread count and `fallback` for 96.
-
-The default has two costs. Read-ahead memory follows the
-[overlap estimate](#read-parallelism): about
-`3 × units_held × prefetch_bytes`, which at the defaults is 48 MiB per pipeline
-thread: 2 units of 3 × 8 MiB each. This is arithmetic and has not been
-measured. A unit is acknowledged, and its slot freed, only after the sink has
-written its last row, so a batch of small units waits up to `batch.linger` for
-a seal. While the held units total fewer rows than `batch.max_rows` and fewer
-bytes than `batch.max_bytes`, a worker completes at most
-`units_held / batch.linger` units a second: twice the pipeline thread count a
-second at the defaults, each unit up to 16 small objects. A batch that reaches
-either threshold seals without waiting for the linger. A lower `batch.linger`
-or more units held raises the ceiling.
-
-On a durable feed the source lists nothing. It reads the units and storage
-notifications published to the feed, and publishes only the notification unit it
-re-enqueues after an overwrite; a startup WARN says so. On the in-process feed
-the run lists the prefix into that feed, and code may also publish to a
-`MemoryFeed` it keeps a handle to and passes to `Pipeline::with_feed` with
-`feed: { memory: {} }` in the file. Units from another process need a durable
-[feed backend](../../feeds/README.mdx). A bounded job ends on its own, as
-[How a bounded job ends](#how-a-bounded-job-ends) describes, and so does a solo
-run on the in-process feed the runtime built, once its listing is read. A run on
-a [seeded feed](#a-run-on-a-seeded-feed) ends once every unit in it is settled.
-A run given a `MemoryFeed` through `Pipeline::with_feed`, and any job on a
-durable feed with no `location`, ends at a shutdown. A lister run ends once it
-has published the listing.
-
-### A graceful stop
-
-On a graceful stop with a feed that
-[hands back](../../../07-reference/glossary.mdx#hand-back), the source receives
-no more units. It keeps reading and renewing the units it holds, and opens
-their remaining byte ranges as `units_held` allows, until each is read to its
-end or until 5s before the drain deadline. A unit is read to its end once every
-part and range has opened and reached its end of input, with no object failure
-and no re-enqueue the feed has yet to confirm. Such a unit stays held and is
-acknowledged once the sink has acknowledged every record in it.
-
-The source then hands back every other unit it holds, including a delivery
-still waiting for its ranges to open. Another instance reads a handed-back unit
-from its start, so records read from it before the stop reach the sink twice.
-A unit with an object failure is failed back to the feed. A failed run hands
-back at once, with no reading. When the feed refuses a call for good during the
-hand-back, the run goes on with its drain and `ExitReport::hand_back_error`
-holds the error. The feed's own rules decide when the units that were not
-handed back come round again.
-[Graceful shutdown](../../../03-guides/graceful-shutdown.mdx#the-drain-choreography)
-describes the drain around it. Among the built-in feeds,
-[SQS](../../feeds/sqs/README.mdx#stop) and
-[Kafka](../../feeds/kafka/README.mdx#stop) hand back. On a feed that does not,
-the source starts the drain at once.
-
-A run that stops before the worker sees its bounded job end logs one `info` line
-saying so. A graceful stop still exits `Completed`, so that line is what tells a
-stopped run from one whose job ended.
-
-### A solo run on the in-process feed
-
-A run whose `feed:` section names `memory` lists its own prefix into the
-in-process feed when it opens, and reads units while the listing runs. The
-listing retries a failed page as [a lister run](#the-lister-run) does. A listing
-that still fails, or that the store refuses, fails the run.
-
-:::warning A solo run lists from the beginning after a restart
-The in-process feed keeps nothing across a restart, and a solo run keeps no
-checkpoint, so a restarted run lists and reads the whole prefix again, and a
-startup WARN says so. A solo run on the in-process feed the runtime built ends
-by itself once its listing is published and every unit is read, with no settling
-window; when the in-process dead-letter list then holds a unit it fails as a
-[stalled job](#how-a-bounded-job-ends). A run given a `MemoryFeed` through
-`Pipeline::with_feed` ends at a shutdown, since code may publish to it after the
-listing. Two solo instances, on one host or several, each list and read the
-whole prefix. The listing publishes as fast as the store lists, and the
-in-process feed holds one unit for each listed part not yet read, in memory and
-outside `units_held`. A single instance that must resume reads a durable feed
-with a `location`, filled by a separate
-[lister run](#the-lister-run).
-:::
-
-### A run on a seeded feed
-
-Code can fill a `MemoryFeed` before the run and pass it with
-`Pipeline::with_seeded_feed`, with `feed: { memory: {} }` in the file. The
-source lists nothing on a seeded feed, and a startup INFO line says so. It reads
-the units and [storage notifications](#storage-notifications) the feed holds.
-
-The run ends by itself once the feed holds no unit waiting or held, with no
-settling window. Every unit is then either acknowledged or on the feed's
-dead-letter list.
-
-A dead-lettered unit does not fail a seeded run. The source logs a WARN with
-the count of dead letters, and the run exits `Completed`, because the code
-that seeded the feed still holds it and reads the units from
-`MemoryFeed::dead_letters`. A run stopped by a shutdown also exits
-`Completed`, and `MemoryFeed::unsettled` then names the units it did not
-finish.
-
-A unit whose batch the sink abandons, after a write error the sink does not
-retry, is failed back to the feed at a later commit tick. The waits below can
-delay the fail-back and hold up the run. The feed delivers the unit again or
-dead-letters it at its cap, and the run goes on with the other units.
-A sink batch can hold records from several units, and each of them fails back.
-A batch abandoned because a sink check stopped its sink fails no unit back: the
-run ends `Failed` with the check's error first.
-On any other feed such a unit stays held until a stop, or until
-`checkpoint.stalled_fail_after` fails the run and its records replay after a
-restart.
-
-The fail-back waits for writes the sink is still retrying. The source reads
-each lane of a unit in batches, and the records of one source batch can be split
-across several sink batches. The unit fails back only once each sink has
-written or abandoned every sink batch holding records from the refused source
-batch or from an earlier one on the same lane. While a sink retries one of those
-sink batches, the unit stays held.
-
-Once the unit is back in the feed, the source waits for the unit's lanes to
-drain. While the sink takes no records, for example while every replica is
-down, that wait lasts up to `checkpoint.drain_timeout`. The run receives no
-unit and commits nothing until the wait ends. No record is lost, because the
-unit is already back in the feed when the wait starts.
-
-:::danger `Completed` does not mean every unit was read
-On a seeded run the exit state is not a per-unit status. A unit is done only
-when neither `MemoryFeed::dead_letters` nor `MemoryFeed::unsettled` names it.
-Code that reports every unit as done after a `Completed` exit loses the
-dead-lettered ones.
-:::
-
-Nothing publishes into a seeded feed once the run starts, apart from the
-notification unit the source re-enqueues after an overwrite. A unit that code
-publishes later can be left unread.
-
-A feed passed in code keeps the delivery cap it was built with, such as
-`MemoryFeed::new_with_attempt_cap`. The `feed:` section's
-[`attempt_cap`](../../../07-reference/configuration.mdx#feed) still caps the
-source's re-enqueues.
-
-The source refuses a seeded feed on any other backend when the pipeline
-starts, because only the in-process feed counts its units exactly.
-
-### Storage notifications
-
-The source reads the notifications a store publishes to the feed when an
-object is created. A message is one of:
-
-- an S3 `Records[]` message;
-- the same records inside the `{"EventName", "Key", "Records"}` envelope
-  RustFS sends;
-- an AWS S3 event that an EventBridge rule delivers, whose `source` is
-  `aws.s3`;
-- the S3 test event (`"Event": "s3:TestEvent"`), acknowledged with nothing
-  read.
-
-Each record is decided on its own:
-
-- a record with no `eventName`, or one that is not a string, fails the whole
-  message;
-- a record whose `eventName` is not `ObjectCreated:*`, with or without the
-  `s3:` prefix, is dropped, whatever its bucket;
-- a created object of size 0 in the source's bucket, under its prefix and
-  with a key that decodes, or one read as written, is dropped, since it holds
-  no records, even under a key `object_store` cannot read under its own name;
-- every other created record is one part of the message's unit. Its key is
-  read as written when the record's `eventSource` is `ceph:s3`, as Ceph RGW
-  sends it. Any other key, and the key of a unit the source re-enqueued, is
-  decoded as `application/x-www-form-urlencoded` (`+` is a space, then
-  percent-decoding as UTF-8), so `%2F` and a raw `/` give the same key. Its
-  ETag is sent quoted in `If-Match`.
-
-The message is failed back to the feed, which dead-letters it at its cap, when
-any created record:
-
-- lacks `s3.bucket.name` or `s3.object.key`, or carries a field of the wrong
-  type;
-- names a bucket other than the one in the source's `url`;
-- names a key outside the `url`'s prefix, taken with the `/` the listing
-  appends;
-- has no size, or a size that is not a non-negative integer;
-- has a key that does not decode, when it is decoded;
-- has a key `object_store` cannot read under its own name, for an object of
-  one byte or more: an empty, `.` or `..` segment, an ASCII control
-  character, or a leading or trailing `/`;
-- has an ETag holding a control byte other than a tab, which `If-Match`
-  cannot carry, for an object of one byte or more.
-
-A body that carries a `Records` array is read as records, whatever other
-fields it has. An EventBridge event is decided by its `detail-type`:
-
-- an event with no `detail-type`, or one that is not a string, is failed back;
-- an `Object Created` event names one object, by `detail.bucket.name` and
-  `detail.object`. Its key is read as written, because EventBridge sends the
-  key unencoded. Its ETag comes from `etag` and its version from `version-id`;
-- an event of one of the other types S3 sends to EventBridge is acknowledged
-  with nothing read, whatever its bucket. These types are `Object Deleted`,
-  `Object Restore Initiated`, `Object Restore Completed`,
-  `Object Restore Expired`, `Object Storage Class Changed`,
-  `Object Access Tier Changed`, `Object Tags Added`, `Object Tags Deleted`,
-  `Object ACL Updated`, `Object Annotation Created`,
-  `Object Annotation Removed` and `Object Retention Updated`;
-- an event of any other type is failed back. That includes
-  `AWS API Call via CloudTrail` and `Async Copy Completion`.
-
-An `Object Created` event is failed back unless its `detail.event-version` is
-`1.` followed by digits, because AWS changes the major version for a change
-that is not backward compatible. Its object is then checked as a created
-record's object is: the event is failed back when its object is in another
-bucket, is outside the prefix, has no size or a size that is not a
-non-negative integer, or, at one byte or more, has a key `object_store`
-cannot read under its own name or an ETag `If-Match` cannot carry. An event
-whose fields do not match these types is failed back too. An object of size
-0 is acknowledged with nothing read.
-
-A body that is neither a notification nor a descriptor is failed back the same
-way, and that includes an S3 message inside an SNS envelope. So is a
-descriptor whose ETag `If-Match` cannot carry, or one naming a key outside the
-prefix. On a store that
-puts several records in one message, one such record dead-letters the message
-with its other records. A source whose `url` names the whole bucket
-(`s3://bucket/`) reads every created key in it. The message is acknowledged
-once, after every part of it has been read and committed.
-
-The records read for a notification take its `eventTime` as their event time,
-or an EventBridge event's `time`, and those read for a listed object take the
-listing's `LastModified`. The
-records of a unit the source re-enqueued take the `LastModified` its HEAD
-reported. A notification with no event time, or one that does not parse, gives
-its records no event time, and so does a HEAD with no `Last-Modified`. A time
-at the epoch, `1970-01-01T00:00:00Z`, also reads as no event time, since
-`object_store` reports a missing `Last-Modified` as the epoch. Under
-`metrics.e2e_basis: event`, a batch in which no record has an event time is
-aged from ingest.
-
-A notification names an object, and its read pins the ETag the notification
-carries. An object deleted before it is read fails that read on every delivery,
-so the feed dead-letters its message at the cap. An object overwritten before or
-during its read is re-enqueued at its current ETag when its notification carries
-an ETag, and is read in its new contents when the notification carries none. A
-notification's unit is a unit of its own, with the feed message's id (the SQS
-`MessageId`, or the Kafka message key, or its position when it has none), so
-an object that both a listing and a notification announce is read twice. So is
-an object in a bucket that sends its notifications both straight to the queue
-and through EventBridge. A
-unit the source re-enqueues keeps the id of the unit it replaces. A store sends
-no notification for an object written before the bucket's notification
-configuration takes effect; on AWS S3 that
-window lasted at least 181 seconds after the configuration was written, in one
-measured run
-([ADR-0072](../../../../adr/0072-missed-storage-notifications-are-not-reconciled-by-re-listing.md)).
-Spate does not re-list to find a notification the store never sent.
-
-[`s3_sqs_notifications.rs`](repo:crates/spate/examples/s3_sqs_notifications.rs)
-runs a continuous job on an SQS queue. It declares the source's `s3` store and
-the feed's `sqs` store, and its `feed:` section names no `location`, so the job
-reads notifications until shutdown:
-
-```yaml file=crates/spate/examples/s3_sqs_notifications.rs region=feed
-```
-
-Of the supported stores only AWS S3 sends notifications to SQS, so on a local
-store the example writes its objects and publishes the notification for each
-itself.
-
-Each store needs its own settings for its notifications to arrive:
-
-- **AWS S3.** The bucket's notification configuration sends `s3:ObjectCreated:*`
-  to the queue
-  ([AWS](https://docs.aws.amazon.com/AmazonS3/latest/userguide/ways-to-add-notification-config-to-bucket.html)).
-  A later `PutBucketNotificationConfiguration` from another tool replaces the
-  bucket's whole configuration, this rule with it
-  ([AWS](https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutBucketNotificationConfiguration.html)).
-  The queue's own settings are on the
-  [SQS feed](../../feeds/sqs/README.mdx#storage-notifications) page.
-  The bucket can instead send its events to EventBridge, where a rule with
-  the queue as its target forwards them. The same page gives the rule and the
-  queue settings that route needs.
-- **RustFS.** The Kafka notification target needs a `queue_dir`. Without one,
-  an event that fails to send is lost
-  ([RustFS](https://docs.rustfs.com/en/operations/event-notifications)).
-  RustFS writes each event with timestamp 0, so the work topic needs the
-  setting the [Kafka feed](../../feeds/kafka/README.mdx#topics) page states,
-  and the feed refuses a work topic without it.
-- **Ceph RGW.** RGW sends notifications over HTTP, AMQP or Kafka, never to SQS
-  ([Ceph](https://docs.ceph.com/en/latest/radosgw/notifications/)). It produces
-  each Kafka message without a key, and the [Kafka
-  feed](../../feeds/kafka/README.mdx#message-mapping) names that message's unit
-  by its position. Create the topic with `persistent=true` and leave
-  `kafka-ack-level` at `broker`; on a topic that is not persistent, an event
-  that fails to send is lost. The bucket's notification configuration sends
-  `s3:ObjectCreated:*` to that topic. On a persistent topic, RGW reserves 4 KB
-  of the topic's queue for each event before the write. An event carries the
-  object's key, its tags, its `x-amz-meta-*` metadata and the topic's
-  `OpaqueData`. An event larger than 4 KB is dropped, and its write still
-  succeeds, when the queue has room for the reservation but not for the whole
-  event. Once less than 4 KB is left, RGW refuses every write with 503
-  `SlowDown`. Keep the key, tags, metadata and `OpaqueData` short enough that
-  each event stays under 4 KB. RGW writes a record's key unencoded, and the
-  source reads it as written. RGW announces a multipart object at the sum of its
-  stored part sizes, which is the object's size only when the bucket's placement
-  neither compresses nor encrypts it. A notified bucket needs neither, since the
-  source reads an object up to its announced size.
-- **Garage.** Garage implements no bucket notification configuration
-  ([Garage](https://garagehq.deuxfleurs.fr/documentation/reference-manual/s3-compatibility/)),
-  so a source on a Garage bucket reads only the units a lister run publishes.
-
-#### Reading a notification's object
-
-A notification unit's object may have changed since the store sent the event.
-Its read handles each case as the
-[notification-read record](../../../../adr/0077-a-notification-units-read-classifies-a-deleted-or-overwritten-object.md)
-decides:
-
-- A `404` fails the unit back, and the feed dead-letters it at its cap.
-- A `401` or `403` fails the pipeline, as for any object read.
-- A record's `versionId`, or an EventBridge event's `version-id`, names a
-  version when it is a string other than `""` and `"null"`, and the read sends
-  that version with the ETag pin. An absent or JSON null version, `""` and
-  `"null"` read the key. A version longer than 1,024 bytes, or holding a space
-  or a control byte, fails the message.
-  A failed precondition on a read that names a version fails the unit back.
-- A failed precondition (`412`) on a read that names no version means the
-  object was overwritten. So does a `416` on such a read, which RustFS sends
-  for a range past the end of a smaller new object before it checks the
-  precondition. The read stops, and the source sends a HEAD for the
-  key. It publishes a notification unit for the key at the ETag and size the
-  HEAD reports, under the old unit's id, with a re-enqueue count one higher
-  than the old unit's. On SQS the new unit goes to the queue, and on Kafka to
-  the work topic. The old unit is acknowledged once the feed has stored the
-  new one and the sink has acknowledged every record read from the old one.
-- A HEAD that answers `404` is handled as a `404` on the read, and one that
-  answers `401` or `403` as a `403`. A HEAD that reports the ETag the read was
-  pinned to fails the unit back. A HEAD that reports size 0 acknowledges the
-  unit with nothing published.
-- A publish the feed refuses, or cannot confirm, fails the old unit back, and
-  its next delivery reads the object again. A publish the feed answers as
-  fatal, such as a send its permissions deny, fails the pipeline.
-
-An object overwritten while it is read delivers the records read before the
-overwrite, and the rest of that version is never read. Each range read under the
-old ETag costs one HEAD, and the key costs one feed message per delivery. A key
-overwritten faster than it is read is re-enqueued on every overwrite up to the
-cap, and its last version is read once for each unit still in the chain. Two
-notifications for one overwritten key start two chains.
-
-:::danger An overwrite can be dropped at the re-enqueue cap
-A unit whose re-enqueue count has reached the cap is acknowledged on a `412`
-without a re-enqueue, and counted in `spate_s3_source_overwrites_dropped_total`.
-The cap is the `feed:` section's `attempt_cap`, 10 when the section sets none;
-the SQS feed refuses `attempt_cap`, so a job on SQS caps at 10. The key's later
-versions arrive through their own notifications, but a version written by an
-overwrite that sent no notification is lost.
-:::
-
-Units from a lister keep the classification in
-[Object errors fail the unit](#object-errors-fail-the-unit).
-
-### Bounded jobs and the job location
-
-A job on a durable feed is bounded when its `feed:` section names a
-[`location`](../../../07-reference/configuration.mdx#feed), and continuous when
-it names none. Every worker of a bounded job reads the job fingerprint at the
-[job location](../../../07-reference/glossary.mdx#job-location) before it
-reads a unit. A continuous job's workers read no job location. The in-process
-feed refuses a `location`.
-
-```yaml file=crates/spate/examples/s3_sqs_backfill.rs region=feed
-```
-
-The block is rendered from
-[`s3_sqs_backfill.rs`](repo:crates/spate/examples/s3_sqs_backfill.rs), which
-stages a `file://` backfill and runs it as one bounded job, taking its queue
-and its location from the environment. The job ends about a minute after its
-last unit, once the queue has read empty for the `settling_window`. The
-example's header creates a queue pair on a local queue server, with AWS
-credentials and a region in the environment. The run points the client at that
-server:
-
-```sh
-JOB_LOCATION="file://$(mktemp -d)/" \
-  AWS_ENDPOINT_URL=http://127.0.0.1:9324 \
-  SQS_QUEUE_URL=http://127.0.0.1:9324/000000000000/jobs \
-  cargo run -p spate --features s3,json,sqs --example s3_sqs_backfill
-```
-
-The location is a prefix, so `s3://ops-bucket/jobs/events-0042/` and
-`s3://ops-bucket/jobs/events-0042` name the same one.
-The job fingerprint is the object named `fingerprint` there, which the job's
-lister creates before it publishes a unit. A lister run also deletes an object
-named `end` there before its first publish, and writes `end` once the feed has
-confirmed every unit of the run and the last checkpoint is written. `end`
-holds `run=` and an id fresh to that run. A run that fails writes none, except
-when its write of `end` reached the store and the reply was lost; the next run
-deletes that one before it publishes. Every worker reads `end` to end the job,
-as [How a bounded job ends](#how-a-bounded-job-ends) describes. A new job
-takes a new location.
-
-The lister's checkpoint is the object named `checkpoint` there. It holds the
-last listed key for which the feed has confirmed every unit of it and of every
-key listed before it; the [SQS](../../feeds/sqs/README.mdx#message-mapping) and
-[Kafka](../../feeds/kafka/README.mdx#message-mapping) feed pages say when a
-publish is confirmed. The lister rewrites it at most once every 1,000 listed
-keys and once when its listing ends. A run whose location holds `checkpoint`
-beside its own fingerprint lists only the keys after it, through
-`ListObjectsV2`'s `StartAfter`, and logs the key at INFO. A run that finds no
-fingerprint deletes a `checkpoint` it finds, logs that at INFO, creates the
-fingerprint and lists the whole prefix. A run that stops publishes the units
-after the last checkpoint again. A lister on a `file://` source, or on an S3
-directory bucket (`aws_s3_express`, or `AWS_S3_EXPRESS` in the environment),
-keeps no checkpoint and logs a WARN: every run lists the prefix from the start.
-
-Resume finds every key while the store lists keys in the same order in the run
-that wrote `checkpoint` and in the run that resumes from it. AWS S3
-general-purpose buckets list in UTF-8 byte order; the CI suite checks resume on
-RustFS, Ceph RGW and Garage. Resume is unsupported on SeaweedFS, where it skips
-keys: SeaweedFS lists in directory-tree order, so a resume after a key that is
-also a directory prefix (`q/r` beside `q/r/s`) skips that directory. Its
-listings can also end early; see [Testing](#testing).
+The source does not read some or all of an object in these cases:
 
 :::danger
-A run at a location that holds the job's fingerprint and a `checkpoint` never
-reads the keys up to the checkpoint. A re-run of a finished job publishes the
-keys that list after the checkpoint, and again each object the S3 client cannot
-address that lists after it; a key added since that lists before the checkpoint
-is never read. A job whose feed lost its units, such as a purged queue or a new
-queue or topic at the same location, never reads its keys up to the checkpoint.
-If the store's list order may have changed since `checkpoint` was written, such
-as across a store upgrade, stop the lister, delete `checkpoint`, and start it
-again. To start a job over, delete the whole location prefix.
+- **An object is overwritten.** Do not change objects while a job reads them.
+  The source never mixes two versions, but it does not read the rest of the old
+  one. In a listed unit, the object fails. After a notification, the source
+  reads the new content, up to a limit. See
+  [An overwrite can be lost](bucket-notifications.mdx#objects-that-change-before-the-read).
+- **The feed deletes a unit.** Units do not stay in a queue or a topic forever.
+  See the retention of the [SQS feed](../../feeds/sqs/README.mdx#retention) and
+  the
+  [Kafka feed](../../feeds/kafka/README.mdx#when-retention-deletes-a-units-message).
+- **The store ends a listing early.** The job then completes without the other
+  objects, and no error occurs. SeaweedFS does this.
+- **An object arrives after the listing.** Use
+  [bucket notifications](bucket-notifications.mdx) for objects that arrive
+  later.
+- **A bounded backfill is run or continued in the wrong way.** Two listers at
+  one location, a unit that is copied too late, or a checkpoint from an earlier
+  run can leave objects unread. See
+  [Keys can be left unread](bounded-backfill.mdx#run-the-job) and
+  [The checkpoint makes a new run skip keys](bounded-backfill.mdx#start-again-from-the-beginning).
 :::
 
-The fingerprint covers the unit format version, `url`, `compression`,
-`split_target_bytes` and the framer's resync delimiter. At startup a worker of a
-bounded job reads `fingerprint` every five seconds until it appears, and
-compares it with its own before it receives a unit. A worker whose fingerprint
-differs fails startup, and the error prints both. A worker that finds none
-within one settling window, five minutes unless the `feed:` section's
-`settling_window` sets another, exits non-zero. A read the store fails retryably
-is logged at WARN and tried again at the next step. The exit error names the
-last failed read's error, says "none appeared" when the reads found nothing, and
-says the store answered no read when it answered none within the window. While
-it waits a worker holds no unit and reports not ready on `/readyz`, and a
-shutdown ends the wait within one step, a read in flight included. On a feed
-that records an attempt before a unit is read, such as the
-[Kafka feed](../../feeds/kafka/README.mdx#counting-deliveries), the feed spends
-an attempt on each unit it readies for a waiting worker, and each rebalance of
-the group during the wait spends another. A fleet started well before its
-lister, or a worker restarting into a refusal, can move the head of each
-partition to the dead-letter destination unread.
+`Completed` means that the source read every unit, and that the sink wrote every
+record that the pipeline did not drop, with these exceptions:
 
-The location's store is built from its URL with the `s3` store the source names
-and the environment, so it shares the endpoint, region and credentials those
-give the source, and may sit in another bucket. A region the source takes from
-an `https://` `url` does not reach an `s3://` location; set it in the store's
-`object_store`. On every store, write the location as `s3://<bucket>/<prefix>`
-or `s3a://<bucket>/<prefix>`, with the endpoint and region in the store, or as
-`file://`. Each of these is refused at startup:
+- You stopped the pipeline before the job ended. An `info` line in the log says
+  so.
+- The run is a [seeded run](#seeded-runs).
+- The feed is on Kafka, and
+  [a broker was cut off from its cluster](../../feeds/kafka/README.mdx#a-broker-cut-off-from-its-cluster).
+- One of the cases in the block above occurred.
 
-- any other form, an `https://` URL and `memory://` included;
-- an `s3://` or `s3a://` location naming no bucket, a `file://` location
-  naming a host, and a prefix with an empty segment, a control character or
-  bytes that are not UTF-8;
-- a location carrying userinfo, a query or a fragment; credentials go in the
-  store, and a `#` or a `?` in the prefix is written `%23` or `%3F`;
-- an S3 location beside a source `url` that names a store other than AWS by
-  its `https://` host, unless the store's `object_store` sets that store's
-  endpoint;
-- an S3 location when the store or the environment sends virtual-hosted
-  requests to a set endpoint, which then addresses one bucket whatever the
-  location names;
-- a location at or under the source's prefix in the same bucket, since the
-  source would read its objects.
+## Seeded runs
 
-The location also belongs outside the prefix of any notification rule that
-publishes to the job's feed, where each write to it arrives as a message the
-source dead-letters; nothing checks that.
+Your code can choose the units. Put them, or notification messages, into a
+`MemoryFeed`, and give the feed to `Pipeline::with_seeded_feed`. The file must
+have `feed: { memory: {} }`. The source lists nothing, and the run ends when no
+unit is left in the feed. Do not publish to the feed after the run starts,
+because the run can end before it reads the unit.
 
-Workers need read access to the location. The lister needs to read, write and
-delete there. On AWS S3 that read access includes `s3:ListBucket` on the
-location's bucket: without it a read of an absent object answers `403`, so a
-worker started before its lister fails at once and a lister at a new location
-fails on the absent fingerprint. The error says so. Write access at the location
-decides where a lister run resumes. The lister creates `fingerprint` only when
-absent, so a lister whose store sets `aws_conditional_put: disabled` fails.
-Run one lister per location: a second lister with another fingerprint is refused
-when it reads the first's fingerprint, and, when both read before either wrote
-one, by the conditional create on a store that honors `If-None-Match`, which the
-CI suite checks on RustFS and Ceph RGW. Garage ignores `If-None-Match`, so there
-only the read refuses the later lister
-([Garage](https://garagehq.deuxfleurs.fr/documentation/reference-manual/known-issues/)).
-The location needs read-after-write and
-read-after-delete consistency, which means `consistency_mode = "consistent"` on
-Garage and one zone on Ceph RGW. A `file://` location serves the processes of
-one host.
+[AWS Lambda](lambda.mdx) shows a complete program.
 
-### How a bounded job ends
+If the sink gives up on a batch, each unit with a record in that batch goes back
+to the feed. The unit is delivered again, or dead-lettered at its limit. The run
+continues with the other units. Before a unit goes back, the source waits for
+earlier batches that the sink still retries. After that, the run can stop for up
+to `checkpoint.drain_timeout` while the sink accepts no records.
 
-A worker of a bounded job ends the job once all three hold:
+:::danger `Completed` does not mean that every unit was read
+A unit is done only when neither `MemoryFeed::dead_letters` nor
+`MemoryFeed::unsettled` contains it. Read both after each run. A program that
+ignores them loses those units.
+:::
 
-- the object `end` names the same lister run at the start and at the end of a
-  settling window, five minutes unless the `feed:` section's
-  [`settling_window`](../../../07-reference/configuration.mdx#feed) sets
-  another;
-- every read of the feed's depth over the window, at most 20 seconds apart,
-  finds no unit ready, delayed or held by any worker, and the worker holds
-  none and has no acknowledgement in flight;
-- the feed's dead-letter destination is empty, read once after the window.
+`attempt_cap` in the file does not change how many times this feed delivers a
+unit. Set that with `MemoryFeed::new_with_attempt_cap`.
 
-Each worker decides on its own reads and exits zero. A read that finds a unit, a
-read that fails retryably or comes late, a unit the worker takes, or an `end`
-that changes or disappears starts the window again from a new read of `end`. A
-read of the feed or of `end` that fails for good, such as for a missing
-permission, and an `end` that does not hold a lister run's marker fail the run
-with exit code 1. The worker reads `end` only at the start and the end of a
-window, and its feed every 15 seconds within one, so that no two reads fall more
-than 20 seconds apart. A feed that cannot report its depth fails a bounded job
-at startup. The
-[work feed](../../../02-concepts/09-work-feed.mdx#how-a-bounded-job-ends) page
-states the rule, and each [feed's page](../../feeds/README.mdx) how it reads its
-depth.
+## Objects and records
 
-A run on a [seeded feed](#a-run-on-a-seeded-feed) is no bounded job, and it
-exits `Completed` with dead letters.
+### Framing
 
-When the dead-letter destination holds units, the job ends **stalled**: the
-run fails with an error that includes `bounded feed job stalled:` and names the
-destination and its count, and the process exits non-zero. To re-run a stalled
-job, fix what made its units fail, then start a new job at the same location on
-a fresh queue or topics, with its own dead-letter destination. Copy the dead
-letters into the new job's feed by hand before you start its lister. The
-lister resumes after the checkpoint and publishes only the keys listed after
-it, and the workers read both. A copied unit that arrives after the new job's
-workers have seen its `end` over a settling window of empty reads is left
-unread. A re-run whose fix changes the fingerprint, such as a new
-`compression`, `split_target_bytes` or framer, takes a new location, lists the
-whole prefix and needs no copied units.
-
-A bounded job cannot share its feed with storage notifications, and nothing
-checks that. Notifications keep the window from closing until they stop for a
-whole window, and an object both the lister and a notification announce is
-read twice. A unit the feed deletes at the end of its retention, before any
-worker reads it, leaves no trace, and the job can end over it. A unit the feed
-deletes while a worker holds it is lost the same way if it moves to another
-worker before the first one finishes. The
-[Kafka feed](../../feeds/kafka/README.mdx#when-retention-deletes-a-units-message)
-logs and counts such a loss.
-
-### The lister run
-
-A bounded job's units come from one lister run per job: the same binary,
-started once in place of a worker, that lists the prefix, publishes its units,
-writes `end` and exits. `main()` starts it with
-[`S3Source::list_once`](https://docs.rs/spate-object-store/latest/spate_object_store/s3/struct.S3Source.html#method.list_once),
-whose rustdoc example is a binary that runs the lister when its first argument
-is `list`. The run reads the source and `feed:` sections of the workers' own
-pipeline file and builds no sink. Building the pipeline binds the admin server,
-so a lister on the same host as a worker takes the workers' `admin.listen`
-address unless it sets `admin.listen` to `none` first, as the example does.
-Build its feed with the backend's publish-only handle where it has one, such as
-the Kafka feed's
-[publish-only handle](../../feeds/kafka/README.mdx#a-publish-only-handle),
-which joins no group the workers read. It refuses the in-process feed, a section
-with no `location`, a feed other than the one the section names, a `feed:` key
-that feed refuses, and a call from a thread in a Tokio runtime context, such as
-async code or a `spawn_blocking` closure.
-
-A unit the feed rejects as retryable is published again, up to five attempts,
-after waits of 200 ms, 400 ms, 800 ms and 1.6 s. A unit the feed refuses, or
-still rejects after the fifth attempt, fails the run, and the error names its
-first object and, for a unit of several, how many it holds. A failed run returns
-its error, so a binary that returns it from `main()` exits non-zero, and the
-next run resumes after the checkpoint.
-
-When a listing page or a step at the job location fails, the lister tries it
-again, up to eight attempts in all. The waits between attempts are the ones an
-object read uses. The first is up to 200 ms and each doubles to at most 5 s,
-shortened at random by up to a fifth. Within each attempt `object_store` makes
-its own retries. Each failed attempt but the last logs a WARN. The eighth
-failure fails the run, and the error names the request and the count.
-
-A `401` or `403`, a listing answered `404`, and a TLS rejection fail the run at
-once. Any other error is retried, including one that cannot clear, such as the
-redirect a bucket in another region answers with.
-
-A page asked for again carries the same continuation token, so the listing goes
-on from where it was. A store that answers every request with a throttling error
-fails the run after about 40 seconds. A store that accepts connections and never
-answers can hold one request for about 24 minutes. A `file://` listing gets one
-attempt.
-
-The lister adds no timeout of its own. A publish waits as long as its
-[feed backend](../../feeds/README.mdx) keeps trying it, which has no bound on
-a backend that retries a transient failure until it stops. Bound the run as a
-whole where it is deployed, such as a Kubernetes Job's
-`activeDeadlineSeconds`.
-
-Two lister runs over one prefix:
-
-- at two locations publish every unit twice, and nothing detects it;
-- at one location with one fingerprint, the later run resumes after the
-  checkpoint the earlier wrote, or lists the whole prefix when both start
-  before either writes one, and the first to finish writes `end` while the
-  other may still hold units the feed has not confirmed, so the workers can
-  end the job while those units are still on their way to the feed, where
-  they stay unread;
-- at one location with two fingerprints, the later run is refused when it
-  reads the earlier's fingerprint, on any store; when both read before either
-  wrote one, the conditional create refuses the later run only on a store
-  that honors `If-None-Match`.
-
-## Unit identity and drift
-
-A unit's id digests its sorted member keys **and their ETags** (plus a
-version constant), and a byte-range unit's id also digests its range and
-delimiter. Every GET is pinned `If-Match` to the descriptor's ETag. What that
-buys:
-
-- **Publishing again is idempotent in identity.** On a store that lists keys
-  in order, where the lister keeps a checkpoint, a resumed lister packs the
-  keys after its checkpoint as the earlier run did and republishes them under
-  the same ids, unless an empty object listed between that checkpoint and the
-  next checkpoint write moved where the earlier run closed its units. Over a
-  store that does not, such as an S3 directory bucket or
-  `file://`, two listings can pack differently, and a unit already read is
-  read again under a new id.
-- **An overwritten object can never splice.** Under an in-flight unit the pin
-  trips (a `Precondition` failure fails the unit); a later listing sees the new
-  content under a *new* id, never a silent match against stale progress.
-- **A deleted object** fails only the units that still need it.
-
-An **append-only prefix** is the right shape for the lifetime of a backfill.
-The lister takes the listing once, so keys that arrive later are not part of the
-job; a continuous job reads them through
-[storage notifications](#storage-notifications).
-
-## Offsets, progress, resume
-
-A lane's `i64` offset packs *(member ordinal within the unit, record index
-within the object)*, which keeps one monotonic offset stream per lane across
-object boundaries, the same watermark contract every other source honors. A
-byte-range unit has one member, at ordinal 0, and counts record indexes from the
-first record its range owns.
-
-The source keeps no progress of its own. It acknowledges a unit to the feed once
-the sink has acknowledged every record in it, and a unit delivered again is read
-from its start. Everything in a unit not yet acknowledged replays after a crash
-or a stop; duplicates are possible, loss is not. A unit is as large as one
-byte range, up to 16 small objects, or one object read whole, so a replay
-re-reads at most that.
-
-Limits: ~1.1 × 10¹² records per object or byte range (2⁴⁰ − 2); an object
-that overflows it fails its unit before any offset can be corrupted, as any
-other [object-terminal failure](#object-errors-fail-the-unit).
-
-## Decoding records
-
-The source frames records but is **format-agnostic**. It streams object bytes
-through a
-[`RecordFramer`](../../../06-extending/custom-source.mdx#framing-turning-bytes-into-records)
-supplied by the caller, and **deserialization stays in the operator chain**.
-Framing a byte stream is a format concern, so the framer is owned by the format
-crate: for JSON Lines, that is the factory
-[`spate-json`](../../formats/json/README.mdx)'s `JsonFormat::framer_factory`
-returns.
-
-The constructor takes a factory, because framers are per-object stateful and
-each object gets a fresh one. Here the factory comes from the `JsonFormat`
-built from the `deserializer:` section, and the bound it passes (`64 << 20`)
-caps a single record's decoded bytes:
+The source needs a framer, which finds the records in an object. The formats
+supply one, such as [JSON](../../formats/json/README.mdx) and
+[CSV](../../formats/csv/README.mdx). The example makes one for JSON Lines, and
+limits a record to 64 MiB:
 
 ```rust file=crates/spate/examples/s3_backfill.rs region=framer
 ```
 
-A framed source emits one record per payload, so its framing contract is
-`PerRecord` and the deserializer decodes a single document. The JSON
-deserializer keeps its default framing, `JsonFraming::Single`. A framing that
-would split each line again is refused when the pipeline starts, and the run
-returns an error before the source opens:
+The deserializer then reads one document at a time:
 
 ```rust file=crates/spate/examples/s3_backfill.rs region=deserializer
 ```
 
-`json` is the `JsonFormat` the framer factory came from. The chain factory owns
-it, and each thread's chain takes a deserializer from it.
+For another layout, write a
+[framer of your own](../../../06-extending/custom-source.mdx#framing-turning-bytes-into-records).
 
-A different object layout needs a different `RecordFramer`, either a custom one
-or another format's framer, opened by the factory given to the constructor. No
-fork is required.
+### Large objects
 
-Framing runs on the pipeline thread and allocates per record.
-`RecordFramer::pop` returns each record as a `Vec<u8>` of its own, so every
-record costs at least one allocation before it reaches the deserializer.
+An object that is larger than `split_target_bytes` is cut into ranges that are
+read at the same time, if all of these are true:
 
-A framer takes part in [byte ranges](#large-objects-and-byte-ranges)
-through `RecordFramer::resync_delimiter`. Returning `Some(byte)` declares that
-a record starts after every occurrence of that byte, which the JSON Lines
-framer does with `\n`. A format with a header, magic bytes, a byte-order mark it
-strips only at the start of an object, or a line feed that can sit inside a
-quoted field returns `None`, which is the default. The source then
-reads every object whole, and logs that at `INFO` when it opens. The CSV and
-TSV framers declare `\n` only under settings where every line feed ends a
-record and there is no header;
-[CSV and TSV](../../formats/csv/README.mdx#splitting-objects) lists them.
+- The object is not compressed.
+- The framer finds records at a delimiter. JSON Lines does, and
+  [CSV does with some settings](../../formats/csv/README.mdx#splitting-objects).
+- The store reports an ETag for the object.
 
-### Each record's bucket and object key
+If not, one lane reads the object from start to end. The records of an object
+that was cut arrive in no fixed order.
 
-Each record reports the key of the object it was read from as its attributes'
-`object()`. A chain reads it by wrapping its deserializer in `WithAttributes`,
-as
-[Custom operators](../../../06-extending/custom-operators.mdx#read-a-payloads-headers-with-withattributes)
-describes. The key is the one the source read the object under:
+### Bucket and key
 
-- for a listed object, the key as the store listed it;
-- for a work unit, the key the unit names;
-- for a [storage notification](#storage-notifications), the key after
-  form-decoding, or the key as written for a Ceph RGW record;
-- for a `file://` URL, the file's path from the filesystem root, with no
-  leading `/`.
+The pipeline can read the bucket and the key of the object that a record came
+from. `object()` gives the key, and `bucket()` gives the bucket in `url`.
+[Read a payload's headers](../../../06-extending/custom-operators.mdx#read-a-payloads-headers-with-withattributes)
+shows how to use them. For `file://`, `object()` gives the path of the file, and
+there is no bucket. A record has no headers and no topic.
 
-Each record also reports its bucket as its attributes' `bucket()`. This is the
-bucket the source's `url` names, so it is the same for every record the source
-reads. A storage notification names the same bucket, because the source refuses
-one from another bucket. When the source sends virtual-hosted requests to an
-endpoint that the store or the environment sets, the endpoint picks the bucket
-the source reads. Each record still reports the name in `url`. A source over a
-`file://` URL reports no bucket.
+## Tuning
 
-A record reports no headers and no topic.
+The defaults are correct for most pipelines. First, find
+[which side is the limit](../../../05-deployment/monitoring.mdx#which-side-binds).
+If it is the source, find the symptom here.
 
-## Object errors fail the unit
+**CPU cores are idle, and the sink waits for records.**
+One lane reads one unit, and one pipeline thread runs a lane.
 
-Object-level read problems are not record errors, and they are not instant
-pipeline failures either. Transient failures are retried inside the source
-(capped backoff, ranged re-reads pinned to the ETag). Anything object-terminal
-**fails the unit**: a key deleted after it was listed or announced, an overwrite
-tripping the `If-Match` pin, corrupt or truncated content, a store reply that
-is empty or longer than the range asked for, or an exhausted retry budget. The
-unit is failed back to the feed (counted in
-`spate_s3_source_objects_failed_total{reason}`) and delivered again, until the
-feed dead-letters it at its cap. A unit of several small objects fails back with
-all of them, and the feed dead-letters them together. A bounded job with a
-dead-lettered unit ends **stalled**, which is fatal, so `run()` returns
-`ExitState::Failed` rather than a silently partial `Completed`, as
-[How a bounded job ends](#how-a-bounded-job-ends) describes. A run on a
-[seeded feed](#a-run-on-a-seeded-feed) exits `Completed` with the unit on the
-feed's dead-letter list. On Apache Kafka, a unit dead-lettered while a broker is
-cut off from its cluster can go uncounted, and the job exits `Completed`
-([Kafka feed: A broker cut off from its cluster](../../feeds/kafka/README.mdx#a-broker-cut-off-from-its-cluster)).
+1. Increase `units_held`, which is two for each pipeline thread by default. This
+   also increases memory use.
+2. Make sure that there are enough units. A few large objects that cannot be cut
+   give one unit each, and the job ends only when the slowest one ends. Use more
+   and smaller objects, or a format that can be cut.
+3. If large objects are cut into only a few ranges, decrease
+   `split_target_bytes`.
 
-A unit moved back from the dead-letter destination, as the
-[SQS feed](../../feeds/sqs/README.mdx#redriving-dead-lettered-units) and the
-[Kafka feed](../../feeds/kafka/README.mdx#copying-dead-lettered-units-back)
-describe, is read again from its start. One that failed on
-`retries_exhausted` reads in full once the store answers again. A listed unit
-keeps the ETag its listing saw, so once its object has changed it fails as
-`etag_drift` on every delivery.
-A unit that failed on `not_found` or `undecodable` fails the same way while its
-object stays deleted or unchanged, or while the store answers its ranges the
-same way. A notification unit that failed on
-`etag_drift`, and a notification the source refuses (see
-[Storage notifications](#storage-notifications)), fail the same way on every
-delivery. Each object failure logs a WARN naming the unit, its `reason` and the
-key.
+**A worker finishes few units, and each unit is small.**
+A unit is finished only after its batch is written, and a small batch waits for
+`batch.linger`.
 
-A key the S3 client cannot address fails as well. The client rejects a key
-with an empty segment (`d//x.ndjson`), a `.` or `..` segment, or an ASCII
-control character, and reads a key that starts or ends with `/` under a
-different key. The listing still returns every other object. Each object with
-such a key is a unit of its own, shared with no other object, which fails on
-its first read and names the key, and the objects listed beside it are
-read. An object with such a key and no
-bytes, such as a folder marker `dir/`, holds no records and gets no unit.
+- Decrease [`batch.linger`](../../../07-reference/configuration.mdx#sink-pool),
+  or increase `units_held`.
 
-There is no skip-an-object mode; the reasoning is in
-[ADR-0035](../../../../adr/0035-s3-poison-policy.md), which also covers why
-credential and configuration failures fail the pipeline instead. Failing the
-unit lets the rest of the backfill finish first. An overwrite of a notification
-unit's object is re-enqueued instead, as
-[Reading a notification's object](#reading-a-notifications-object) describes.
+**Memory use is too high.**
+Each lane keeps about three times `prefetch_bytes` in memory. At the defaults,
+that is about 48 MiB for each pipeline thread. This is an estimate and has not
+been measured.
 
-## Running on AWS Lambda
+- Decrease `units_held` or `prefetch_bytes`.
+- A zstd object needs up to 128 MiB more for each lane, if it was compressed
+  with a large window, for example with `--long` or `--ultra`. Compress it with
+  a smaller window.
 
-An AWS Lambda function can read one SQS batch of storage notifications per
-invocation. Lambda's SQS event source mapping delivers the batch, and SQS keeps
-each message until the function reports it done.
-[`examples/lambda-s3`](repo:examples/lambda-s3) is a worked function that
-writes to ClickHouse, and its README covers the build and the event source
-mapping.
+**`spate_s3_source_get_retries_total` increases.**
+The store or the network is slow, or the store limits requests.
 
-The function's role needs the store permissions of a worker that reads storage
-notifications, which [Security](#security-credentials-and-region) lists.
-
-### One batch per invocation
-
-The example's `run_seeded` publishes each message body unchanged into a
-`MemoryFeed` built with an attempt cap of 1, under the message id, and hands the
-feed to a closure that passes it with `Pipeline::with_seeded_feed`. The run is a
-[run on a seeded feed](#a-run-on-a-seeded-feed), so the source lists nothing and
-reads each message as a [storage notification](#storage-notifications). A unit
-that fails once is dead-lettered, so SQS owns the retry. `Pipeline::from_config`
-refuses an async context, so `run_seeded` calls that closure and runs the
-pipeline on a thread of its own. `run_batch` builds that closure for a pipeline
-built from config:
-
-```rust file=examples/lambda-s3/src/lib.rs region=run_batch
-```
-
-The pipeline file still names the in-process feed. The feed passed in code
-keeps its cap of 1, and the section's
-[`attempt_cap`](../../../07-reference/configuration.mdx#feed) caps only the
-source's re-enqueues:
-
-```yaml file=examples/lambda-s3/src/lib.rs region=config
-```
-
-A message is done only when the run exits `Completed` and neither
-`MemoryFeed::dead_letters` nor `MemoryFeed::unsettled` names its unit. The
-function returns every other message as a batch item failure, and every
-message when the run fails or cannot start. SQS delivers those messages again,
-and the queue's redrive policy moves a message to its dead-letter queue after
-`maxReceiveCount` receives.
-
-:::danger Turn on `ReportBatchItemFailures`
-Lambda reads the batch item failures only when the event source mapping sets
-`FunctionResponseTypes` to `ReportBatchItemFailures`
-([AWS](https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-errorhandling.html)).
-Without it, a function that returns normally has its whole batch deleted, so
-the messages it reported as failed are lost.
-:::
-
-### Stopping before the deadline
-
-A function with no extension gets no shutdown phase
-([AWS](https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtime-environment.html#runtimes-lifecycle-shutdown)),
-so every write has to finish before the handler returns. The handler stops the
-run before the invocation's deadline, leaving `checkpoint.drain_timeout` for
-the drain, 2s for the pipeline's runtime to shut down, and 1s to answer
-Lambda:
-
-```rust file=examples/lambda-s3/src/lib.rs region=handler
-```
-
-An invocation that starts with less time left than that fails with an error
-naming the function timeout and `checkpoint.drain_timeout`, and Lambda
-delivers the whole batch again. The stop counts from the invocation's start,
-and a run can stop only once its pipeline is built. A build that outlasts the
-time before the stop, such as one waiting on a slow ClickHouse replica, delays
-the stop, and the invocation can then time out. Lambda delivers the whole batch
-again after a timeout too. A stop leaves the units the run did not
-finish in the feed, and `MemoryFeed::unsettled` names them.
-
-A unit whose batch the sink abandons, after a write error the sink does not
-retry, is failed back to the feed, and the cap of 1 dead-letters it. A sink
-batch can hold records from several units, and each of them fails back. The
-run does not wait for the stop to settle them, except while the sink still
-retries a write that the fail-back waits for, as
-[a run on a seeded feed](#a-run-on-a-seeded-feed) describes. The function
-reports only the units in that batch. A sink check that stops its sink fails
-the run instead, so no unit fails back and the function returns every
-message.
-
-### Sizing an invocation
-
-- **Retry covers a whole unit.** A large object is one unit, read in byte
-  ranges inside one invocation, so the model suits objects that are read well
-  inside the 15-minute limit on an invocation
-  ([AWS](https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html)).
-- **Each invocation starts from nothing.** It builds a new I/O runtime, store
-  client and sink connections with their TLS handshakes. The ClickHouse sink
-  reads the table's columns and checks its settings on every replica before
-  the first insert.
-- **Lambda sizes CPU by memory.** A function has the equivalent of one vCPU at
-  1,769 MB, and 625 Mbps of network bandwidth
-  ([AWS](https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html)).
-  Throughput measured on the benchmark hosts does not carry over.
-- **ClickHouse writes at least one part per insert**, as
-  [Batch size](../../sinks/clickhouse/performance-tuning.mdx#batch-size)
-  explains. Set `MaximumBatchingWindowInSeconds` and a `BatchSize` above 10 on
-  the event source mapping, so that one invocation carries many small objects.
-  AWS requires a batching window of at least 1 second once `BatchSize` is above
-  10
-  ([AWS](https://docs.aws.amazon.com/lambda/latest/api/API_CreateEventSourceMapping.html)).
-- **The queue outlasts the function.** Set the queue's visibility timeout to at
-  least six times the function timeout, plus the batching window, and
-  `maxReceiveCount` to at least 5
-  ([AWS](https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-configure.html)).
-
-### What a Lambda deployment leaves out
-
-Spate does not re-list to find a notification the store never sent, as
-[Storage notifications](#storage-notifications) says. Pair a Lambda deployment
-with a scheduled [lister run](#the-lister-run) and a
-[bounded job](#bounded-jobs-and-the-job-location), run as a separate job on a
-queue of its own.
-
-The source decodes S3 notifications that the bucket sends straight to SQS, and
-S3 events that an EventBridge rule sends to SQS. An SNS envelope is neither a
-notification nor a descriptor, so the source fails it back, as
-[Storage notifications](#storage-notifications) describes.
-
-### Metrics on Lambda
-
-With `metrics: { exporter: none }` the pipeline records into the recorder the
-process installed, and with `admin: { listen: none }` it starts no admin
-server. The
-example installs `metrics_cloudwatch_embedded`, which writes CloudWatch
-Embedded Metric Format to stdout after each invocation:
-
-```rust file=examples/lambda-s3/src/main.rs region=metrics
-```
-
-That recorder emits each counter as the change since the last invocation. It
-keeps the first 100 values of a histogram in each invocation and drops the
-rest. Spate records some histograms once per poll, such as
-`spate_source_poll_duration_seconds`, so those histograms describe the start
-of each invocation. The recorder logs an error for each value it drops, and the
-example's log filter turns the recorder's errors off. That also hides its error
-for a metric it refuses to register, which `RUST_LOG` brings back. Lambda's own
-metrics, with the queue's `ApproximateAgeOfOldestMessage` and its dead-letter
-queue's depth, show delivery health without Spate's metrics.
-
-## Supported stores
-
-| Store | Basis |
-| --- | --- |
-| AWS S3 | AWS's documentation. CI does not run against AWS. |
-| RustFS | A CI lane runs the Docker-gated suites against the newest release. |
-| Ceph RGW | A CI lane runs the Docker-gated suites against the newest release. A [job location](#bounded-jobs-and-the-job-location) there needs one zone. |
-| Garage | A CI lane runs the Docker-gated suites against the newest release, except the notification and throttling suites, since Garage sends no bucket notifications and has no request limit. A [job location](#bounded-jobs-and-the-job-location) there needs `consistency_mode = "consistent"`. |
-
-## Testing
-
-The whole feed path runs against `file://` URLs with no infrastructure, which
-is what [`s3_backfill.rs`](repo:crates/spate/examples/s3_backfill.rs) does.
-The Docker-gated suites run against the store `SPATE_S3_LANE` selects, RustFS
-when it is unset (`SPATE_S3_LANE=rustfs cargo xtask integration-test`).
-[Supported stores](#supported-stores) lists which stores CI runs.
-
-The S3 source ends a listing at the first `ListObjectsV2` page that carries no
-continuation token. The store must return one on every page that has keys after
-it. When a store omits it, a backfill completes without the remaining objects
-and reports no error. SeaweedFS 4.48 omits the token when a page ends on a
-folder marker, a key ending in `/`, and every key after it sits under that
-marker.
-
-The token on each page must also differ from the one the page was asked with.
-A page that repeats its request's token fails the lister run with a fatal
-error. A store that cycles through two or more tokens is not detected, and its
-listing does not end.
+- Decrease `units_held`, to send fewer requests.
+- If reads time out on a slow network, decrease `prefetch_bytes`, or increase
+  `timeout` in the store. It is 30 seconds by default, for one read.
 
 ## Metrics
 
-Registered through this source's `Meter` (namespace `s3`, role `source`), so
-every family is prefixed `spate_s3_source_`. All handles are resolved once at
-`open`, and counters are incremented at object/chunk/batch boundaries, never
-per record. The framework's `spate_source_records_total` /
-`spate_source_bytes_total` count framed records as for any source; these
-families add the object-level view of a bounded backfill. Standard labels
-(`pipeline`, `component`, `component_type`) are on all of them; extras are
-noted per family.
+[Metrics](../../../07-reference/metrics.md) describes the metrics that all
+sources and feeds have. The S3 source adds these. In the counts of completed,
+remaining and failed objects, an object that is cut counts once for each range.
 
 | Metric | Type | Extra labels | Description |
 |---|---|---|---|
-| `spate_s3_source_objects_completed_total` | counter | | Objects fully framed and handed to the pipeline by this worker. A cut object counts once per range, so the count can exceed the number of objects. |
-| `spate_s3_source_remaining_objects` | gauge | | Objects not yet completed across **this worker's currently-held units** (rises by the objects a lane reads when it opens, falls per completed object, settles when the lane closes). A cut object counts once per range. |
-| `spate_s3_source_bytes_read_total` | counter | | Bytes read from the store, as stored (pre-decompression), including the bytes a byte range reads around its edges and drops. |
-| `spate_s3_source_bytes_decoded_total` | counter | | Bytes after decompression; for a byte range, the bytes of the records it owns. Equals `bytes_read` for uncompressed objects read whole; the ratio is the effective compression. |
-| `spate_s3_source_get_retries_total` | counter | | Object GET and HEAD attempts beyond the first (transient failures, resumed with ranged reads). A rising rate means a flaky store or network; an exhausted attempt budget fails the unit rather than the pipeline. |
-| `spate_s3_source_objects_failed_total` | counter | `reason` | Objects, or byte ranges of one, that failed their unit: `not_found` (a `404` for an object deleted after it was listed or announced, or a listed key that is not a valid object path), `etag_drift` (overwritten under the `If-Match` pin; a notification unit's re-enqueued overwrite is counted in `objects_overwritten_total` instead), `undecodable` (corrupt/truncated content, over the per-object record limit, unverifiable without an ETag, or a store reply that is empty or longer than its range), `retries_exhausted`. Each report fails the unit back to the feed, which dead-letters it at its cap, with every other object the unit names. |
-| `spate_s3_source_objects_overwritten_total` | counter | | Objects a notification unit's read found overwritten under its ETag pin, once per object and delivery, whether re-enqueued or not. See [Reading a notification's object](#reading-a-notifications-object). |
-| `spate_s3_source_overwrites_dropped_total` | counter | | Of those, the objects whose unit was at the re-enqueue cap and was acknowledged without a re-enqueue. A non-zero value means an overwrite may have been dropped. |
+| `spate_s3_source_objects_completed_total` | counter | | Objects read to the end. |
+| `spate_s3_source_remaining_objects` | gauge | | Objects not yet read, in the units that this worker reads now. |
+| `spate_s3_source_bytes_read_total` | counter | | Bytes read from the store, before decompression. |
+| `spate_s3_source_bytes_decoded_total` | counter | | Bytes after decompression. |
+| `spate_s3_source_get_retries_total` | counter | | Requests for an object that the source sent again. |
+| `spate_s3_source_objects_failed_total` | counter | `reason` | Objects that failed their unit. [Troubleshooting](#troubleshooting) explains each reason. |
+| `spate_s3_source_objects_overwritten_total` | counter | | Objects from a notification that changed before or during the read. |
+| `spate_s3_source_overwrites_dropped_total` | counter | | Of those, the objects that the source did not publish again. |
+
+Set an alert for each of these conditions:
+
+- `spate_s3_source_objects_failed_total` increases.
+- `spate_s3_source_overwrites_dropped_total` is more than 0.
+- `spate_s3_source_get_retries_total` increases and does not recover.
+
+## Troubleshooting
+
+When an object fails, the log has a `WARN` line with its key and the `reason`:
+
+| `reason` | Cause | Solution |
+|---|---|---|
+| `not_found` | The object was deleted, or the source [cannot read its key](#limits). | If the object was deleted, nothing is left to read. If not, give it another key. |
+| `etag_drift` | The object was overwritten. | Read it with a new job. |
+| `undecodable` | The object is damaged or incomplete, has the wrong extension, or needs a zstd window larger than 128 MiB. The framer can also have refused it, or the store sent the wrong number of bytes. | Read the message, which has the cause. Set `compression` if the extension is wrong. If not, write the object again. |
+| `retries_exhausted` | The store did not answer correctly eight times, or a session token expired (`ExpiredToken` in the message). | Make sure that the store is healthy and that the credentials are valid, and then deliver the unit again. |
+
+Of these, only `retries_exhausted` usually passes when the unit is delivered
+again without another change.
+
+Other errors:
+
+| Error or symptom | Cause | Solution |
+|---|---|---|
+| The pipeline fails at the start, and the error names the `feed:` section | The file has no `feed:` section. | Add one, such as `feed: { memory: {} }`. |
+| `401` or `403` in the message | The credentials are missing or have expired, or the role has no permission. | Examine the credentials and the [permissions](#permissions). |
+| `404` for a listing | The bucket does not exist. | Correct `url`. |
+| A redirect, or a listing that fails after eight attempts | The bucket is in another region. | Set `region` in the store. |
+| `starts with http://, and neither …` | The endpoint is `http://`. | Set `allow_http: "true"`. |
+| `is not an object_store S3 option` | The option has a spelling error. | Correct the name. |
+| ``cannot be overridden: owned by the `url` `` | The store sets a bucket. | Put the bucket in the source's `url`. |
+| `is on a host form the store does not read` | The `https://` URL is not in a form that the source knows. | Use `s3://<bucket>/<prefix>`, and set `region` or `endpoint` in the store. |
+| A TLS error, with a hint to add the issuing CA | The client does not trust the store's certificate. | Set `tls.root_ca`. |
+| `failed to parse header value` | A credential has a character that is not permitted, often a line break at the end. | Remove it from the secret. |
+
+## Limits
+
+- The source cannot read a key that has an empty segment (`a//b`), a `.` or `..`
+  segment, or a control character, or that starts or ends with `/`. An object
+  with such a key fails. An empty object, such as a folder marker, is skipped.
+- The source cannot skip a failed object. To complete a job without it, move the
+  object out of the prefix.
+- One object or range can have about 1.1 × 10¹² records.
+- SeaweedFS is not supported. A store must return a continuation token on each
+  page of a listing that has more keys after it.
 
 ## Related
 
-- [Work feed](../../../02-concepts/09-work-feed.mdx) — the rule the feed
-  path follows: when a unit is acknowledged, redelivered and dead-lettered.
-- [Scaling out](../../../05-deployment/scaling-out.mdx) — running a fleet:
-  deployment shape, tuning knobs and failure modes.
-- [Delivery guarantees](../../../02-concepts/02-delivery-guarantees.mdx) — where
-  the feed's acknowledgement sits in the at-least-once story.
-- [JSON format](../../formats/json/README.mdx) — the framer factory this
-  source takes, and the deserializer behind it.
-- [Instrumenting connectors](../../../06-extending/instrumenting-connectors.mdx)
-  — how the families above are registered.
+- [Work feed](../../../02-concepts/09-work-feed.mdx) — when a unit is delivered
+  again and dead-lettered.
+- [Scaling out](../../../05-deployment/scaling-out.mdx) — run more than one
+  worker.
+- [Tuning](../../../05-deployment/tuning.mdx) — settings that apply to every
+  pipeline.

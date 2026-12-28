@@ -3,8 +3,8 @@
 This crate is an AWS Lambda function that reads one SQS batch of S3 storage
 notifications per invocation. It reads the NDJSON records in each announced
 object and writes them to ClickHouse. The
-[S3 source page](https://spate.kainth.dev/docs/user/connectors/sources/s3#running-on-aws-lambda)
-explains the model and what it costs.
+[AWS Lambda page](https://spate.kainth.dev/docs/user/connectors/sources/s3/lambda)
+explains how it works and how to size it.
 
 `src/lib.rs` holds the handler: the pipeline file, the batch item failures and
 the stop before the deadline. `src/main.rs` holds the ClickHouse row and the
@@ -49,7 +49,7 @@ ORDER BY (user_id, at);
 
 The function's role needs `s3:GetObject` on the prefix and `s3:ListBucket` on
 the bucket, and `s3:GetObjectVersion` on a versioned bucket, as
-[the S3 source's permissions](https://spate.kainth.dev/docs/user/connectors/sources/s3#security-credentials-and-region)
+[the S3 source's permissions](https://spate.kainth.dev/docs/user/connectors/sources/s3/bucket-notifications#permissions)
 explain. Without `s3:ListBucket`, AWS S3 answers `403` for an object deleted
 before its read, and that fails the run and every message in the batch. The role
 also needs the permissions the event source mapping uses on the queue.

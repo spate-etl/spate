@@ -166,8 +166,8 @@ include `Describe`.
 | Group `group_id` | `Read` | None |
 
 A worker also needs `Write` on `topic` if its source publishes units. The
-[S3 source](../../sources/s3/README.mdx#reading-a-notifications-object) does
-this when an object is overwritten.
+[S3 source](../../sources/s3/bucket-notifications.mdx#objects-that-change-before-the-read)
+does this when an object is overwritten.
 
 ## Delivery
 
@@ -268,7 +268,7 @@ the time limits for a stop.
 
 ## Ending a bounded job
 
-A [bounded job](../../sources/s3/README.mdx#how-a-bounded-job-ends) ends when
+A [bounded job](../../sources/s3/bounded-backfill.mdx#run-the-job) ends when
 the group has read every message on the work and retry topics, and the
 dead-letter topic is empty. The feed compares the group's committed offsets with
 the ends of the partitions.
@@ -341,8 +341,8 @@ The program needs `Read` on the dead-letter topic and on its own group, and
 ## A publish-only handle
 
 Use `KafkaFeedPublisher` for a process that writes units and reads none, such as
-[the lister run](../../sources/s3/README.mdx#the-lister-run) of an S3 job. It
-does not join the group, so it takes no partitions from the workers.
+[the lister run](../../sources/s3/bounded-backfill.mdx#run-the-job) of an S3
+job. It does not join the group, so it takes no partitions from the workers.
 
 `KafkaFeedPublisher::from_section` reads the same `feed:` section as the
 workers. All keys stay required, and it does the same checks on the topics.
@@ -493,6 +493,6 @@ map and start the process with `RUST_LOG=info,librdkafka=debug`.
 ## Related
 
 - [Work feed](../../../02-concepts/09-work-feed.mdx) — how workers share units.
-- [S3 source](../../sources/s3/README.mdx#reading-from-a-feed) — reads objects
+- [S3 source](../../sources/s3/README.mdx) — reads objects
   from a feed.
 - [Feeds](../README.mdx) — the other feeds.

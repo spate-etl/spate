@@ -99,7 +99,7 @@ feed:
 | `region` | string | `none` | The AWS region. Unset, the region in the queue URL's host applies when the AWS SDK builds that host for the region (`sqs.<region>.amazonaws.com` and its FIPS and dual-stack forms, in every AWS partition the SDK lists), then `AWS_REGION`, the shared config file's profile (`profile` when set) and instance metadata. When none of them names a region, connecting fails at the store's `region`. |
 | `endpoint` | string | `none` | An endpoint in place of the region's, such as a local emulator or a VPC endpoint. An `http` or `https` URL with no user, password, query or fragment. Calls go to this endpoint when it is set, and to the region's otherwise, so a VPC endpoint in `queue_url` is reached only when it is also set here. Unset, an endpoint that `AWS_ENDPOINT_URL_SQS`, `AWS_ENDPOINT_URL` or the shared config file's `endpoint_url` sets applies under the same rule, and connecting fails at the store when it breaks the rule. |
 | `profile` | string | `none` | A profile in the AWS shared config and credentials files, the only source of the store's credentials. Environment keys, a web identity token and instance metadata are not tried. A profile that is missing or holds no credentials fails connecting with an error that names it. The profile's `region` and `endpoint_url` apply where the shared config file's do. Unset, credentials come from the default provider chain. |
-| `role_arn` | string | `none` | An IAM role, `arn:<partition>:iam::<account>:role/<name>`, that the store assumes through STS. The role is assumed with the credentials of `profile`, or of the default provider chain when `profile` is unset. The `s3` store's `object_store` map also takes a `role_arn`, which [means a web identity role there](../../sources/s3/README.mdx#security-credentials-and-region). |
+| `role_arn` | string | `none` | An IAM role, `arn:<partition>:iam::<account>:role/<name>`, that the store assumes through STS. The role is assumed with the credentials of `profile`, or of the default provider chain when `profile` is unset. The `s3` store's `object_store` map also takes a `role_arn`, which [means a web identity role there](../../sources/s3/README.mdx#authentication). |
 | `external_id` | string | `none` | The external ID the role's trust policy requires: 2 to 1224 letters, digits and `_+=,.@:/-`. Requires `role_arn`. A store's `Debug` output renders it as `<redacted>`. |
 | `role_session_name` | string | `none` | The name of the role's session, which CloudTrail records: 2 to 64 letters, digits and `_+=,.@-`. Requires `role_arn`. Unset, the AWS SDK names it `assume-role-provider-<milliseconds>`. |
 | `tls.root_ca` | path | `none` | PEM bundle of root CAs trusted in addition to the system trust store, for the feed's SQS, region and credential calls, STS included. Refused when `endpoint` is set and not `https://` and `role_arn` is not set. |
@@ -170,9 +170,10 @@ The identity a worker runs as needs these actions:
 | `sqs:SendMessage` | The queue, for a process that publishes units, a worker whose source re-enqueues units included |
 | `kms:Decrypt`, and `kms:GenerateDataKey` for a process that sends | The queue's key, when a customer-managed KMS key encrypts the queue |
 
-A [lister run](../../sources/s3/README.mdx#the-lister-run) publishes units and
-receives none, so it needs only `sqs:GetQueueAttributes` and `sqs:SendMessage`,
-and the two KMS actions above on a queue a customer-managed key encrypts.
+A [lister run](../../sources/s3/bounded-backfill.mdx#run-the-job) publishes
+units and receives none, so it needs only `sqs:GetQueueAttributes` and
+`sqs:SendMessage`, and the two KMS actions above on a queue a customer-managed
+key encrypts.
 
 The client verifies SQS against the system trust store. When `SSL_CERT_FILE`
 or `SSL_CERT_DIR` is set, the certificates they name replace the system store.
@@ -444,7 +445,7 @@ A redrive moves every message in the dead-letter queue and filters none. A
 unit whose cause persists returns to the dead-letter queue once its receives
 reach `maxReceiveCount` again, so a redrive started before the cause is fixed
 sends the units back there. The
-[S3 source](../../sources/s3/README.mdx#object-errors-fail-the-unit) says which
+[S3 source](../../sources/s3/README.mdx#troubleshooting) says which
 of its failures persist. Until the redrive, the dead-letter queue's
 [retention](#retention), counted from the unit's first send, deletes it.
 
@@ -457,7 +458,7 @@ queue.
 
 ## Ending a bounded job
 
-A [bounded job](../../sources/s3/README.mdx#how-a-bounded-job-ends) reads the
+A [bounded job](../../sources/s3/bounded-backfill.mdx#run-the-job) reads the
 queue's depth from `GetQueueAttributes`: `ApproximateNumberOfMessages` as
 ready, `ApproximateNumberOfMessagesDelayed` as delayed, and
 `ApproximateNumberOfMessagesNotVisible` as received and not yet deleted. The
@@ -608,7 +609,7 @@ and goes straight to the dead-letter queue. Without one, the source never
 reads the objects those events announce.
 
 The bucket's side, and which records the source reads, are on the
-[S3 source](../../sources/s3/README.mdx#storage-notifications) page.
+[S3 source](../../sources/s3/bucket-notifications.mdx) page.
 
 [`s3_sqs_notifications.rs`](repo:crates/spate/examples/s3_sqs_notifications.rs)
 reads a bucket's notifications from a queue as a continuous job.
@@ -647,5 +648,5 @@ also records the calls a source makes on the feed under the framework's
   redelivery every backend follows.
 - [`feed:` reference](../../../07-reference/configuration.mdx#feed) — the
   keys every backend shares.
-- [S3 source](../../sources/s3/README.mdx#reading-from-a-feed) — a source that
+- [S3 source](../../sources/s3/README.mdx) — a source that
   reads units from a feed.

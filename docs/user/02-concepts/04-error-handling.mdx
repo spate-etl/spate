@@ -89,7 +89,7 @@ destination's depth as `spate_feed_dead_letter_units`, and
 
 :::note Connector specifics
 Re-running a stalled job:
-[S3](../04-connectors/sources/s3/README.mdx#how-a-bounded-job-ends).
+[S3](../04-connectors/sources/s3/bounded-backfill.mdx#the-job-stalled).
 :::
 
 ## Everything is surfaced through metrics
@@ -146,7 +146,7 @@ messages are being skipped. See
   while committing nothing for that partition. The failure names each sink
   that abandoned a batch, with the error that ended its latest one. Alert on
   `spate_checkpoint_watermark_age_seconds` well before that deadline. On a
-  [seeded S3 run](../04-connectors/sources/s3/README.mdx#a-run-on-a-seeded-feed),
+  [seeded S3 run](../04-connectors/sources/s3/README.mdx#seeded-runs),
   which has no restart, the source fails each unit with records in the batch
   back to its feed instead. A batch abandoned because a sink check stopped
   its sink fails no unit back: the run fails first.

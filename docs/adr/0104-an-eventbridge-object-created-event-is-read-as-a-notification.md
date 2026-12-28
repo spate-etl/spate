@@ -98,7 +98,7 @@ records and predicts each outcome.
   — the notification shapes this extends.
 - [ADR-0082](0082-a-notification-key-is-read-as-written-when-its-record-names-ceph-rgw.md)
   — the key rule for records, which this keeps.
-- [S3 source](../user/04-connectors/sources/s3/README.mdx#storage-notifications)
+- [S3 source](https://github.com/spate-etl/spate/blob/e523e6995ff1bfcc57f92615ee09f9c959ee798c/docs/user/04-connectors/sources/s3/README.mdx#storage-notifications)
   — the shapes and rules the source applies.
 - [SQS feed](../user/04-connectors/feeds/sqs/README.mdx#storage-notifications)
   — the EventBridge rule and queue settings.

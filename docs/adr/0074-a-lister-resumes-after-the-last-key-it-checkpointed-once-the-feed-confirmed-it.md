@@ -150,5 +150,5 @@ Spike-measured, hand-recorded; no committed rig.
 - [ADR-0071](0071-a-work-unit-is-one-object-or-one-byte-range-of-one-object.md)
   — why a unit is one object or one range, which lets the checkpoint wait on
   confirmed units alone, and why its id is stable across a re-publish.
-- [S3 source](../user/04-connectors/sources/s3/README.mdx#bounded-jobs-and-the-job-location)
+- [S3 source](../user/04-connectors/sources/s3/bounded-backfill.mdx#continue-after-a-failure)
   — the checkpoint, resume and the operator's part.

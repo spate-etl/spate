@@ -181,7 +181,7 @@ An insert that a replica answers with `UNKNOWN_SETTING` mid-run is a
 [fatal error](../../../02-concepts/04-error-handling.mdx#fatal-errors-panics-and-stalled-watermarks).
 The batch is not retried on another replica, and the pipeline fails once
 `checkpoint.stalled_fail_after` elapses. A
-[seeded S3 run](../../sources/s3/README.mdx#a-run-on-a-seeded-feed) fails each
+[seeded S3 run](../../sources/s3/README.mdx#seeded-runs) fails each
 unit in the batch back to its feed instead.
 
 Under `format: rowbinary`, the server caps each String value in an insert at
@@ -264,7 +264,7 @@ server's exception, such as `Code: 516` (`AUTHENTICATION_FAILED`). Startup fails
 with that error, as it does on any other TLS failure. Mid-run, the
 `sink write failed` warning carries it, the batch is not retried on another
 replica, and the pipeline fails once `checkpoint.stalled_fail_after` elapses, or
-on a [seeded S3 run](../../sources/s3/README.mdx#a-run-on-a-seeded-feed) fails
+on a [seeded S3 run](../../sources/s3/README.mdx#seeded-runs) fails
 each unit in the batch back to its feed. Any other TLS failure, such as a
 malformed message, an `InternalError` alert or a connection closed during the
 handshake, is retryable mid-run. A proxy in front of ClickHouse that answers

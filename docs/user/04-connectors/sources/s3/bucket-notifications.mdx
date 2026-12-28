@@ -1,0 +1,206 @@
+---
+description: "Read each new object with the S3 source as the bucket announces it: setup for AWS S3, RustFS and Ceph RGW, permissions, and lost events."
+---
+
+# Read new objects from bucket notifications
+
+A bucket can send a notification to a queue or a topic each time an object is
+created. The S3 source reads these messages from its feed, and reads each object
+that they name. The job runs until you stop it.
+
+## Before you start
+
+You need:
+
+- a bucket that sends its notifications to the feed, as
+  [Set up the store](#set-up-the-store) describes;
+- an [SQS queue](../../feeds/sqs/README.mdx#startup-checks) or
+  [Kafka topics](../../feeds/kafka/README.mdx#topics), with a dead-letter
+  destination.
+
+| Store | Sends to |
+|---|---|
+| AWS S3 | SQS, directly or through EventBridge |
+| RustFS | Kafka |
+| Ceph RGW | Kafka |
+| Garage | Not supported. Garage [sends no notifications](https://garagehq.deuxfleurs.fr/documentation/reference-manual/s3-compatibility/). |
+
+## Configure the pipeline
+
+Name the feed, and set no `location`:
+
+```yaml file=crates/spate/examples/s3_sqs_notifications.rs region=feed
+```
+
+[`s3_sqs_notifications.rs`](repo:crates/spate/examples/s3_sqs_notifications.rs)
+is the complete program. The start of the file has the commands to run it on
+your machine, where it writes the objects and their notifications itself. Stop
+it with Ctrl-C.
+
+Set the source's `url` to the same bucket and prefix as the notification rule. A
+notification for another bucket, or for a key outside the prefix, goes to the
+dead-letter destination.
+
+### Permissions
+
+A worker needs these permissions, and the
+[SQS](../../feeds/sqs/README.mdx#security-credentials-permissions-and-tls) or
+[Kafka](../../feeds/kafka/README.mdx#permissions) permissions to receive,
+acknowledge and send:
+
+| Permission | Why |
+|---|---|
+| `s3:GetObject` on the prefix | To read the objects. |
+| `s3:ListBucket` on the bucket | Without it, AWS S3 answers `403` for a deleted object, and the pipeline fails. |
+| `s3:GetObjectVersion` on the prefix, if the bucket has versioning | The notification names a version. Without the permission, the pipeline fails. |
+| Send to the feed | The source publishes an object again if it changed before the read. |
+
+:::warning
+With `s3:GetObjectVersion`, anyone who can write to the feed can make the source
+read an old version of an object. Give the permission only on the source's
+prefix.
+:::
+
+## Set up the store
+
+The store must send a notification for each new object. Follow the steps for
+your store and feed.
+
+:::danger Objects that the store does not announce are never read
+Spate does not list the bucket to find a missing notification. An object that
+was written before the notification rule took effect has none. On AWS S3, the
+rule took at least 181 seconds to take effect in
+[one test](../../../../adr/0072-missed-storage-notifications-are-not-reconciled-by-re-listing.md).
+
+To read the objects that already exist, run a
+[bounded backfill](bounded-backfill.mdx) on another feed after the rule is
+active. An object that both jobs read is written twice.
+:::
+
+### AWS S3 to SQS
+
+1. Set the access policy and the other settings of the queue, as the
+   [SQS feed](../../feeds/sqs/README.mdx#storage-notifications) page describes.
+2. Add a rule to the bucket that
+   [sends `s3:ObjectCreated:*` to the queue](https://docs.aws.amazon.com/AmazonS3/latest/userguide/ways-to-add-notification-config-to-bucket.html),
+   for the source's prefix.
+
+A bucket has one notification configuration. If another tool
+[writes a new one](https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutBucketNotificationConfiguration.html),
+your rule is gone and new objects are not announced.
+
+### AWS S3 through EventBridge
+
+Turn on EventBridge for the bucket. Then make an EventBridge rule that sends
+`Object Created` events to the queue. The
+[SQS feed](../../feeds/sqs/README.mdx#storage-notifications) page has the event
+pattern, the access policy and the settings of the target.
+
+:::danger
+Give the target of the rule a
+[dead-letter queue](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rule-dlq.html).
+Without one, EventBridge drops an event that it cannot deliver, and the object
+is never read.
+:::
+
+If the bucket also sends notifications directly to the queue, every object is
+read twice.
+
+### RustFS to Kafka
+
+Set up a
+[Kafka notification target](https://docs.rustfs.com/en/operations/event-notifications),
+and send `s3:ObjectCreated:*` to the work topic.
+
+:::danger
+Set `queue_dir` on the target. Without it, RustFS loses an event that it cannot
+send.
+:::
+
+RustFS writes each message with timestamp 0. The work topic needs a setting for
+that, which the [Kafka feed](../../feeds/kafka/README.mdx#topics) page gives.
+The feed refuses a topic without it.
+
+### Ceph RGW to Kafka
+
+Create the
+[topic in RGW](https://docs.ceph.com/en/latest/radosgw/notifications/) with
+`persistent=true`, and keep `kafka-ack-level` at `broker`. Then send
+`s3:ObjectCreated:*` from the bucket to that topic.
+
+:::danger
+- If the topic is not persistent, RGW loses an event that it cannot send.
+- RGW can drop an event that is larger than 4 KB, and the write of the object
+  still succeeds. The event holds the key, the tags, the `x-amz-meta-*` metadata
+  and the topic's `OpaqueData`. Keep them short.
+- Do not use compression or encryption in the placement of the bucket. RGW then
+  announces the wrong size for a multipart object, and the source reads an
+  object only up to the announced size.
+:::
+
+When the queue of a persistent topic is full, RGW refuses every write to the
+bucket with `503 SlowDown`.
+
+## What the source does with a message
+
+| Message | Result |
+|---|---|
+| An object was created | The source reads it. |
+| An empty object was created | Acknowledged. There is nothing to read. |
+| Another S3 event, such as a deletion or a tag change | Acknowledged. There is nothing to read. |
+| The S3 test event | Acknowledged. There is nothing to read. |
+| An object in another bucket or outside the prefix | Delivered again, then dead-lettered |
+| An object that has no size, or a key that the source [cannot read](README.mdx#limits) | Delivered again, then dead-lettered |
+| An EventBridge event of a type that the source does not know, or of a new major version | Delivered again, then dead-lettered |
+| Any other body, such as an SNS envelope or an event that EventBridge transformed | Delivered again, then dead-lettered |
+
+One message can name several objects. If one of them fails, the whole message is
+delivered again and then dead-lettered with its other objects.
+
+The event time of a record is the time in the notification. If the message has
+none, the record has no event time.
+
+## Objects that change before the read
+
+| Change | Result |
+|---|---|
+| The object was deleted | Its unit fails on each delivery, and goes to the dead-letter destination. |
+| The object was overwritten | The source stops, and publishes the object to the feed again with its new content. |
+| The object is now empty | Acknowledged. There is nothing to read. |
+
+If the notification names a version, the source reads that version. If the
+version is gone, the unit is dead-lettered. If the notification has no ETag, the
+source reads the current content.
+
+When an object is overwritten during the read, the sink keeps the records that
+were already read. The rest of the old content is never read. The overwrite also
+sends its own notification, so the new content can be read twice.
+
+:::danger An overwrite can be lost
+The source publishes one object again at most `attempt_cap` times, which is 10
+by default. On SQS the limit is always 10. After that, it acknowledges the unit
+without a read of the new content. `spate_s3_source_overwrites_dropped_total`
+counts these. The new content is lost if the overwrite sent no notification of
+its own.
+
+Write each object one time, under a new key.
+:::
+
+## Troubleshooting
+
+| Error or symptom | Cause | Solution |
+|---|---|---|
+| Nothing arrives | The rule is not active yet, it has another prefix, or the feed's access policy refuses the store. | Examine the rule and the policy. Then write a new object. |
+| `which this source does not read` | The notification names another bucket. | Give each bucket its own feed and its own pipeline. |
+| `is outside the source's prefix` | The rule covers more than the source's `url`. | Add the prefix to the rule. |
+| `the unit's body is neither a descriptor nor a storage notification` | The message came through SNS, or an EventBridge target transforms it. | Send the notification directly, or send the whole event. |
+| The pipeline fails with `403` when an object is deleted | The role has no `s3:ListBucket`. | Add it on the bucket. |
+| `spate_s3_source_overwrites_dropped_total` increases | An object is overwritten faster than it is read. | Write each version under a new key. |
+
+## Related
+
+- [S3 source](README.mdx) — settings, authentication, delivery and metrics.
+- [Run a bounded backfill](bounded-backfill.mdx) — read the objects that already
+  exist.
+- [AWS Lambda](lambda.mdx) — read notifications without a process that always
+  runs.

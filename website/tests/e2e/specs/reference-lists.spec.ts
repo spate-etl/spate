@@ -1,6 +1,6 @@
 import {expect, test} from '../fixtures';
 import {gotoRoute} from '../helpers/navigate';
-import {VIEWPORTS} from '../helpers/routes';
+import {REFLOW, VIEWPORTS} from '../helpers/routes';
 
 test.use({colorMode: 'light', viewport: VIEWPORTS.desktop});
 
@@ -42,14 +42,15 @@ test('the copy button of a named code block shows without a hover, clear of the 
   expect(button.y + button.height).toBeLessThanOrEqual(code.y);
 });
 
-test('a long metric name on a phone stays inline and wraps only after an underscore', async ({page, colorMode}) => {
-  await page.setViewportSize(VIEWPORTS.phone);
+test('a long metric name at 320px stays inline and wraps only after an underscore', async ({page, colorMode}) => {
+  await page.setViewportSize(REFLOW);
   await gotoRoute(page, 'kafkaFeed', colorMode);
   const entry = page.locator('dl.reference-list > div', {hasText: 'spate_kafka_feed_rx_responses_total'}).first();
   await expect(entry.locator('dd')).toHaveText('Same as spate_kafka_source_rx_responses_total');
   await expect(page.locator('dl.reference-list pre')).toHaveCount(0);
 
-  // Each run of text between two break points sits on one line, and the name takes two.
+  // Each run of text between two break points sits on one line. The name is at
+  // least 60px wider than its column, in the site's font and in a fallback.
   const lines = await entry.locator('dt code').first().evaluate((name) => {
     const runs = Array.from(name.childNodes).filter((node) => node.nodeType === Node.TEXT_NODE);
     return runs.map((run) => {

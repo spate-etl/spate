@@ -60,8 +60,8 @@ source:
 | `group_id` | string | `required` | Consumer group id. |
 | `consumers` | int | `1` | Consumers this process runs, at least 1. Each is a separate member of `group_id` that owns its own share of the partitions. Raise it when one client's fetch path bounds the source; see [More consumers in one process](./performance-tuning.mdx#more-consumers-in-one-process). Static membership (`group.instance.id`) requires `1`. |
 | `commit_interval` | duration | `5s` | How often stored offsets are auto-committed (maps to librdkafka `auto.commit.interval.ms`). A value under `1ms` or above `24h` is refused. |
-| `startup_timeout` | duration | `30s` | How long to wait for the first partition assignment before the source reports a fatal startup error (fail fast on unreachable brokers or a wrong topic). The error names the last consumer error, such as a refused connection, and how long ago it arrived. `0s` disables it, and the source waits for as long as the group takes. |
-| `assignment_timeout` | duration | `5m` | How long the source may hold no partitions, after having held some, before it reports a fatal error. The window covers all of the source's consumers together, so a consumer the group assigns nothing keeps running while another holds partitions. The deadline counts from the moment ownership is released, and any accepted assignment clears it, an empty one included, so a member the group assigns nothing keeps running. An empty assignment accepted beside an offer the source discarded clears neither deadline. The error names the last consumer error and how long ago it arrived. `0s` disables it. |
+| `startup_timeout` | duration | `30s` | How long to wait for the first partition assignment before the source reports a fatal startup error (fail fast on unreachable brokers or a wrong topic). The error names the last consumer error, such as a refused connection, and how long ago it arrived. If the group has taken the source's join by then, the source logs a `WARN` and keeps waiting under `assignment_timeout`. See [Waiting for other members](#waiting-for-other-members). `0s` disables it, and the source waits for as long as the group takes. |
+| `assignment_timeout` | duration | `5m` | How long the source may hold no partitions, after having held some, before it reports a fatal error. The window covers all of the source's consumers together, so a consumer the group assigns nothing keeps running while another holds partitions. The deadline counts from the moment ownership is released, and any accepted assignment clears it, an empty one included, so a member the group assigns nothing keeps running. An empty assignment accepted beside an offer the source discarded clears neither deadline. It also bounds a first assignment that takes longer than `startup_timeout` in a group that has taken the join, and then counts from the start. The error names the last consumer error and how long ago it arrived. `0s` disables it. |
 | `misplaced_partition_timeout` | duration | `60s` | How long an owned partition may be fetched from a broker other than its leader before the source reports a fatal error. The error names the partition and both brokers. It also waits for three statistics snapshots in a row that show the partition off its leader. The check reads statistics, so `statistics_interval: 0s` turns it off, and it is off when either `rdkafka` map sets a non-empty `client.rack`. `0s` disables it. See [A partition left off its leader](#a-partition-left-off-its-leader). |
 | `statistics_interval` | duration | `5s` | librdkafka statistics emission interval, feeding the lag metrics and the `spate_kafka_source_*` families (broker health, latency, queue saturation, group stability). `0s` disables statistics and those families with it — **including `spate_source_lag_records`**, and turns off `misplaced_partition_timeout`, which has no other source: the series then does not exist at all (the source logs a warning at startup). Consumer lag is a golden signal, and disabling statistics gives it up. A non-zero value under `1ms` or above `24h` is refused. |
 | `headers` | bool | `false` | Whether each payload reports its message's headers. Off, a payload reports its topic alone and no header block is read. See [Headers and topic](#headers-and-topic). |
@@ -238,6 +238,30 @@ Static membership is allowed through `group.instance.id` when `consumers` is
 `1`. Several consumers would all join under the one id and fence each other, so
 the combination is refused at load. A member fenced by another member with the
 same `group.instance.id` stops the pipeline, and the error names the id.
+
+### Waiting for other members
+
+A group assigns partitions to a new member only after its other members give
+theirs up. Two cases can take longer than the default `startup_timeout`:
+
+- A member was killed and never left the group. The group keeps its partitions
+  until its `session.timeout.ms` lapses, 45 seconds by default.
+- A live member is still draining, for up to `checkpoint.drain_timeout`, before
+  it gives its partitions up.
+
+The source keeps waiting in both cases. When `startup_timeout` passes and the
+group has taken the join of every consumer, `assignment_timeout` bounds the
+wait, counted from the start. With `assignment_timeout: 0s` the wait has no
+bound. A source that cannot reach the brokers, or that names a missing topic,
+never joins, so it still fails at `startup_timeout`.
+
+A static member that restarts with the same `group.instance.id` within the
+session timeout takes its partitions back without this wait.
+
+A static member that is new to the group still fails at `startup_timeout`. The
+group does not tell such a member that it took the join until it assigns
+partitions. If the group's other members can take longer than `startup_timeout`
+to drain, raise it.
 
 ## Security (TLS, mTLS, SASL)
 

@@ -173,8 +173,9 @@ failure, such as a connection reset or closed during the handshake, a
 malformed message or an `internal error` alert (80), is retryable. So is a
 connection that drops or times out during the SASL mechanism handshake, before
 the broker has answered the login.
-`startup_timeout` bounds the wait for a first partition assignment, and
-`assignment_timeout` the wait after an assignment is lost. Either ends in a
+`startup_timeout` bounds the wait for a first partition assignment. If the
+group has taken the join by then, `assignment_timeout` bounds that wait. It
+also bounds the wait after an assignment is lost. Either ends in a
 `no partition assignment` error that also names the last consumer error, such
 as a refused connection, and how long ago it arrived.
 

@@ -92,6 +92,68 @@ fn real_broker_full_lifecycle() {
     );
 }
 
+/// A source that joins while another member holds the partition outlives
+/// `startup_timeout`, and gets the partition once that member leaves.
+/// Regression for #3053.
+#[test]
+#[ignore = "requires Docker"]
+fn a_join_behind_a_member_outlives_the_startup_timeout() {
+    let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
+    let brokers = kafka.bootstrap().to_owned();
+    support::create_topic(&brokers, TOPIC, 1);
+
+    let held = Checkpointer::new();
+    let mut holder = KafkaSource::new(config("waiting-join"), KafkaStoreConfig::new(&brokers))
+        .expect("the config validates");
+    holder.open(SourceCtx::new(held.handle())).expect("open");
+    let lanes = await_assignment(&mut holder, HANG);
+    assert_eq!(lanes.len(), 1);
+
+    let mut cfg = config("waiting-join");
+    cfg.startup_timeout = Duration::from_secs(30);
+    let clock = spate_core::clock::TestClock::frozen();
+    let cp = Checkpointer::new();
+    let mut joiner = KafkaSource::new(cfg, KafkaStoreConfig::new(&brokers))
+        .expect("the config validates")
+        .with_clock(Arc::clone(&clock) as _);
+    joiner.open(SourceCtx::new(cp.handle())).expect("open");
+
+    // The group revokes the holder's partition only once it has taken the
+    // joiner's join. The holder is not polled again, so it does not give the
+    // partition up and the join stays open.
+    spate_test::wait_until(HANG, "the holder's revocation", || {
+        let _ = support::retryable(
+            "poll the joiner",
+            joiner.poll_events(Duration::from_millis(50)),
+        );
+        matches!(
+            support::retryable(
+                "poll the holder",
+                holder.poll_events(Duration::from_millis(50))
+            ),
+            Ok(SourceEvent::LanesRevoked { .. })
+        )
+    });
+
+    let lines = spate_test::capture_logs(tracing::Level::WARN, || {
+        clock.advance(Duration::from_secs(31));
+        let _ = support::retryable(
+            "poll the joiner",
+            joiner.poll_events(Duration::from_millis(50)),
+        );
+    });
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("the group has taken this source's join")),
+        "{lines:?}"
+    );
+
+    drop(lanes);
+    drop(holder);
+    assert_eq!(await_assignment(&mut joiner, HANG).len(), 1);
+}
+
 /// End-to-end regression for the revocation drain-commit (finding: revoked
 /// partitions were filtered out of the final commit). A member drains its
 /// partition, then a second member joins and forces a revoke; the drained

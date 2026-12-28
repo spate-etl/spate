@@ -205,9 +205,9 @@ enum BrokerCall {
     Seek { k: usize, budget: Duration },
 }
 
-/// Since when the source has been without an assignment, and what took the
-/// last one. `cause` is `None` before the first assignment, the window
-/// `startup_timeout` governs; after it, `assignment_timeout` does.
+/// Since when the source has been without an assignment, and what it waits
+/// after. `startup_timeout` governs while `cause` is `None`, which is before the
+/// group has taken the first join. `assignment_timeout` governs once it is set.
 struct AssignmentWait {
     since: Instant,
     cause: Option<String>,
@@ -265,6 +265,10 @@ struct Member {
     /// client's, since a unit test's consumer never joins a group.
     #[cfg(test)]
     generation: Option<i32>,
+    /// What [`Member::has_member_id`] reads in place of the client's id. The
+    /// librdkafka mock gives a member no id while its join waits.
+    #[cfg(test)]
+    member_id: Option<bool>,
 }
 
 impl Member {
@@ -307,6 +311,15 @@ impl Member {
             return generation;
         }
         crate::client::group_generation(&self.consumer)
+    }
+
+    /// Whether the group coordinator has given this consumer a member id.
+    fn has_member_id(&self) -> bool {
+        #[cfg(test)]
+        if let Some(has) = self.member_id {
+            return has;
+        }
+        crate::client::has_member_id(&self.consumer)
     }
 }
 
@@ -1466,10 +1479,10 @@ impl KafkaSource {
     /// rebalance events with no assignment between them does not extend the
     /// deadline.
     ///
-    /// Before the first assignment the wait already runs from `open` under
-    /// `startup_timeout`, and a loss there leaves it alone: a source that
-    /// has never been assigned anything is starting up, whatever the group
-    /// reports in the meantime.
+    /// Before the first assignment the wait already runs from `open`, and a
+    /// loss there leaves it and its deadline alone: a source that has never
+    /// been assigned anything is starting up, whatever the group reports in the
+    /// meantime.
     fn note_assignment_loss(&mut self, cause: String) {
         if !self.saw_first_assignment {
             return;
@@ -1483,6 +1496,38 @@ impl KafkaSource {
                 })
             }
         }
+    }
+
+    /// Once `startup_timeout` has passed, let `assignment_timeout` govern the
+    /// wait if the group has taken every consumer's join. The group completes a
+    /// join only when its rebalance ends, which waits for a dead member's session
+    /// to time out and for a live member to give up its partitions.
+    ///
+    /// A consumer holding an offer keeps the startup deadline, since what it
+    /// waits for is its start position.
+    fn extend_a_taken_join(&mut self) {
+        let Some(wait) = &mut self.assignment_wait else {
+            return;
+        };
+        let waited = self.clock.now().saturating_duration_since(wait.since);
+        if wait.cause.is_some()
+            || !deadline_passed(self.config.startup_timeout, waited)
+            || !self
+                .members
+                .iter()
+                .all(|m| matches!(m.phase, Phase::Joining) && m.has_member_id())
+        {
+            return;
+        }
+        wait.cause = Some("joining the group".to_owned());
+        tracing::warn!(
+            group = %self.config.group_id,
+            topic = %self.config.topic,
+            ?waited,
+            assignment_timeout = ?self.config.assignment_timeout,
+            "the group has taken this source's join and assigned it nothing yet; \
+             waiting under `assignment_timeout`, which counts from the start"
+        );
     }
 
     /// Release consumer `k` with `unassign` and expect it to rejoin.
@@ -1987,16 +2032,21 @@ fn publish_lag(stats: &Statistics, topic: &str, owned: &[PartitionId], metrics: 
 }
 // ANCHOR_END: lag
 
+/// Whether `waited` is past `deadline`. A zero deadline is off and never passes.
+fn deadline_passed(deadline: Duration, waited: Duration) -> bool {
+    !deadline.is_zero() && waited > deadline
+}
+
 /// The fatal error for a member that has held no partitions for `waited`.
 /// `None` while it is still inside the deadline, and whenever that deadline
 /// is zero, which disables it.
 ///
-/// `cause` selects the window. `None` is the member's first assignment,
+/// `cause` selects the window. `None` is a member the group has not taken,
 /// which `startup_timeout` bounds and whose error names the topic and the
 /// brokers, the two things a pipeline that never joins usually has wrong.
-/// `Some` is a member that had partitions and lost them, which
-/// `assignment_timeout` bounds and whose error names the group and the
-/// event that took them.
+/// `Some` is a member that lost its partitions, or one still waiting on a
+/// first join the group has taken. `assignment_timeout` bounds both, and
+/// the error names the group and `cause`.
 ///
 /// `last_error` is the latest consumer error and its age when the error
 /// is reported, which either message ends with.
@@ -2015,7 +2065,7 @@ fn assignment_deadline_error(
         None => config.startup_timeout,
         Some(_) => config.assignment_timeout,
     };
-    if deadline.is_zero() || waited <= deadline {
+    if !deadline_passed(deadline, waited) {
         return None;
     }
     let mut reason = match cause {
@@ -2247,12 +2297,13 @@ impl Source for KafkaSource {
                 misplaced: FastMap::default(),
                 #[cfg(test)]
                 generation: None,
+                #[cfg(test)]
+                member_id: None,
             });
         }
         self.members = members;
         self.issuer = Some(ctx.issuer);
-        // The startup window opens here: no assignment yet, so
-        // `startup_timeout` governs until the first one arrives.
+        // The startup window opens here, under `startup_timeout`.
         self.assignment_wait = Some(AssignmentWait {
             since: self.clock.now(),
             cause: None,
@@ -2262,6 +2313,7 @@ impl Source for KafkaSource {
 
     fn poll_events(&mut self, timeout: Duration) -> Result<SourceEvent<KafkaLane>, SourceError> {
         self.opened()?;
+        self.extend_a_taken_join();
         // The assignment deadline first, so its error is reported in place of
         // anything the polls below return. With unreachable brokers each of
         // them reports a Retryable transport error, and a misconfigured
@@ -4203,6 +4255,16 @@ mod tests {
                     .any(|l| l.contains("refusing to store") && l.contains("refused=1")),
                 "partition 1's refusal was not warned: {lines:#?}"
             );
+        }
+
+        /// A consumer reads a member id once the group has assigned it, and none
+        /// while its broker refuses connections.
+        #[test]
+        fn a_group_member_reads_its_member_id() {
+            let (_cluster, source, _lanes) = assigned_on_mock(0);
+            assert!(source.members[0].has_member_id());
+            let (source, _clock) = opened_unassigned(test_config(), 1);
+            assert!(!source.members[0].has_member_id());
         }
 
         /// An opened source on a mock cluster holding `records` on partition 0,
@@ -7763,6 +7825,149 @@ mod tests {
                 }
                 other => panic!("expected the deadline error, got {other:?}"),
             }
+        }
+
+        /// The WARN lines saying `assignment_timeout` governs a taken join.
+        fn extensions(lines: &[String]) -> Vec<&String> {
+            lines
+                .iter()
+                .filter(|l| l.contains("the group has taken this source's join"))
+                .collect()
+        }
+
+        /// A source of `consumers` waiting on joins the group has taken, under a
+        /// 30 s `startup_timeout` and a 300 s `assignment_timeout`.
+        fn joining(consumers: usize) -> (KafkaSource, Arc<TestClock>) {
+            let mut cfg = test_config();
+            cfg.startup_timeout = Duration::from_secs(30);
+            cfg.assignment_timeout = Duration::from_secs(300);
+            let (mut source, clock) = opened_unassigned(cfg, consumers);
+            for member in &mut source.members {
+                member.member_id = Some(true);
+            }
+            (source, clock)
+        }
+
+        /// Poll once and assert the fatal error of the `startup_timeout` window.
+        fn assert_startup_error(source: &mut KafkaSource) {
+            match source.poll_events(Duration::ZERO) {
+                Err(e) => {
+                    assert_eq!(e.class(), ErrorClass::Fatal, "{e}");
+                    assert!(
+                        e.reason().starts_with("no partition assignment within"),
+                        "{e}"
+                    );
+                }
+                other => panic!("expected the deadline error, got {other:?}"),
+            }
+        }
+
+        /// A source whose joins the group has taken outlives `startup_timeout`,
+        /// says so once, and fails at `assignment_timeout` counted from `open`.
+        /// Regression for #3053.
+        #[test]
+        fn a_taken_join_waits_until_assignment_timeout() {
+            let (mut source, clock) = joining(2);
+            let lines = spate_test::capture_logs(tracing::Level::WARN, || {
+                clock.advance(Duration::from_secs(30) + Duration::from_nanos(1));
+                poll_quiet(&mut source);
+                clock.advance(Duration::from_secs(270) - Duration::from_nanos(1));
+                poll_quiet(&mut source);
+            });
+            let extensions = extensions(&lines);
+            assert_eq!(extensions.len(), 1, "{lines:?}");
+            assert!(extensions[0].contains("test"), "{lines:?}");
+            assert!(extensions[0].contains("orders"), "{lines:?}");
+
+            clock.advance(Duration::from_nanos(1));
+            match source.poll_events(Duration::ZERO) {
+                Err(e) => {
+                    assert_eq!(e.class(), ErrorClass::Fatal, "{e}");
+                    assert!(
+                        e.reason().starts_with(
+                            "no partition assignment for 300.000000001s after joining the group \
+                             (group \"test\", topic \"orders\")"
+                        ),
+                        "{e}"
+                    );
+                }
+                other => panic!("expected the deadline error, got {other:?}"),
+            }
+        }
+
+        /// The startup window governs a taken join up to and including
+        /// `startup_timeout`.
+        #[test]
+        fn a_taken_join_is_not_extended_before_startup_timeout() {
+            let (mut source, clock) = joining(1);
+            let lines = spate_test::capture_logs(tracing::Level::WARN, || {
+                clock.advance(Duration::from_secs(30));
+                poll_quiet(&mut source);
+            });
+            assert!(extensions(&lines).is_empty(), "{lines:?}");
+            let wait = source.assignment_wait.as_ref().expect("still waiting");
+            assert_eq!(wait.cause, None);
+        }
+
+        /// An offer that is already queued when `startup_timeout` passes is
+        /// accepted.
+        #[test]
+        fn an_offer_queued_at_startup_timeout_is_accepted() {
+            let (mut source, clock) = joining(1);
+            push_intent(&source, Intent::Assign(tpl_of(&[0])));
+            clock.advance(Duration::from_secs(31));
+            match source.poll_events(Duration::ZERO) {
+                Ok(SourceEvent::LanesAssigned(lanes)) => {
+                    assert_eq!(lanes.len(), 1);
+                }
+                other => panic!("expected the offer's lane, got {other:?}"),
+            }
+            assert_eq!(source.committable_partitions(0), [0]);
+            assert!(source.assignment_wait.is_none());
+        }
+
+        /// With `assignment_timeout` off, a taken join is waited for without a
+        /// deadline.
+        #[test]
+        fn a_taken_join_has_no_deadline_when_assignment_timeout_is_off() {
+            let (mut source, clock) = joining(1);
+            source.config.assignment_timeout = Duration::ZERO;
+            let lines = spate_test::capture_logs(tracing::Level::WARN, || {
+                clock.advance(Duration::from_hours(24));
+                poll_quiet(&mut source);
+                poll_quiet(&mut source);
+            });
+            assert_eq!(extensions(&lines).len(), 1, "{lines:?}");
+        }
+
+        /// With `startup_timeout` off, `assignment_timeout` does not end the
+        /// wait for a first assignment.
+        #[test]
+        fn a_taken_join_has_no_deadline_when_startup_timeout_is_off() {
+            let (mut source, clock) = joining(1);
+            source.config.startup_timeout = Duration::ZERO;
+            clock.advance(Duration::from_hours(24));
+            poll_quiet(&mut source);
+        }
+
+        /// One consumer the group has not taken keeps the source under
+        /// `startup_timeout`.
+        #[test]
+        fn a_consumer_without_a_member_id_keeps_the_startup_deadline() {
+            let (mut source, clock) = joining(2);
+            source.members[1].member_id = Some(false);
+            clock.advance(Duration::from_secs(31));
+            assert_startup_error(&mut source);
+        }
+
+        /// A consumer that holds an offer it has not accepted keeps the source
+        /// under `startup_timeout`.
+        #[test]
+        fn a_held_offer_keeps_the_startup_deadline() {
+            let (mut source, clock) = joining(2);
+            source.members[1].phase = Phase::Held(tpl_of(&[0]));
+            clock.advance(Duration::from_secs(31));
+            assert_startup_error(&mut source);
         }
 
         /// Drive `poll_events` until the consumer has reported a broker

@@ -111,7 +111,7 @@ fn full_lifecycle_polls_acks_and_commits() {
         assert!(rows[3].0.starts_with(format!("a-p{p}-").as_bytes()));
         assert!(rows[3].1.starts_with(format!("k{p}-").as_bytes()));
     }
-    // Batches were dropped in drain_lane: acknowledgments resolve.
+    // drain_lane accepted and dropped the batches, so their acknowledgments resolve.
     drop(lanes);
     cp.drain();
     let mut watermarks = cp.take_watermarks();
@@ -1424,7 +1424,7 @@ impl Driver {
 
     /// Read every live lane, stepping between polls, until each partition has
     /// delivered `n` offsets, and return the offsets read per partition. Each
-    /// batch is dropped once read, which acks it.
+    /// batch is accepted and dropped once read, which acks it.
     fn read(&mut self, n: i64) -> BTreeMap<u32, std::collections::BTreeSet<i64>> {
         let mut got: BTreeMap<u32, std::collections::BTreeSet<i64>> = BTreeMap::new();
         let done = |got: &BTreeMap<u32, std::collections::BTreeSet<i64>>, parts: &[u32]| {
@@ -1447,7 +1447,7 @@ impl Driver {
     }
 
     /// Poll each live lane once for up to `wait`, handing every offset it delivers
-    /// to `read`. Each batch is dropped once read, which acks it.
+    /// to `read`. Each batch is accepted and dropped once read, which acks it.
     fn poll_lanes(&mut self, wait: Duration, mut read: impl FnMut(u32, i64)) {
         for lane in &mut self.lanes {
             let partition = lane.partition().0;
@@ -1462,7 +1462,7 @@ impl Driver {
 
     /// Read every live lane while `produce` runs on each tick, until each
     /// partition has delivered a record, and return the first offset read per
-    /// partition. Each batch is dropped once read, which acks it.
+    /// partition. Each batch is accepted and dropped once read, which acks it.
     fn read_from_end(&mut self, mut produce: impl FnMut()) -> BTreeMap<u32, i64> {
         let mut first: BTreeMap<u32, i64> = BTreeMap::new();
         let mut tick = 0;

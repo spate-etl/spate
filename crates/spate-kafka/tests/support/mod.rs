@@ -781,7 +781,7 @@ impl Watched {
     }
 
     /// Poll lane `lane` once with a timeout, so an empty return reads the
-    /// position, and drop the batch, which acknowledges it. `None` when nothing
+    /// position, and accept and drop the batch, which acknowledges it. `None` when nothing
     /// came back, and otherwise the batch's offsets, none for one that retires
     /// offsets.
     pub(crate) fn poll(&mut self, lane: usize) -> Option<Vec<i64>> {

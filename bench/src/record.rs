@@ -231,6 +231,7 @@ mod tests {
                 profile: Some("bench".to_owned()),
                 codegen: Some("0f1e2d3c4b5a6978".to_owned()),
                 features: vec!["simd".to_owned()],
+                undeclared_features: Vec::new(),
                 feature_args: vec!["--features".to_owned(), "simd".to_owned()],
                 git_describe: Some("v0.1.0-3-gabc1234".to_owned()),
                 dirty: true,

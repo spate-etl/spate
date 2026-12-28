@@ -207,8 +207,9 @@ Use it while you write or debug one crate's cases, and leave it off for the run 
 
 Name the file `benches/<name>_wall.rs`, and declare it as a `[[bench]]` with `harness = false`.
 Without the stanza, cargo builds the target under libtest, which rejects the harness's arguments.
-The driver then names the stanza to add.
-Expect that error minutes into a run, because the driver builds both legs before it starts either.
+To check a new target, run `cargo xtask bench list --package <crate>`.
+That command builds the crate's targets and asks each one for its cases, so the driver names the stanza to add when it is missing.
+A `bench ab` run does not show the error for a target that only your tree declares, because it builds only the targets both trees declare.
 
 Put a bench that runs a pipeline through more than one connector crate in [`bench/pipeline/`](repo:bench/pipeline/Cargo.toml).
 **Why:** it belongs to none of the crates it runs.
@@ -226,6 +227,12 @@ Both `cargo xtask bench ab` and `cargo xtask bench arms` do all of this.
 ### Use `bench ab` for a tree and `bench arms` for features
 
 The `ab` command varies the tree.
+It builds and measures the targets both trees declare, and its report names the others.
+For each workspace package a target links on both legs, `ab` then compares the features cargo compiled.
+When both trees declare a feature and only one leg compiled it, `ab` leaves out the target.
+When that covers every target, `ab` refuses the run.
+When a target links a package on one leg only, `ab` still compares the target.
+The report does not name the features of that package that both trees declare.
 The `arms` command varies the Cargo features and holds the tree still, building each arm into a directory of its own.
 
 Two legs measured apart and joined with `cargo xtask bench compare` are no substitute for either.

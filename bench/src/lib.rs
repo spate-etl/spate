@@ -148,9 +148,9 @@
 //!   that tier builds one and drives it once. A case whose subject keeps state
 //!   is worth driving twice in a test before it is worth measuring.
 //! - **A feature-selected subject has to be declared.** The guarded `features`
-//!   field records what was passed to cargo, which is a different question: a
-//!   change moving a feature into the default set leaves both legs agreeing on
-//!   it while the compiled code diverges. A crate that selects a backend that
+//!   field covers only workspace packages, and only the features both trees
+//!   declare. A change that adds a feature and turns it on leaves both legs
+//!   agreeing on that field while the compiled code diverges. A crate that selects a backend that
 //!   way exposes the compiled backend's identity as a constant and passes it to
 //!   [`Corpus::declare`] in every case, so the two tripwires stay independent.
 //!   Declare it rather than absorbing it: absorbed, it would move the digest

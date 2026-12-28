@@ -281,7 +281,8 @@ pub struct KafkaSourceConfig {
     /// at it again after a restart. The checksum finds accidental damage only.
     ///
     /// The consumers send a `client.id` of `spate-source-consumer` unless
-    /// either map sets one.
+    /// either map sets one. [`consumers`](Self::consumers) says how the id
+    /// changes above one consumer.
     #[serde(default)]
     pub rdkafka: BTreeMap<String, String>,
     /// The store's `rdkafka` with this one merged over it, which

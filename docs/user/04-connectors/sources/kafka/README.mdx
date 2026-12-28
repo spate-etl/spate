@@ -51,7 +51,7 @@ These keys go under `source.kafka`:
 | `commit_interval` | duration | `5s` | The time between offset commits. A longer interval repeats more records after a crash. |
 | `headers` | bool | `false` | Makes message headers available to the pipeline. See [Headers and topic](#headers-and-topic). |
 | `startup_timeout` | duration | `30s` | How long the source waits to join the group before the pipeline fails. `0s` waits forever. See [Restarts](#restarts). |
-| `assignment_timeout` | duration | `5m` | How long the source can be without partitions before the pipeline fails. It also limits the first wait, after the source joins the group. `0s` waits forever. |
+| `assignment_timeout` | duration | `5m` | How long the source waits for new partitions after it loses its partitions, before the pipeline fails. It also limits the first wait, after the source joins the group. A consumer that the group gives no partitions keeps running. `0s` waits forever. |
 | `misplaced_partition_timeout` | duration | `60s` | How long a partition can be read from a broker that is not its leader before the pipeline fails. `0s` turns off the check. If the brokers send reads to followers, set `client.rack` or `0s`. |
 | `statistics_interval` | duration | `5s` | The time between metric updates. `0s` turns off consumer lag, the `spate_kafka_source_*` metrics and the `misplaced_partition_timeout` check. |
 | `rdkafka` | string map | `{}` | Client properties for this source. See [Client properties](#client-properties). |
@@ -82,7 +82,11 @@ Spate controls these properties and refuses them at startup:
   `statistics.interval.ms`. Use the Spate key for each one.
 - `enable.auto.commit`, `enable.auto.offset.store`, `enable.partition.eof`,
   `group.protocol` and `allow.auto.create.topics`.
-- A `cooperative` value of `partition.assignment.strategy`.
+- `auto.commit.enable`, and a `cooperative` value of
+  `partition.assignment.strategy`.
+- `auto.offset.reset` together with `topic.auto.offset.reset`. Set only one.
+- While `tls.root_ca` is set: `ssl.ca.location`, `ssl.ca.pem`,
+  `ssl.ca.certificate.stores` and `enable.ssl.certificate.verification`.
 
 ## Authentication
 
@@ -149,8 +153,13 @@ the oldest record that remains. With `error`, the pipeline fails instead.
 
 If an unclean leader election removes records that the group already read, new
 records take their offsets. The source detects this from the leader epoch in the
-commit, and reads the new records. It skips them without an error if the commit
-has no epoch, or if the check against the broker fails.
+commit, and reads the new records. With `error`, the pipeline fails instead. The
+source skips the new records without an error if the commit has no epoch, or if
+the check against the broker fails.
+
+If the committed offset is after the end of the partition, the source starts at
+the oldest record. The sink then receives every record in the partition again.
+With `error`, the pipeline fails instead.
 
 ### Restarts
 
@@ -174,8 +183,10 @@ The name must stay the same after a restart, as it does for a pod in a
 StatefulSet. `consumers` must be 1.
 
 An identity that is new to the group can wait for the partitions of other
-consumers. For that wait, set `startup_timeout` longer than `session.timeout.ms`
-and longer than `checkpoint.drain_timeout`.
+consumers. For that wait, set `startup_timeout` longer than
+`session.timeout.ms`, and at least 15 seconds longer than
+`checkpoint.drain_timeout`. The other consumer can use 10 of those seconds for
+its final commit.
 
 When the pipeline stops, the final commit can take up to 10 seconds, and the
 close can take up to 10 seconds more.
@@ -186,7 +197,9 @@ the time limits for a stop.
 
 By default, the source does not check for records that were damaged in storage
 or on the network. To stop the pipeline at a damaged record, set
-`check.crcs: "true"` in the `rdkafka` map.
+`check.crcs: "true"` in the `rdkafka` map. The pipeline then stops at that
+record again after each restart. [Troubleshooting](#troubleshooting) says how to
+continue.
 
 ### Transactions
 
@@ -217,7 +230,9 @@ If it is the source, find the symptom here.
 `spate_kafka_source_fetch_queue_messages` stays near 0.
 
 1. Double `queued.min.messages`, which is `100000` by default, and measure
-   again.
+   again. If the records are larger than about 650 bytes, double
+   `queued.max.messages.kbytes` instead, which is `65536` by default. This also
+   doubles the memory that the queue can use.
 2. Continue until the source does not become faster.
 3. If the source is still slow, increase `consumers` to 2.
 
@@ -226,7 +241,7 @@ If it is the source, find the symptom here.
 
 - If the `rdkafka` map sets `fetch.queue.backoff.ms`, remove it.
 - If CPU cores are idle, increase `pipeline.threads`, up to the number of
-  partitions. One thread reads each partition.
+  partitions. Each partition is one lane, and one thread reads a lane.
 - If all CPU cores are busy, run more replicas.
 
 **Memory use is too high.**
@@ -282,9 +297,8 @@ Metrics with ⚠ need `metrics.per_partition_detail: true`.
 
 The lag of a partition appears after its first commit. With `earliest`, this
 takes up to 10 seconds at the default intervals. If the client cannot measure
-the lag, the metric keeps its last value. Lag can stay a little above 0 until
-the next record arrives, because transaction markers and compacted records also
-have offsets.
+the lag, the metric keeps its last value. In a compacted topic, lag can stay a
+little above 0 until the next record arrives.
 
 Set an alert for each of these conditions:
 
@@ -299,14 +313,16 @@ Set an alert for each of these conditions:
 |---|---|---|
 | `no partition assignment within …` | The source cannot connect to the brokers, or the topic does not exist. For a new `group.instance.id`, the group can also be waiting for other consumers. | Read the end of the message, which has the last connection error. For a new identity, increase `startup_timeout`. |
 | `no partition assignment for … after joining the group` | Another consumer kept its partitions for longer than `assignment_timeout`. | Find the consumer that does not leave the group, or increase `assignment_timeout`. |
+| `no partition assignment for … after a revocation`, or `… after a rebalance error` | The source lost its partitions and got none within `assignment_timeout`. | Read the end of the message, which has the last consumer error. |
 | `Static consumer fenced` | Two consumers have the same `group.instance.id`. | Give each replica its own value, and set `consumers` to 1. |
 | `No provider for SASL mechanism GSSAPI` | `sasl.mechanism` is not set. | Set it to `PLAIN`, `SCRAM-SHA-256` or `SCRAM-SHA-512`. |
 | `certificate verify failed` | The client does not trust the broker certificate, or the certificate is not valid. | Examine the name and the expiry date of the certificate. For a private CA, set `tls.root_ca`. |
-| `uses a compression codec or message format this build cannot read`, or `does not decompress` | The source cannot read a batch, and stops there again after each restart. | Stop the pipeline. Then move the group's committed offset past the batch, which skips its records. |
+| `does not decompress` | A zstd batch is larger than `receive.message.max.bytes` after decompression, or the batch is damaged. | Increase `receive.message.max.bytes`, which is `100000000` by default. If the error continues, the batch is damaged. Continue as for a batch that the source cannot read. |
+| `uses a compression codec or message format this build cannot read`, or `failed CRC32C check` | The source cannot read a batch, and stops there again after each restart. | Stop the pipeline. Then move the group's committed offset past the batch, which skips its records. |
 | `which does not lead it` | The client continued to read from the old broker after the partition moved. | Restart the process. If the brokers send reads to followers, set `misplaced_partition_timeout: 0s`. |
 | `assigned partition is not fetching` in the log | The client has the partition but does not read it. `state` in the message shows the cause: `stopped` is in the client, and `offset-query` or `offset-wait` is a broker that did not answer. | Make sure that the partition has a leader. If the state is `stopped`, restart the process. |
 | Lag increases on one partition, with no error | The committed offset can be inside a batch in a format that the client does not know. | Move the group's committed offset past the batch, which skips its records. |
-| The source stops but logs no error | The Kafka client can stop when a partition changes its leader. | Use `/healthz` as the [liveness probe](../../../05-deployment/docker.mdx#probes-and-the-admin-server). The probe does not find every such stop, so also set an alert on lag. |
+| The source stops but logs no error | The Kafka client can stop when a partition changes its leader. | Use `/healthz` as the [liveness probe](../../../05-deployment/docker.mdx#probes-and-the-admin-server). The probe does not find every such stop, so also set an alert on the lag that the broker reports for the group. `spate_source_lag_records` does not change while the client is stopped. |
 
 To see the debug lines of the client, set `debug: broker,cgrp` in the `rdkafka`
 map and start the process with `RUST_LOG=info,librdkafka=debug`.

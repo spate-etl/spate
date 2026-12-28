@@ -256,8 +256,8 @@ describes the steps of a stop.
 
 A [bounded job](../../sources/s3/bounded-backfill.mdx) ends when the queue stays
 empty for the `settling_window`. Units that are delayed, or that a worker holds,
-also keep the job running. The window must be at least `1m`, because the
-counts that SQS gives can be
+also keep the job running. The window must be at least `1m`. The counts
+that SQS gives can be
 [wrong for a minute or more](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_GetQueueAttributes.html)
 after the last unit is sent.
 
@@ -373,8 +373,8 @@ reads the notifications of a bucket from a queue.
 | Body | The message body, as text |
 | Delivery count | `ApproximateReceiveCount` |
 
-The feed refuses to publish a unit that has an empty body, a body that is not
-UTF-8, or a character that SQS does not accept. It also refuses a unit that is
+The feed refuses to publish a unit if its body is empty or is not UTF-8, or if
+it has a character that SQS does not accept. It also refuses a unit that is
 larger than 1 MiB with its attribute.
 
 ## Tuning

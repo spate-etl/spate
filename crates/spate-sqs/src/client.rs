@@ -37,14 +37,11 @@ pub(crate) const OPERATION_TIMEOUT: Duration = Duration::from_secs(30);
 const RECEIVE_READ_TIMEOUT: Duration = Duration::from_secs(25);
 pub(crate) const RECEIVE_OPERATION_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// The attempts of every call but a publish, which makes one.
+/// The most attempts the SDK makes in one call. A publish makes one attempt.
 ///
-/// In `aws-smithy-runtime` 1.17.1, the wait before a retry is random, up to a
-/// step that doubles from 1 s after throttling and from 50 ms after any other
-/// error. An `x-amz-retry-after` header sets the wait, held between that
-/// random wait and 5 s more. The retries of all SQS clients in the process
-/// share one quota for each region. When the quota is spent, the SDK returns
-/// the error without a retry, and the feed calls again itself.
+/// The SDK can make fewer: the SQS clients in a process share a retry quota
+/// for each region, and a call returns its error once the quota is spent. The
+/// feed's own loops therefore retry too.
 const MAX_ATTEMPTS: u32 = 3;
 
 /// How long the SDK's identity cache waits for one credentials load. Past

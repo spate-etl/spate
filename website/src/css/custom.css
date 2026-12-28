@@ -246,10 +246,11 @@ code {
   background: transparent;
 }
 
-/* A link that is itself the page in view keeps the filled ground. */
+/* A link that is itself the page in view keeps the filled ground. Infima clears
+ * it with `!important` on a section's own link. */
 .menu__list-item-collapsible .menu__link[aria-current='page'],
 .menu__list-item-collapsible .menu__link[aria-current='page']:hover {
-  background: var(--spate-ink);
+  background: var(--spate-ink) !important;
   color: var(--spate-bg);
 }
 

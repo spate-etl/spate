@@ -14,6 +14,21 @@ export const WCAG_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'
 type AxeResults = Awaited<ReturnType<AxeBuilder['analyze']>>;
 type AxeTarget = AxeResults['violations'][number]['nodes'][number]['target'];
 
+/**
+ * Text in its ground's own colour. axe files a 1:1 contrast ratio under
+ * `incomplete`, because it cannot tell invisible text from text hidden on
+ * purpose. This site hides no text that way.
+ */
+function invisibleText(results: AxeResults): AxeResults['violations'] {
+  return results.incomplete
+    .filter((rule) => rule.id === 'color-contrast')
+    .map((rule) => ({
+      ...rule,
+      nodes: rule.nodes.filter((node) => node.any.some((check) => check.data?.messageKey === 'equalRatio')),
+    }))
+    .filter((rule) => rule.nodes.length > 0);
+}
+
 /** One line per axe violation: rule id, impact, help text, help URL and target selectors. */
 export function formatViolations(violations: AxeResults['violations']): string {
   return violations
@@ -59,7 +74,7 @@ async function sameElement(page: Page, a: ElementHandle, b: ElementHandle): Prom
 /**
  * Runs axe-core against the current page restricted to `WCAG_TAGS`, attaches
  * the full JSON results to the test report, and fails with a readable
- * violation list. `knownViolations` excludes a violation node only when its
+ * violation list, which includes text axe could not see. `knownViolations` excludes a violation node only when its
  * live DOM element is the same one `selector` resolves to right now, so a
  * tracked defect on one element does not stop the rule checking the rest of
  * the page. Every entry must carry a comment naming the tracking issue at
@@ -90,7 +105,7 @@ export async function expectNoAxeViolations(
   const matched = known.map(() => false);
 
   const violations = [];
-  for (const violation of results.violations) {
+  for (const violation of [...results.violations, ...invisibleText(results)]) {
     const remainingNodes = [];
     for (const node of violation.nodes) {
       const selector = targetSelector(node.target);

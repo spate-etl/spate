@@ -82,10 +82,15 @@ group the source belonged to then waits out its session timeout before it gives
 the member's partitions to another instance. Nothing is lost, because the final
 commit ran before step 5.
 
-A start that `run` refuses, such as one with a configuration error, closes the
-source and the feed too. `run` waits at most 3s for that close and then returns
-its `StartError`. A close still running then is logged at `WARN` and goes on in
-the background.
+If `run` refuses the start with a `StartError`, it closes the source and the
+feed too. It waits at most 3s for that close and then returns the error. A close
+still running then is logged at `WARN` and goes on in the background. A
+`BuildError` comes from assembling the pipeline, before that point. The source
+and the feed then close on the calling thread, and nothing limits the wait.
+
+`run` closes the source and the feed on a thread of its own. If the system
+refuses that thread, `run` logs it at `WARN` and closes them itself, with no
+limit on the wait.
 
 ## Sizing `drain_timeout` for Kubernetes
 

@@ -599,6 +599,9 @@ impl<S: Source + 'static> PipelineRuntime<S> {
     /// most 3s. A close still running then is logged at `WARN` and left to
     /// finish in the background.
     ///
+    /// Each of these closes needs a thread of its own. If the system refuses
+    /// it, `run` logs that at `WARN` and closes them itself, with no limit.
+    ///
     /// The first call in a process logs the SIMD features the build compiles
     /// in and the ones the CPU reports, at `INFO` under `cpu features`.
     ///
@@ -1087,17 +1090,18 @@ fn passed_to(origin: FeedOrigin) -> &'static str {
     }
 }
 
-/// Wait for the controller through `join_controller`, then drop `feed`, then
-/// stop `io`.
+/// Drop the source through `end_source`, then drop `feed`, then stop `io`.
 ///
-/// The controller drops the source on its way out. The source's `Drop` and the
-/// feed's may still need `io` (the S3 source aborts its lister there).
+/// `end_source` returns once the source has dropped. It joins the controller
+/// that owns the source, or drops a source that no controller took. The
+/// source's `Drop` and the feed's may still need `io` (the S3 source aborts its
+/// lister there).
 pub(super) fn tear_down<F: Feed + ?Sized>(
-    join_controller: impl FnOnce(),
+    end_source: impl FnOnce(),
     feed: Option<Arc<F>>,
     io: tokio::runtime::Runtime,
 ) {
-    join_controller();
+    end_source();
     drop(feed);
     io.shutdown_timeout(Duration::from_secs(2));
 }

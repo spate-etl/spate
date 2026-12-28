@@ -61,7 +61,7 @@ render "$brand/apple-touch-icon.svg" 180  "$img/apple-touch-icon.png"
 oxipng --quiet --opt 4 --strip safe "${rendered[@]}"
 echo "optimized ${#rendered[@]} PNGs"
 
-# The starter deck places resvg renders of the logo, the symbol and the section number.
+# The starter deck places resvg renders of the logo, the symbol, the streams and the section number.
 "$venv/bin/python" "$here/slides.py"
 
 # favicon.ico at the site root, which browsers request without being told.

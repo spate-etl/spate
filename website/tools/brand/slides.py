@@ -3,10 +3,10 @@
 
 Title, section, content, code and closing slides, each on the light and the
 dark ground. Layout is in pixels on a 1600×900 canvas, one pixel being 1/120
-in on the 13.333×7.5 in slide. The logo, the symbol and the section number are
-PNG pictures rendered by resvg at twice their size. Everything else is an
-editable text box set in Atkinson Hyperlegible Next or Mono, which the presenter
-installs. Reruns write the same bytes.
+in on the 13.333×7.5 in slide. The logo, the symbol, the streams and the section
+number are PNG pictures rendered by resvg at twice their size. Everything else is
+an editable text box set in Atkinson Hyperlegible Next or Mono, which the
+presenter installs. Reruns write the same bytes.
 
 Needs resvg on PATH.
 """
@@ -83,6 +83,11 @@ class Deck:
         body, w = brandgen.symbol(0, 0, h, *brandgen.colors(ground))
         self.picture(s, f"symbol-{ground}-{h}", brandgen.svg(f"0 0 {w:.2f} {h}", body), x, y, round(w), "Spate")
 
+    def streams(self, s, ground, y, bend, unit):
+        """The streams across the slide, with their top at `y` and their bend at x = `bend`."""
+        body, h = brandgen.streams_across(ground, W, bend, unit)
+        self.picture(s, f"streams-{ground}", brandgen.svg(f"0 0 {W} {h}", body), 0, y, W, "Three streams that join into one")
+
     def fill(self, shape, color):
         shape.fill.solid()
         shape.fill.fore_color.rgb = rgb(color)
@@ -125,11 +130,11 @@ class Deck:
     def title(self, ground):
         c = TOKENS[ground]
         s = self.slide(c)
-        self.symbol(s, ground, 1100, 200, 500)
-        self.logo(s, ground, 80, 72, 64)
-        self.heading(s, c, ["Title of the talk,", "on two lines"], 76, 430, 100)
-        self.text(s, ["One sentence the audience leaves with"], 80, 632, 34, c["ink"])
-        self.text(s, ["Presenter name, organization"], 80, 826, 30, c["ink"], bold=True)
+        self.streams(s, ground, 310, 930, 17)
+        self.logo(s, ground, 80, 56, 64)
+        self.heading(s, c, ["Title of the talk,", "on two lines"], 76, 286, 100)
+        self.text(s, ["One sentence the audience leaves with"], 80, 472, 34, c["ink"])
+        self.text(s, ["Presenter name, organization"], 80, 846, 30, c["ink"], bold=True)
 
     def section(self, ground):
         c = TOKENS[ground]

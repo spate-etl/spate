@@ -38,6 +38,9 @@ runs off the left, and the orange stream turns back. The page's layout in
 [`src/css/site.css`](../../src/css/site.css) works in units of that drawing: it is 28 units
 tall, the heavy bar is the last 8, and the bend is in the middle of the file.
 
+The title slide of the deck runs the symbol across the slide in the same way, with all three
+streams joined.
+
 The palette is the `TOKENS` table in `brandgen.py`, written to
 [`src/css/brand.css`](../../src/css/brand.css) as `--spate-*` custom properties
 and mapped onto Infima by [`src/css/custom.css`](../../src/css/custom.css).

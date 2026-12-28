@@ -236,16 +236,25 @@ def gen_marks():
         write(name, svg("0 0 32 32", body, (size, size)))
 
 
+def streams_across(ground, width, bend, unit, turned_back=False):
+    """The symbol run off both sides of a strip, `unit` px to a unit of the symbol.
+
+    The strip is `width` wide and as tall as the symbol, and the bend's left edge is
+    at x = `bend`. Returns the shapes and the strip's height."""
+    x0, y0, _, y1 = mark.BOX
+    left = x0 - bend / unit
+    shapes = mark.streams(left, left + width / unit, turned_back)
+    t = Transform(unit, 0, 0, unit, -left * unit, -y0 * unit)
+    return [path(f, mark.shape_d(s, t), EVEN_ODD) for f, s in zip(colors(ground), shapes)], (y1 - y0) * unit
+
+
 def gen_not_found():
-    """The 404 page's art: the symbol run off both sides, with the lower stream turned back."""
-    bend, top, _, bottom = mark.BOX
-    left, height, k = bend - REACH, bottom - top, 17
-    shapes = mark.streams(left, bend + REACH, turned_back=True)
-    t = Transform(k, 0, 0, k, -left * k, -top * k)
-    w, h = 2 * REACH * k, height * k
+    """The 404 page's art: the streams across the page, with the lower one turned back."""
+    unit = 17
+    bend = REACH * unit
     for ground, suffix in (("light", ""), ("dark", "-dark")):
-        body = [path(f, mark.shape_d(s, t), EVEN_ODD) for f, s in zip(colors(ground), shapes)]
-        write(f"not-found{suffix}.svg", svg(f"0 0 {w} {h}", body, (w, h)))
+        body, height = streams_across(ground, 2 * bend, bend, unit, turned_back=True)
+        write(f"not-found{suffix}.svg", svg(f"0 0 {2 * bend} {height}", body, (2 * bend, height)))
 
 
 # ---------------------------------------------------------------- assets

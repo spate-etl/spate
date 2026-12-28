@@ -703,6 +703,19 @@ holds its `spate_source_*` series. See
 Labels marked ⚠ are cardinality-sensitive and appear only under
 `metrics.per_partition_detail: true`.
 
+### When lag is measured
+
+`spate_source_lag_records` is set from the statistics snapshot. A partition's
+series appears at the first snapshot after it has a committed offset:
+
+- Under `latest`, a partition has one when it is assigned.
+- Under `earliest`, a partition never committed before has one after the first
+  commit. With the default `commit_interval` and `statistics_interval`, that is
+  up to 10 seconds, and longer if the first assignment is slow.
+
+While librdkafka cannot measure a partition's lag, for example because its new
+leader has not answered yet, the series keeps its last value.
+
 ### Framework rebalance counter {#framework-rebalance-counter}
 
 `spate_source_rebalances_total` counts what this source asks of the runtime.

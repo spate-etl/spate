@@ -132,11 +132,10 @@ shrinking is a stalled pipeline, or a reading the
 describes.
 
 Give the absence and partial-measurement alerts a `for:` window of a minute or
-so. Both are legitimately true at startup. A partition's series appears at the
-first statistics tick once it has a committed offset, which under `latest` is
-when it is assigned. Under `earliest`, a partition never committed before
-has one after the first commit (with the defaults, `5s + 5s`, longer if
-the first assignment is slow), so a bare `absent()` pages on every deploy.
+so. Both are legitimately true at startup. A partition's series appears once the
+source has measured its lag
+([Kafka source](../04-connectors/sources/kafka/README.mdx#when-lag-is-measured)),
+so a bare `absent()` pages on every deploy.
 
 ### Absent, zero, and stale
 
@@ -144,7 +143,7 @@ The exporter has no way to delete a series, and no idle timeout is configured,
 so a series renders for the life of the process once registered. The three
 states are therefore distinguished by value, not by presence:
 
-- **absent** — never measured. No commit yet, statistics disabled, or the
+- **absent** — never measured. No commit yet, measurement turned off, or the
   source does not publish lag at all.
 - **`0`** — measured. Either the consumer is caught up, or the member no
   longer owns that partition: on losing a partition a member zeroes it, so
@@ -153,8 +152,8 @@ states are therefore distinguished by value, not by presence:
 - **stale** — cannot happen for a partition a member lost, which is what the
   zeroing buys. A frozen non-zero value means the member still owns the
   partition and the source has stopped measuring it
-  ([Kafka source](../04-connectors/sources/kafka/README.mdx#alerting)), or it is
-  a
+  ([Kafka source](../04-connectors/sources/kafka/README.mdx#when-lag-is-measured)),
+  or it is a
   [reading that holds still](../04-connectors/sources/kafka/README.mdx#transaction-markers);
   the last known value is held deliberately, because dropping it to `0` would
   look like a drain that never happened.

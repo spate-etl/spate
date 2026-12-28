@@ -57,10 +57,10 @@ What the framework holds you to:
 - **Issue the `AckRef` last.** An ack counts toward delivery once the pipeline
   takes the batch that `poll` returns. If the lane panics, returns an error or
   returns `Ok(None)` after it issued one, that batch resolves as failed. The
-  partition then commits nothing from that batch on, and the source hears of it
-  through `stalled`. A warning names the partition, unless the lane failed the
-  ack itself. Do everything that can fail first, and issue the ack when the
-  batch is ready to return.
+  partition then commits nothing from that batch on. A warning names the
+  partition, unless the lane failed the ack itself, and a run that goes on
+  reports the partition through `stalled`. Do everything that can fail first,
+  and issue the ack when the batch is ready to return.
 - **A batch may carry no payloads.** When a range of offsets holds no record
   your consumer will ever read, return a batch with no payloads whose
   `last_offset` ends the range, so the watermark can pass it. Return one only

@@ -44,7 +44,7 @@ test.describe('without JavaScript', () => {
     await expectWholePage(page);
     await expect(page.locator('.home-moment strong')).toHaveText([
       'The destination goes down',
-      'The queues are full',
+      'The queue is full',
       'The destination is back',
       'Caught up',
     ]);

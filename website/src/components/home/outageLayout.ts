@@ -7,8 +7,6 @@ import {lost, outageOf, type Recording} from '../../data/recovery/recording.ts';
 /** The narrowest chart the headline lies over, and its height, in rem. `home.css` holds the same width in its container query. */
 export const WIDE = 80;
 export const HEIGHT = 29.75;
-/** Clear space above the chart's highest point. */
-const HEADROOM = 8;
 /** The page's gutter at its widest. */
 const GUTTER = 4;
 const GAP = 0.75;
@@ -65,16 +63,15 @@ export function heroChart(r: Recording): HeroChart {
   };
   /** A label standing on the shape. */
   const above = (title: string, x0: number, x1: number): number => {
-    const y = Math.max(...heights(x0, x1)) + up(GAP);
-    if (x0 < 0 || x1 > 1 || y + up(LABEL_H) > 1 + up(HEADROOM)) refuse(title);
-    return y;
+    if (x0 < 0) refuse(title);
+    return Math.max(...heights(x0, x1)) + up(GAP);
   };
 
   const goesDown = {title: 'The destination goes down', note: 'Records wait at the source'};
   const downFrom = across(GUTTER);
   const downY = above(goesDown.title, downFrom, downFrom + width(goesDown.title, goesDown.note));
 
-  const pauses = {title: 'The queues are full', note: 'The source pauses'};
+  const pauses = {title: 'The queue is full', note: 'The source pauses'};
   const middle = (paused + 0.6 * (back - paused)) / r.length_ms;
   const half = width(pauses.title, pauses.note) / 2;
   if (Math.min(...heights(middle - half, middle + half)) < up(GAP + LABEL_H + GAP)) refuse(pauses.title);

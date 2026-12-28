@@ -34,7 +34,7 @@ test('the moments and their words follow the recording', () => {
     moments.map((m) => [m.at, m.title, m.note]),
     [
       [10_000, 'The destination goes down', 'Records wait at the source'],
-      [14_000, 'The queues are full', 'The source pauses'],
+      [14_000, 'The queue is full', 'The source pauses'],
       [70_000, 'The destination is back', 'Up to 600,000 records waited'],
       [73_000, 'Caught up', 'No records lost'],
     ],
@@ -48,9 +48,13 @@ test('a label that would touch the shape or leave the page is refused', () => {
   const late = {...made, length_ms: 74_000, waiting: made.waiting!.slice(0, 75)};
   assert.throws(() => heroChart(late), /no room for "Caught up"/);
   const low = {...made, waiting: made.waiting!.map(([t, n, p]): [number, number, boolean] => [t, t < 69_000 ? n / 20 : n, p])};
-  assert.throws(() => heroChart(low), /no room for "The queues are full"/);
-  const soon = {...made, events: [{at_ms: 10_000, what: 'destination down'}, {at_ms: 15_000, what: 'destination back'}]};
-  assert.throws(() => heroChart(soon), /no room for/);
+  assert.throws(() => heroChart(low), /no room for "The queue is full"/);
+  const early: Recording = {
+    ...made,
+    events: [{at_ms: 5_000, what: 'destination down'}, {at_ms: 20_000, what: 'destination back'}],
+    waiting: made.waiting!.map(([t]) => [t, t < 5_000 || t > 22_000 ? 0 : 600_000, t >= 6_000 && t <= 20_000]),
+  };
+  assert.throws(() => heroChart(early), /no room for "The destination is back"/);
 });
 
 test('a count reads in millions from one million up', () => {

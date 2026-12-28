@@ -1,0 +1,118 @@
+---
+description: "Read S3 bucket notifications in an AWS Lambda function: failed messages, the stop before the deadline, sizing, and metrics."
+---
+
+# Run the S3 source on AWS Lambda
+
+An AWS Lambda function can read one batch of
+[bucket notifications](bucket-notifications.mdx) from SQS in each invocation.
+Lambda receives the messages, and SQS keeps each message until the function
+reports it as done.
+
+[`examples/lambda-s3`](repo:examples/lambda-s3) is a complete function that
+writes to ClickHouse. Its README has the steps to build it and to connect the
+queue.
+
+## Read one batch
+
+The example puts the messages of the batch into an in-process feed, and gives it
+to the pipeline as a [seeded feed](README.mdx#seeded-runs). The run ends when
+the feed is empty:
+
+```rust file=examples/lambda-s3/src/lib.rs region=run_batch
+```
+
+The pipeline file names the in-process feed:
+
+```yaml file=examples/lambda-s3/src/lib.rs region=config
+```
+
+The feed gives each message one attempt, so SQS controls every retry. After
+`maxReceiveCount` receives, SQS moves the message to its dead-letter queue.
+
+`Pipeline::from_config` cannot run in async code. The example runs the pipeline
+on its own thread.
+
+## Report failed messages
+
+A message is done only when the run ends as `Completed` and neither
+`MemoryFeed::dead_letters` nor `MemoryFeed::unsettled` contains it. The example
+returns every other message as a batch item failure. If the run fails, it
+returns all of them. SQS then delivers those messages again.
+
+:::danger Turn on `ReportBatchItemFailures`
+Set `FunctionResponseTypes` to
+[`ReportBatchItemFailures`](https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-errorhandling.html)
+on the event source mapping. Without it, Lambda deletes the whole batch when the
+function returns, and the failed messages are lost.
+:::
+
+One batch of the sink can hold records from several messages. If the sink gives
+up on that batch, all of those messages are delivered again, and their other
+records repeat.
+
+## Stop before the deadline
+
+Every write must finish before the function returns. The example stops the run
+early enough to leave `checkpoint.drain_timeout`, 2 seconds to shut down and 1
+second to answer:
+
+```rust file=examples/lambda-s3/src/lib.rs region=handler
+```
+
+Set the function timeout above `checkpoint.drain_timeout` plus 3 seconds. An
+invocation with less time fails before it reads, and Lambda delivers the batch
+again. Lambda also delivers the batch again after a timeout. This can occur when
+a slow sink delays the start of the pipeline.
+
+## Size the function
+
+- **Objects:** a message is retried as a whole. Use Lambda for objects that the
+  function reads well inside the
+  [15-minute limit](https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html).
+- **Batch size:** set `BatchSize` above 10 and `MaximumBatchingWindowInSeconds`
+  to
+  [1 or more](https://docs.aws.amazon.com/lambda/latest/api/API_CreateEventSourceMapping.html).
+  Each invocation opens new connections and writes at least one insert, so small
+  batches cost more.
+- **Memory:** Lambda gives
+  [one vCPU at 1,769 MB](https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html).
+  More memory gives more CPU.
+- **Queue:** set the visibility timeout to at least
+  [six times the function timeout](https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-configure.html),
+  plus the batching window. Set `maxReceiveCount` to at least 5.
+
+The role of the function needs the
+[permissions of a worker](bucket-notifications.mdx#permissions).
+
+## Metrics
+
+Set `metrics: { exporter: none }` and `admin: { listen: none }`. The example
+installs a recorder that writes the metrics to CloudWatch after each invocation:
+
+```rust file=examples/lambda-s3/src/main.rs region=metrics
+```
+
+The recorder keeps the first 100 values of a histogram in each invocation, so a
+histogram such as `spate_source_poll_duration_seconds` shows only the start. The
+example hides the recorder's error lines. Set `RUST_LOG` to see them.
+
+Set an alert for each of these conditions. They come from AWS and need none of
+the metrics above:
+
+- `ApproximateAgeOfOldestMessage` of the queue increases and does not recover.
+- The dead-letter queue is not empty.
+
+## Limits
+
+- An object that the bucket did not announce is not read. To find such objects,
+  run a [bounded backfill](bounded-backfill.mdx) on another queue at a regular
+  interval.
+- The source does not read messages that come through SNS. Send them directly to
+  SQS, or through EventBridge.
+
+## Related
+
+- [Read new objects from bucket notifications](bucket-notifications.mdx) — set
+  up the bucket and the queue.
+- [S3 source](README.mdx) — settings, authentication and delivery.

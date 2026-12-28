@@ -168,7 +168,7 @@ of [Metrics](../07-reference/metrics.md).
   longest sink `batch.linger` plus the write, so set the threshold above that.
   The pipeline self-terminates after `checkpoint.stalled_fail_after` (default
   120s) behind a permanently failed batch. On a
-  [seeded S3 run](../04-connectors/sources/s3/README.mdx#a-run-on-a-seeded-feed)
+  [seeded S3 run](../04-connectors/sources/s3/README.mdx#seeded-runs)
   the source fails each unit in the batch back to its feed. You want the alert
   regardless. Restarts that don't clear the cause will loop.
 - **Abandoned sink batches** —

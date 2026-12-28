@@ -105,7 +105,7 @@ can dominate a process's memory footprint.
 What "pause a lane" costs, or how much prefetched data a source holds outside
 the budget:
 [Kafka source](../04-connectors/sources/kafka/README.mdx#tuning)
-· [S3 source](../04-connectors/sources/s3/README.mdx#configuration)
+· [S3 source](../04-connectors/sources/s3/README.mdx#tuning)
 · [Datagen source](../04-connectors/sources/datagen/README.mdx#metrics).
 :::
 
@@ -134,7 +134,7 @@ Consequences worth designing around:
   `max_pending_batches` of replay before `checkpoint.stalled_fail_after` fails
   the pipeline. The restart replays a bounded tail rather than everything
   fetched during the stall. A
-  [seeded S3 run](../04-connectors/sources/s3/README.mdx#a-run-on-a-seeded-feed)
+  [seeded S3 run](../04-connectors/sources/s3/README.mdx#seeded-runs)
   has no restart, and the source fails each unit in the batch back to its feed.
 - `spate_checkpoint_pending_batches` reads at or below the configured
   limit; a value above it is a defect, not a tuning signal.

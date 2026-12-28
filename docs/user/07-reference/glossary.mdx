@@ -182,7 +182,7 @@ a shutdown, and one given a feed through `Pipeline::with_seeded_feed` can end
 once the feed reads empty.
 
 *Connector mapping:*
-[S3 source](../04-connectors/sources/s3/README.mdx#bounded-jobs-and-the-job-location)
+[S3 source](../04-connectors/sources/s3/bounded-backfill.mdx#job-location)
 — an object-store prefix outside the source's prefix.
 
 ### Lane
@@ -195,7 +195,7 @@ counts them.
 *Connector mapping:*
 [Kafka source](../04-connectors/sources/kafka/README.mdx#tuning)
 — one partition queue ·
-[S3 source](../04-connectors/sources/s3/README.mdx#sizing-units-against-pipelinethreads)
+[S3 source](../04-connectors/sources/s3/README.mdx#tuning)
 — one object, byte range or multi-object unit in progress ·
 [Datagen source](../04-connectors/sources/datagen/README.mdx#configuration) —
 one generator, `partitions` of them.
@@ -210,7 +210,7 @@ has confirmed every unit. Every worker reads that marker to end the job. A
 solo run on the in-process feed lists its own input.
 
 *Connector mapping:*
-[S3 source](../04-connectors/sources/s3/README.mdx#the-lister-run)
+[S3 source](../04-connectors/sources/s3/bounded-backfill.mdx#run-the-job)
 — `S3Source::list_once`.
 
 ### Message sink
@@ -231,7 +231,7 @@ Watermarks, epochs, and the contiguity tracker are all per-partition.
 *Connector mapping:*
 [Kafka source](../04-connectors/sources/kafka/README.mdx) — literally the topic
 partition ·
-[S3 source](../04-connectors/sources/s3/README.mdx#offsets-progress-resume) —
+[S3 source](../04-connectors/sources/s3/README.mdx#delivery) —
 one per lane, with the offset packing member ordinal and record
 index within the object or byte range ·
 [Datagen source](../04-connectors/sources/datagen/README.mdx#configuration) —
@@ -302,7 +302,7 @@ as a whole, and carries no progress, so a unit delivered again is read again
 from its start.
 
 *Connector mapping:*
-[S3 source](../04-connectors/sources/s3/README.mdx#unit-identity-and-drift) —
+[S3 source](../04-connectors/sources/s3/README.mdx#delivery) —
 one whole object, one byte range of a large object, or several small objects
 read whole in turn, identified by their keys and ETags (and a range's
 range).

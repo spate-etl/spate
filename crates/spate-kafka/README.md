@@ -318,7 +318,7 @@ of the feed page says when a unit is read again and when one is lost.
 
 [Ending a bounded job](https://spate.kainth.dev/docs/user/connectors/feeds/kafka#ending-a-bounded-job)
 says what holds a job open, and the
-[S3 source page](https://spate.kainth.dev/docs/user/connectors/sources/s3#how-a-bounded-job-ends)
+[bounded backfill page](https://spate.kainth.dev/docs/user/connectors/sources/s3/bounded-backfill#run-the-job)
 states when a worker ends the job.
 
 ## Sharp edges

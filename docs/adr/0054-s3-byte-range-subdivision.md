@@ -141,5 +141,5 @@ over a cut object.
   lookback and open cost carry over.
 - [ADR-0034](0034-s3-split-identity.md) — the identity digest the range and
   packing version feed.
-- [S3 source](../user/04-connectors/sources/s3/README.mdx#large-objects-and-byte-ranges)
+- [S3 source](../user/04-connectors/sources/s3/README.mdx#large-objects)
   — which objects are cut, and what a reader of one sees.

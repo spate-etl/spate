@@ -269,7 +269,7 @@ setting a memory limit.
 :::note Connector specifics
 Read-ahead buffering and how to cap it:
 [Kafka source](../04-connectors/sources/kafka/README.mdx#tuning)
-· [S3 source](../04-connectors/sources/s3/README.mdx#configuration).
+· [S3 source](../04-connectors/sources/s3/README.mdx#tuning).
 :::
 
 ## Chunk sizing: `chunk.target_bytes` {#chunk-sizing}
@@ -475,7 +475,7 @@ sink the *best-latency* configuration also had the *most* pauses.
   a *failed* batch this long fails the pipeline. A permanent sink failure, or a
   source lane that lost a batch's ack, then ends in a restart and a replay
   instead of a process that consumes but commits nothing. A
-  [seeded S3 run](../04-connectors/sources/s3/README.mdx#a-run-on-a-seeded-feed)
+  [seeded S3 run](../04-connectors/sources/s3/README.mdx#seeded-runs)
   fails each unit in the batch back to its feed instead.
 
 ## Pinning: `pipeline.pinning`
@@ -501,6 +501,6 @@ its own affair. Scale horizontally by replicas, and see
 What a lane is, and what bounds how many there are:
 [Kafka source](../04-connectors/sources/kafka/README.mdx#tuning)
 ·
-[S3 source](../04-connectors/sources/s3/README.mdx#sizing-units-against-pipelinethreads)
+[S3 source](../04-connectors/sources/s3/README.mdx#tuning)
 · [Datagen source](../04-connectors/sources/datagen/README.mdx#configuration).
 :::

@@ -130,7 +130,7 @@ by default. These errors are:
   `delivery_timeout`.
 - The broker ends the session of the producer.
 
-On a [seeded S3 run](../../sources/s3/README.mdx#a-run-on-a-seeded-feed), the
+On a [seeded S3 run](../../sources/s3/README.mdx#seeded-runs), the
 pipeline does not fail. The source gives each unit in the batch back to its
 feed, and the run can end `Completed` without the records of a unit that reaches
 `attempt_cap`.

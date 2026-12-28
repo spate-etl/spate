@@ -1,0 +1,208 @@
+---
+description: "Run a bounded backfill with the S3 source: a lister fills a queue or topic, a fleet of workers reads it, and the job ends by itself."
+---
+
+# Run a bounded backfill
+
+A bounded backfill reads every object under a prefix one time and then ends. One
+process, the lister, lists the prefix and publishes the work to a feed. Any
+number of workers read the feed and exit when the work is done.
+
+Use it when one process is not enough, or when the job must continue after a
+restart. For a small backfill in one process, use the
+[in-process feed](README.mdx#example), which needs no setup.
+
+## Before you start
+
+You need these for each job:
+
+- **A new feed with its own dead-letter destination.** Use a new
+  [SQS queue](../../feeds/sqs/README.mdx#startup-checks) and dead-letter queue,
+  or new [Kafka topics](../../feeds/kafka/README.mdx#topics). Do not send bucket
+  notifications to it. They keep the job from ending, and they make objects
+  repeat.
+- **A job location.** This is a prefix in a bucket where the lister keeps its
+  state. Use a new one for each job.
+- **A program that can run as the lister or as a worker.** The example for
+  [`S3Source::list_once`](https://docs.rs/spate-object-store/latest/spate_object_store/s3/struct.S3Source.html#method.list_once)
+  runs the lister when its first argument is `list`.
+
+## Configure the job
+
+The lister and the workers use the same pipeline file. `location` in the `feed:`
+section makes the job bounded:
+
+```yaml file=crates/spate/examples/s3_sqs_backfill.rs region=feed
+```
+
+[`s3_sqs_backfill.rs`](repo:crates/spate/examples/s3_sqs_backfill.rs) is a
+complete program that runs a job on an SQS queue. The start of the file has the
+commands to run it on your machine.
+
+These values must be the same in the lister and in every worker: `url`,
+`compression`, `split_target_bytes` and the framer's delimiter. A worker with
+other values does not start. `64MB` and `64MiB` are different values.
+
+### Job location
+
+Write the location as `s3://<bucket>/<prefix>`. Use `file://` when every process
+is on one host.
+
+- It uses the credentials, endpoint and region of the source's
+  [`s3` store](README.mdx#store-settings). It can be in another bucket. If the
+  source's `url` starts with `https://`, set `region` in the store. If that
+  `url` names a store other than AWS, set `endpoint` too.
+- It must be outside the prefix that the source reads.
+- It must be outside the prefix of a bucket notification that goes to the job's
+  feed. Spate does not check this.
+- If the store or the environment sends virtual-hosted requests to an endpoint,
+  an S3 location is refused, because the endpoint names only one bucket.
+- On Garage, set `consistency_mode = "consistent"`. On Ceph RGW, use one zone.
+
+### Permissions
+
+| Role | On the source's prefix | On the job location | On the feed |
+|---|---|---|---|
+| Lister | `s3:ListBucket` | Read, write and delete, and `s3:ListBucket` on the bucket | Send, and what the feed's startup check reads |
+| Worker | `s3:GetObject` | Read, and `s3:ListBucket` on the bucket | Receive, acknowledge and send, and what the feed's startup check reads |
+
+Without `s3:ListBucket` on the location's bucket, AWS S3 answers `403` for an
+object that does not exist yet, and the process fails.
+
+The
+[SQS feed](../../feeds/sqs/README.mdx#security-credentials-permissions-and-tls)
+and [Kafka feed](../../feeds/kafka/README.mdx#permissions) pages list the
+permissions of the feed. Spate does not create the queue, the topics or the
+location's bucket.
+
+## Run the job
+
+1. Start the lister, one time. Set a time limit where you deploy it, such as
+   `activeDeadlineSeconds` on a Kubernetes Job, because the lister can wait
+   without limit for a feed that does not answer.
+2. Start the workers. A worker waits for the lister to write its first object at
+   the location. It is not ready on `/readyz` during this wait, and it fails
+   after one `settling_window`, which is 5 minutes by default.
+3. Wait for the lister to exit with code 0, and for each worker to exit.
+
+On Kafka, build the lister's feed with the
+[publish-only handle](../../feeds/kafka/README.mdx#a-publish-only-handle). On a
+host that also runs a worker, set `admin.listen` to `none` for the lister. If
+you do not, both processes use the same address.
+
+A worker can exit as soon as one `settling_window` passes with nothing left to
+read. The lister must have finished, no worker can hold a unit, and the
+dead-letter destination must be empty. A worker that you stop before that also
+exits with code 0, and one `info` line in its log says that the job did not end.
+
+:::danger Keys can be left unread
+- **Run one lister for each location.** If two run at the same time, the first
+  to finish can end the job while units of the other are still on their way.
+  Those units stay unread. Two listers at two locations publish every object
+  twice.
+- **On Kafka, start the lister first.** A worker that waits for the lister
+  spends delivery attempts. If it waits for a long time, the first units of each
+  partition can move to the dead-letter topic
+  [without a read](../../feeds/kafka/README.mdx#counting-deliveries).
+- **Keep units for longer than the job.** If the feed's retention deletes a unit
+  before a worker reads it, the job can end as complete.
+- **On Kafka, do not trust a completed job if a broker was cut off from its
+  cluster.** The job can end as complete with units unread or dead-lettered. See
+  [A broker cut off from its cluster](../../feeds/kafka/README.mdx#a-broker-cut-off-from-its-cluster).
+:::
+
+The lister lists the prefix one time. To read objects that arrive later, use
+[bucket notifications](bucket-notifications.mdx) on another feed.
+
+## Continue after a failure
+
+### The lister failed
+
+Start it again with the same location. It continues after its last checkpoint,
+which it writes about every 1,000 keys. The units after that checkpoint are
+published again, so their records repeat.
+
+The lister keeps no checkpoint for a `file://` source or an S3 directory bucket.
+It lists the whole prefix again.
+
+### A worker failed
+
+Start it again. The feed gives its units to a worker again, and their records
+repeat.
+
+### The job stalled
+
+A job is stalled when the dead-letter destination holds a unit at the end. Each
+worker then fails with `bounded feed job stalled:`. To finish the job:
+
+1. Find the cause. Each failed object has a `WARN` line in the log with its key
+   and a `reason`, which [Troubleshooting](README.mdx#troubleshooting) explains.
+2. Fix it. If the fix changes `url`, `compression`, `split_target_bytes` or the
+   framer's delimiter, start a new job with a new feed and a new location, and
+   stop here. The new job reads the whole prefix.
+3. Create a new feed with its own dead-letter destination.
+4. Copy the dead-lettered units into the new feed, before you start the lister.
+   A unit that arrives late can stay unread. The
+   [SQS feed](../../feeds/sqs/README.mdx#redriving-dead-lettered-units) and
+   [Kafka feed](../../feeds/kafka/README.mdx#copying-dead-lettered-units-back)
+   pages show how.
+5. Start the lister and the workers with the new feed and the same location.
+
+Some units fail again in every run:
+
+- **The object changed after it was listed** (`etag_drift`). Do not copy its
+  unit. Put the object under another prefix and read it with a new job.
+- **The source cannot read the key** (see [Limits](README.mdx#limits)). The
+  lister can publish the object again in each run. Give the object another key.
+
+### Start again from the beginning
+
+Stop every process of the job. Delete everything under the location, and use a
+new feed.
+
+:::danger The checkpoint makes a new run skip keys
+A lister never reads the keys up to the checkpoint at its location. The job then
+misses these objects:
+
+- An object added since the last run, if its key lists before the checkpoint.
+- Every object up to the checkpoint, if the feed lost its units. This occurs
+  after you purge the queue, or when you use a new queue or topic without the
+  units of the old one.
+- Any object, if the store changed the order in which it lists keys, for example
+  after an upgrade.
+
+To read them, delete the object named `checkpoint` at the location while no
+lister runs. The next run lists the whole prefix.
+:::
+
+## Supported stores
+
+| Store | Notes |
+|---|---|
+| AWS S3 | A general-purpose bucket supports resume. A directory bucket does not. |
+| RustFS, Ceph RGW | CI checks resume. A second lister with other settings is refused, even if both start together. |
+| Garage | CI checks resume. Garage accepts two listers that start together with different settings, so start one at a time. |
+| SeaweedFS | Not supported. Resume skips keys, and a listing can end early. |
+
+## Troubleshooting
+
+| Error or symptom | Cause | Solution |
+|---|---|---|
+| `none appeared within …` | The lister did not start, or it uses another location. | Start the lister, or correct `location`. |
+| `no read succeeded within …` | The worker could not read the location. | Read the end of the message, which has the last error of the store. |
+| `the job's fingerprint is … and this instance's is …` | The process has another `url`, `compression`, `split_target_bytes` or delimiter, or another version of Spate can have written the location. | Use the same configuration and version everywhere, or give the job a new location. |
+| ``on AWS S3 an absent object reads as 403 without `s3:ListBucket` on its bucket`` | The role cannot list the location's bucket. | Add `s3:ListBucket` on that bucket. |
+| `sits at or under the source's prefix` | The source would read the job's own state. | Move the location outside the source's prefix. |
+| `the store client has conditional put turned off` | The store sets `aws_conditional_put: disabled`. | Remove that option. |
+| `which is not a key under the listing prefix` | The object `checkpoint` does not belong to this job. | Delete it. The lister then lists the whole prefix. |
+| `bounded feed job stalled:` | Units are in the dead-letter destination. | See [The job stalled](#the-job-stalled). |
+| `publishing unit … for …`, and the lister fails | The feed refused the unit, or rejected it five times. | Fix the error of the feed at the end of the message, and start the lister again. |
+| The workers do not exit | A unit is still held, or something else publishes to the feed. | Make sure that the lister finished, and that no notification goes to the feed. |
+
+## Related
+
+- [S3 source](README.mdx) — settings, authentication, delivery and metrics.
+- [Work feed](../../../02-concepts/09-work-feed.mdx) — how units are delivered
+  again and dead-lettered.
+- [Scaling out](../../../05-deployment/scaling-out.mdx) — how to deploy the
+  lister and the workers.

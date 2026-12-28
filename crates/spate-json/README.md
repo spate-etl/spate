@@ -180,7 +180,7 @@ their labels.
   — the JSON framer factory wired into the S3 source over a staged local
   directory
   (`cargo run -p spate --features s3,json --example s3_backfill`).
-- [Decoding records](https://spate.kainth.dev/docs/user/connectors/sources/s3#decoding-records)
+- [Framing](https://spate.kainth.dev/docs/user/connectors/sources/s3#framing)
   — how the S3 source runs a format's framer.
 - [Examples index](https://github.com/spate-etl/spate/blob/main/crates/spate/examples/README.md)
   — every example, with the features and infrastructure each needs.

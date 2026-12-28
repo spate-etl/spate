@@ -61,7 +61,8 @@ GitHub release body links it.
 ## Tags
 
 An engineering post, on how something was built, measured or fixed, takes
-`tags: [engineering]`. Every tag is declared in `tags.yml`, and the build fails
+`tags: [engineering]`. The homepage lists the three newest posts with that tag.
+Every tag is declared in `tags.yml`, and the build fails
 on a tag that is not, so a new tag goes into `tags.yml` first.
 
 ## Snippets and charts

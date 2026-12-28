@@ -1,5 +1,5 @@
-/* The marketing shell: the site navbar and footer, the containers and the
- * motion primitives every marketing page shares. Colours come from brand.css. */
+/* The marketing shell: the site navbar and footer, and the containers and
+ * parts the marketing pages share. Colours come from brand.css. */
 
 :root {
   /* The frame every page sits in: the navbar's inner width and the docs
@@ -335,19 +335,47 @@ html.docs-wrapper .main-wrapper > div {
   }
 }
 
-/* Motion ------------------------------------------------------------------ */
+/* Shared parts ------------------------------------------------------------- */
 
-@media (prefers-reduced-motion: no-preference) {
-  html[data-motion] .reveal {
-    opacity: 0;
-    transform: translateY(14px);
-    transition: opacity 0.6s ease, transform 0.6s ease;
-  }
+.site-lead {
+  margin: 0;
+  font-size: 1.15rem;
+  line-height: 1.55;
+  color: var(--spate-muted);
+}
 
-  html[data-motion] .reveal.is-in {
-    opacity: 1;
-    transform: none;
-  }
+.site-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  height: 3rem;
+  padding: 0 1.4rem;
+  border-radius: var(--ifm-global-radius);
+  font-weight: 600;
+  font-size: 1rem;
+  text-decoration: none;
+  transition: transform 0.15s ease, border-color 0.15s ease;
+}
+
+.site-btn--primary {
+  background: var(--spate-ink);
+  color: var(--spate-bg);
+}
+
+.site-btn--primary:hover {
+  color: var(--spate-bg);
+  transform: translateY(-1px);
+}
+
+.site-btn--ghost {
+  background: transparent;
+  border: 1px solid var(--spate-control);
+  color: var(--spate-ink);
+}
+
+.site-btn--ghost:hover {
+  border-color: var(--spate-ink);
+  color: var(--spate-ink);
 }
 
 /* Connectors page --------------------------------------------------------- */

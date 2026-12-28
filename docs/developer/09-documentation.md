@@ -408,7 +408,7 @@ A page that needs two stretches wants two fences, with the sentence that belongs
 ### Say once where the code comes from
 
 The build names a fence after its source, by the rule that [labels a `repo:` link](#link-a-repository-file-with-repo).
-Write a `title="…"` only when it says more than that name, as `memory_pipeline.rs · excerpt` does on the homepage.
+Write a `title="…"` only when it says more than that name.
 Say once in prose where the source is and how to run it.
 That sentence carries a `repo:` link, so a reader who wants the whole program can open it.
 
@@ -545,7 +545,7 @@ Guidance on how to use a connector belongs on the connector's page.
 
 The homepage, the Connectors page, the benchmarks landing page, the brand page and the blog live under `website/src/pages/`, `website/src/components/` and `website/blog/`.
 They belong to no Diátaxis quadrant.
-Neither the vendor-neutral rule nor the impersonal voice governs them, because the homepage and the Connectors page name the connectors Spate ships and the pipeline the benchmark measured, and a blog post is one person writing.
+Neither the vendor-neutral rule nor the impersonal voice governs them, because the homepage and the Connectors page name the connectors Spate ships and the systems a recorded run or the benchmark used, and a blog post is one person writing.
 
 [Write plain sentences](08-code-and-comments.md#write-plain-sentences), [Write the page](#write-the-page), [Add a code example](#add-a-code-example) and [Name the destination in the link text](#name-the-destination-in-the-link-text) hold for them otherwise.
 Among those rules are the present tense, American English, sentence-case headings, and a figure that carries how it was established.

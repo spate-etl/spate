@@ -1,17 +1,11 @@
 import Link from '@docusaurus/Link';
 import React, {useRef, useState} from 'react';
 
-import {CONNECTORS, linkOf, statusOf, TRACKER, type Role, type Status} from '../../data/connectors';
+import {CONNECTORS, linkOf, statusOf, TRACKER, type Status} from '../../data/connectors';
 import {githubUrl} from '../../repoUrl';
 import {useRelease} from '../../toolchain';
+import {GROUPS} from './groups';
 import {LABEL, resultLine, select, STATUSES, type Row} from './filter';
-
-const GROUPS: {role: Role; id: string; title: string; lead: string}[] = [
-  {role: 'source', id: 'sources', title: 'Sources', lead: 'Where records come from.'},
-  {role: 'sink', id: 'sinks', title: 'Sinks', lead: 'Where records are written.'},
-  {role: 'work queue', id: 'work-queues', title: 'Work queues', lead: 'Hand files to workers, for the S3 source. The docs call them feeds.'},
-  {role: 'format', id: 'formats', title: 'Formats', lead: 'How records are decoded and encoded.'},
-];
 
 const issueUrl = (n: number) => `${githubUrl}/issues/${n}`;
 

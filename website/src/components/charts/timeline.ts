@@ -13,6 +13,8 @@ export type Run = {
   length: number;
   /** The largest value the axis must reach. Charts meant to be compared share one. */
   max: number;
+  /** The rows kept for event labels, at least one for each event. Charts meant to be compared share this too. */
+  labelRows: number;
   events: {at: number; what: string}[];
 } & ({line: {at: number; value: number}[]} | {batches: Batch[]});
 
@@ -68,14 +70,15 @@ function near(a: Label, b: Rect): boolean {
  * the top, so events a moment apart keep their labels apart. A label stands right of its line, or
  * left of it where the right has no room.
  *
- * Throws when a label does not fit, or would touch a bar or another event's line.
+ * Throws when there are more events than label rows, or when a label does not fit or would touch a
+ * bar or another event's line.
  */
 export function timeline(run: Run, width: number, axisText: string): Timeline {
   const scale = niceScale(run.max, 3);
   const left = M + Math.max(...scale.ticks.map((t) => textW(short(t)))) + S2;
   // Room for half of the label under the end of the axis.
   const right = width - M - textW(`${Math.round(run.length / 1000)} s`) / 2;
-  const top = M + LINE_BOX + GAP + run.events.length * ROW + S1;
+  const top = M + LINE_BOX + GAP + run.labelRows * ROW + S1;
   const base = top + PLOT_H;
   const x = (ms: number) => left + (ms / run.length) * (right - left);
   const y = (v: number) => base - (v / scale.top) * PLOT_H;
@@ -83,6 +86,7 @@ export function timeline(run: Run, width: number, axisText: string): Timeline {
     throw new Error(`a ${width}-unit chart is too narrow for ${what}`);
   };
 
+  if (run.events.length > run.labelRows) throw new Error(`${run.events.length} events do not fit in ${run.labelRows} rows`);
   const axisLabel = label(axisText, M, M + ASCENT, 'start');
   if (labelBox(axisLabel).x1 > width - M) refuse(`the axis label ${axisText}`);
 

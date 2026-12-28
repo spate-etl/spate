@@ -1,388 +1,351 @@
 import Link from '@docusaurus/Link';
+import {usePluginData} from '@docusaurus/useGlobalData';
 import CodeBlock from '@theme/CodeBlock';
 import MDXContent from '@theme/MDXContent';
-import clsx from 'clsx';
-import React, {useState} from 'react';
+import React from 'react';
 
-import {readyIn} from '../../data/connectors';
-import {faq} from '../../data/faq';
+import type {Role} from '../../data/connectors';
+import Transform from '../../pages/_home/transform.mdx';
 import {githubUrl} from '../../repoUrl';
-import {useRelease, useToolchain} from '../../toolchain';
-import Taste from '../../pages/_home/taste.mdx';
-import {useReveal} from '../motion/useReveal';
-import HeroBenchmark from './HeroBenchmark';
-import Incident from './Incident';
-import Pipeline from './Pipeline';
-import Responsibilities from './Responsibilities';
+import {useRelease, useReleased, useToolchain} from '../../toolchain';
+import {specOf} from '../Results/columns';
+import {laneRank, PRIMARY, type Entrant, type Env, type Row} from '../Results/data';
+import {fmt} from '../Results/format';
+import {headlineLanes, vendorLane} from '../benchmarks/headline';
+import {RecordedRun} from '../charts/RecordedRun';
+import Band from './Band';
+import {roleRows} from './rows';
 
-/** The heading takes `${id}-title`, which the enclosing section names in `aria-labelledby`. */
-function SectionHead({
-  id,
-  eyebrow,
-  title,
-  lead,
-}: {
-  id: string;
-  eyebrow?: string;
-  title: string;
-  lead?: React.ReactNode;
-}) {
+const DOCS = '/docs/user';
+
+/** `2026-12-14` as `December 14, 2026`. */
+const longDate = (day: string) =>
+  new Date(`${day}T00:00:00Z`).toLocaleDateString('en-US', {timeZone: 'UTC', year: 'numeric', month: 'long', day: 'numeric'});
+
+export function Delivery(): React.JSX.Element {
   return (
-    <>
-      {eyebrow && <span className="home-eyebrow">{eyebrow}</span>}
-      <h2 id={`${id}-title`} className="home-h2">
-        {title}
-      </h2>
-      {lead && <p className="home-lead">{lead}</p>}
-    </>
+    <Band
+      id="delivery"
+      ground="flood"
+      title="A record counts as done once it is written"
+      lead={
+        <p>
+          After a crash, some records can arrive twice, so give the destination a way to drop duplicates.{' '}
+          <Link to={`${DOCS}/concepts/delivery-guarantees`}>What at-least-once covers</Link>
+        </p>
+      }
+    />
   );
 }
 
-function SplitSection({
-  id,
-  eyebrow,
-  title,
-  lead,
-  aside,
-  children,
-}: {
-  id: string;
-  eyebrow?: string;
-  title: string;
-  lead?: React.ReactNode;
-  aside?: React.ReactNode;
-  children: React.ReactNode;
-}) {
-  const ref = useReveal<HTMLElement>();
+function Ends({title, names}: {title: string; names: string[]}): React.JSX.Element {
   return (
-    <section id={id} ref={ref} className="home-section reveal" aria-labelledby={`${id}-title`}>
-      <div className="site-container home-split">
-        <div className="home-split__aside">
-          <SectionHead id={id} eyebrow={eyebrow} title={title} lead={lead} />
-          {aside}
-        </div>
-        <div className="home-split__code">{children}</div>
-      </div>
-    </section>
-  );
-}
-
-export const HEADLINE = 'Write the transform. Spate owns delivery.';
-export const SUBLINE =
-  'At-least-once streaming ETL for Rust. Transformations are ordinary functions compiled into one loop. Delivery, backpressure, checkpointing and drain belong to the framework, and each property is numbered and tested.';
-// The hero line runs past what a search result shows, so the page
-// description is a shorter one.
-export const META_DESCRIPTION =
-  'At-least-once streaming ETL for Rust. Transformations are ordinary functions; delivery, backpressure, checkpointing and drain belong to the framework.';
-
-function Section({
-  id,
-  eyebrow,
-  title,
-  lead,
-  children,
-  className,
-  center,
-}: {
-  id: string;
-  eyebrow?: string;
-  title: string;
-  lead?: React.ReactNode;
-  children: React.ReactNode;
-  className?: string;
-  center?: boolean;
-}) {
-  const ref = useReveal<HTMLElement>();
-  return (
-    <section id={id} ref={ref} className={clsx('home-section reveal', className)} aria-labelledby={`${id}-title`}>
-      <div className="site-container">
-        <div className={clsx('home-section__head', center && 'home-section__head--center')}>
-          <SectionHead id={id} eyebrow={eyebrow} title={title} lead={lead} />
-        </div>
-        {children}
-      </div>
-    </section>
-  );
-}
-
-const QUICKSTART = '/docs/user/getting-started/quickstart/';
-const INSTALL_COMMAND = 'cargo add spate --features kafka,clickhouse,avro';
-
-function InstallCommand(): React.JSX.Element {
-  const [status, setStatus] = useState('');
-  const [copying, setCopying] = useState(false);
-  async function copy() {
-    setStatus('');
-    setCopying(true);
-    try {
-      await navigator.clipboard.writeText(INSTALL_COMMAND);
-      setStatus('Command copied.');
-    } catch {
-      setStatus('Could not copy. Select and copy the command above.');
-    } finally {
-      setCopying(false);
-    }
-  }
-  return (
-    <div className="home-install">
-      <p className="home-muted">Add Spate to an existing Cargo project</p>
-      <div className="home-install__row">
-        <code className="home-cmd"><span aria-hidden="true">$ </span>{INSTALL_COMMAND}</code>
-        <button type="button" className="home-btn home-btn--ghost" onClick={copy}
-          disabled={copying} aria-label="Copy installation command">Copy</button>
-      </div>
-      <p className="home-install__status" role="status" aria-live="polite" aria-atomic="true">{status}</p>
+    <div className="home-swap__end">
+      <h3>{title}</h3>
+      <ul>
+        {names.map((n) => (
+          <li key={n}>
+            <code>{n}</code>
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }
 
-export function Hero(): React.JSX.Element {
+export function Swap(): React.JSX.Element {
   return (
-    <section className="home-hero" aria-labelledby="hero-title">
-      <div className="home-hero__substrate" aria-hidden="true" />
-      <div className="site-container home-hero__grid">
-        <div className="home-hero__copy">
-          <span className="home-eyebrow">spate /speɪt/ · a river in sudden flood</span>
-          <h1 id="hero-title" className="home-h1">
-            Write the transform.
-            <br />
-            Spate owns delivery.
-          </h1>
-          <p className="home-lead home-hero__lead">{SUBLINE}</p>
-          <p className="home-hero__workflow">
-            <Link to="/docs/user/getting-started/first-pipeline/">
-              Kafka → Avro transforms in Rust → ClickHouse
-            </Link>
-          </p>
-          <div className="home-ctas">
-            <Link className="home-btn home-btn--primary" to="/docs/user/getting-started/">
-              Get started
-            </Link>
-            <Link className="home-btn home-btn--ghost" to="/benchmarks/">
-              Read the benchmarks
-            </Link>
-          </div>
-          <InstallCommand />
+    <Band
+      id="transform"
+      ground="dark"
+      title="Change the ends and keep the transform"
+      lead={
+        <p>
+          Your transform is ordinary Rust and names no connector. The engine names none either, so a connector you write plugs in the
+          same way as ours.
+        </p>
+      }>
+      <div className="home-swap">
+        <Ends title="Pick a source" names={['KafkaSource', 'S3Source', 'impl Source']} />
+        <div className="home-swap__code">
+          <h3>Write the transform</h3>
+          <MDXContent>
+            <Transform />
+          </MDXContent>
         </div>
-        <HeroBenchmark />
+        <Ends title="Pick a sink" names={['ClickHouseSink', 'KafkaSink', 'impl ShardWriter']} />
       </div>
-    </section>
+      <p>
+        The transform is from <Link href={`${githubUrl}/blob/main/crates/spate/examples/s3_backfill.rs`}>an S3 backfill</Link> that runs
+        with nothing installed. <Link href={`${githubUrl}/tree/main/crates/spate/examples`}>Read complete pipelines</Link>
+      </p>
+    </Band>
   );
 }
 
-const DESIGN_CHOICES: Array<[string, string]> = [
-  [
-    'Compile the operators',
-    'Map and filter compose through concrete Rust types. The compiler can inline calls between operators, avoiding a virtual dispatch step at each operator.',
-  ],
-  [
-    'Borrow record fields',
-    'Borrowing decoders let records refer to the source buffer through the chain, avoiding an owned copy of every field. Codecs and user transforms can still allocate.',
-  ],
-  [
-    'Keep CPU work together',
-    'A pipeline thread decodes, transforms and encodes each payload. Records stay on that thread until encoding; a shared I/O runtime handles sink writes.',
-  ],
-  [
-    'Write in batches',
-    'Sink workers combine encoded chunks using row, byte and time thresholds. Each sink write carries a batch, spreading the call overhead across its records.',
-  ],
+/** The trait a connector of each role implements, and the guide to writing one. */
+const OWN: Record<Role, {name: string; guide: string}> = {
+  source: {name: 'Source', guide: 'custom-source'},
+  sink: {name: 'ShardWriter', guide: 'custom-sink'},
+  'work queue': {name: 'Feed', guide: 'custom-feed'},
+  format: {name: 'Deserializer', guide: 'custom-deserializer'},
+};
+
+const COLUMNS = ['Role', 'Ready now', 'Planned', 'Write your own with'];
+
+// The stylesheet stacks both tables on a narrow page, which takes a table's role from its parts in
+// some browsers, so each part states its own.
+export function Connect(): React.JSX.Element {
+  const rows = roleRows(useRelease());
+  return (
+    <Band
+      id="connectors"
+      title="Connect what you already run"
+      lead={
+        <p>
+          Each connector crate is a Cargo feature, off by default. Planned ones have a release milestone but no date yet.{' '}
+          <Link to="/connectors">See the full list or suggest one</Link>
+        </p>
+      }>
+      <table className="home-table home-table--connect" role="table" aria-labelledby="connectors-title">
+        <thead role="rowgroup">
+          <tr role="row">
+            {COLUMNS.map((c) => (
+              <th key={c} scope="col" role="columnheader">
+                {c}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody role="rowgroup">
+          {rows.map(({role, title, ready, planned}) => (
+            <tr key={role} role="row">
+              <th scope="row" role="rowheader">
+                {title}
+              </th>
+              <td role="cell" data-label={COLUMNS[1]}>
+                <ul>
+                  {ready.map((c) => (
+                    <li key={c.name}>
+                      <Link to={c.docs} aria-label={`${c.name}, ${role}`}>
+                        {c.name}
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+              </td>
+              <td role="cell" data-label={COLUMNS[2]}>
+                <ul className="home-list--run">
+                  {planned.map((name) => (
+                    <li key={name}>{name}</li>
+                  ))}
+                </ul>
+              </td>
+              <td role="cell" data-label={COLUMNS[3]}>
+                <Link to={`${DOCS}/extending/${OWN[role].guide}`}>
+                  <code>{OWN[role].name}</code>
+                </Link>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </Band>
+  );
+}
+
+const FAILURES: {when: string; then: string; link: string; to: string}[] = [
+  {
+    when: 'The destination slows down or stops',
+    then: 'Queues fill to a fixed limit and the source pauses. Spate keeps polling, so a broker keeps the consumer in its group.',
+    link: 'Backpressure',
+    to: '/concepts/backpressure',
+  },
+  {
+    when: 'A record fails to decode or transform',
+    then: 'You choose per step: skip it and count it in a metric, or stop the pipeline.',
+    link: 'Error policies',
+    to: '/concepts/error-handling',
+  },
+  {
+    when: 'The process is killed',
+    then: 'The next one starts from the last saved position. Records written since then are sent again.',
+    link: 'Delivery guarantees',
+    to: '/concepts/delivery-guarantees',
+  },
+  {
+    when: 'Work moves to another instance',
+    then: 'Only confirmed records count as done, so the next instance picks up the rest.',
+    link: 'Scaling out',
+    to: '/deployment/scaling-out',
+  },
+  {
+    when: 'The host asks it to stop',
+    then: 'Reading stops, open batches are written and progress is saved, within a time limit you set. Work that is not finished by then is read again.',
+    link: 'Graceful shutdown',
+    to: '/guides/graceful-shutdown',
+  },
 ];
 
-export function WhyFast(): React.JSX.Element {
+export function Failures(): React.JSX.Element {
   return (
-    <Section
-      id="why-fast"
-      center
-      eyebrow="Performance by design"
-      title="Why is Spate fast?"
-      lead="Your transforms compile into the pipeline. Operators compose into one chain, records can borrow their input data, and sink writes are batched.">
-      <div id="how" className="home-how__art">
-        <Pipeline className="pipeline" />
-      </div>
-      <ul className="home-stages">
-        {DESIGN_CHOICES.map(([name, body]) => (
-          <li key={name} className="home-stage">
-            <div className="home-stage__head">
-              <span className="home-stage__dot" aria-hidden="true" />
-              <span className="home-stage__name">{name}</span>
-            </div>
-            <p>{body}</p>
-          </li>
-        ))}
-      </ul>
-      <p className="home-performance__links">
-        The <Link to="/docs/user/concepts/architecture/">architecture guide</Link> explains the execution
-        model. The <Link to="/benchmarks/">benchmarks</Link> measure the complete pipeline on the published workload.
-      </p>
-    </Section>
-  );
-}
-
-export function Delivery(): React.JSX.Element {
-  return (
-    <Section
-      id="delivery"
-      center
-      eyebrow="Delivery under pressure"
-      title="Backpressure, errors and shutdown have defined outcomes."
-      lead="When sink queues fill, source lanes pause while polling continues. Record errors follow an explicit Skip or Fail policy. Shutdown drains until completion or a configured deadline, committing only acknowledged data.">
-      <Responsibilities />
-      <Incident />
-      <p className="home-delivery__links">
-        See the <Link to="/docs/user/concepts/delivery-guarantees/">delivery guarantees</Link> and{' '}
-        <Link to="/docs/developer/invariants">numbered invariants</Link> for the contract.
-      </p>
-    </Section>
-  );
-}
-
-export function Code(): React.JSX.Element {
-  return (
-    <SplitSection
-      id="taste"
-      eyebrow="A taste"
-      title="Operators are closures. The chain is one loop."
-      lead={
-        <>
-          The example splits comma-separated input into fields. Each <code>word</code> is a{' '}
-          <code>Vec&lt;u8&gt;</code> containing one field’s bytes.
-        </>
-      }
-      aside={
-        <>
-          <p>
-            The filter removes empty fields. The map uppercases each remaining field.
-            The excerpt shows those two steps.
-          </p>
-          <p>
-            An operator a closure cannot express is a type that implements <code>Stage</code>.
-            The type compiles into the same loop. See the custom operators guide to{' '}
-            <Link to="/docs/user/extending/custom-operators/#write-an-operator-as-a-stage">
-              write an operator as a <code>Stage</code>
-            </Link>
-            .
-          </p>
-          <p>
-            See the{' '}
-            <Link href={`${githubUrl}/blob/main/crates/spate/examples/memory_pipeline.rs`}>
-              complete program
-            </Link>{' '}
-            for the source, sink and pipeline setup.
-          </p>
-          <Link className="home-btn home-btn--primary" to={QUICKSTART}>
-            Run the in-memory example
-          </Link>
-        </>
-      }>
-      <MDXContent>
-        <Taste />
-      </MDXContent>
-      <dl className="home-example-flow">
-        <div><dt>Input</dt><dd><code>delta,,epsilon</code></dd></div>
+    <Band
+      id="failures"
+      ground="raised"
+      title="What happens when something breaks"
+      lead={<p>Two more recorded runs of the same pipeline. Each bar is one batch, at the moment it reached the destination.</p>}>
+      <div className="home-runs">
         <div>
-          <dt><code>word</code> values</dt>
-          <dd><code>b"delta"</code>, <code>b""</code> (empty), <code>b"epsilon"</code></dd>
+          <h3>The process is killed</h3>
+          <RecordedRun scenario="kill" />
         </div>
-        <div><dt>Output</dt><dd><code>DELTA</code>, <code>EPSILON</code></dd></div>
-      </dl>
-    </SplitSection>
+        <div>
+          <h3>The host asks it to stop</h3>
+          <RecordedRun scenario="stop" />
+        </div>
+      </div>
+      <table className="home-table home-table--failures" role="table" aria-labelledby="failures-title">
+        <thead role="rowgroup">
+          <tr role="row">
+            {['When this happens', 'Spate does this', 'Details'].map((c) => (
+              <th key={c} scope="col" role="columnheader">
+                {c}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody role="rowgroup">
+          {FAILURES.map(({when, then, link, to}) => (
+            <tr key={when} role="row">
+              <th scope="row" role="rowheader">
+                {when}
+              </th>
+              <td role="cell">{then}</td>
+              <td role="cell">
+                <Link to={`${DOCS}${to}`}>{link}</Link>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </Band>
   );
 }
 
-export function Connectors(): React.JSX.Element {
-  const release = useRelease();
+type Field = {rows: Row[]; entrants: Entrant[]; environments: Env[]; basePath: string};
+
+/** The headline configuration of each system in the benchmark's largest group. Without one of Spate's there is no section. */
+export function Speed({rows, entrants, environments, basePath}: Field): React.JSX.Element | null {
+  const lanes = headlineLanes(rows, entrants);
+  const ours = vendorLane(lanes, entrants);
+  if (!ours) return null;
+  const byId = new Map(entrants.map((e) => [e.entrant.id, e]));
+  const {order} = laneRank(lanes, byId);
+  const of = (r: Row) => r.metrics[PRIMARY];
+  const max = Math.max(...order.map((r) => of(r).value));
+  const env = environments.find((e) => e.id === ours.env_id);
+  const days = order.map((r) => new Date(r.ts_ms).toISOString().slice(0, 10)).sort();
+  const measured = [...new Set([days[0], days[days.length - 1]])].map(longDate).join(' to ');
   return (
-    <Section
-      id="connectors"
-      eyebrow="Connectors"
-      title="Compile only the connectors you use."
-      lead={
-        <>
-          Every connector crate is off by default. A pipeline that only writes to one sink never compiles the others. Finer knobs
-          are separate features, listed on <Link href="https://docs.rs/spate">docs.rs</Link> with what they pull in.
-        </>
-      }>
-      <ul className="home-grid home-grid--4">
-        {readyIn(release).map((c) => (
-          <li key={`${c.name} ${c.role}`} className="home-card">
-            <div className="home-card__head">
-              <span className="home-card__title">{c.name}</span>
-              <span className="home-mono home-muted">{c.role}</span>
-            </div>
-            <p>{c.summary}</p>
-            <div className="home-card__foot">
-              <Link to={c.docs}>Docs</Link>
-              <Link href={`https://crates.io/crates/${c.crate}`} className="home-mono">
-                {c.crate}
-              </Link>
-            </div>
-          </li>
-        ))}
-        <li className="home-card home-card--dashed">
-          <div className="home-card__head">
-            <span className="home-card__title">Yours</span>
-          </div>
-          <p>A source or sink is a small trait. Writing your own is a supported path.</p>
-          <div className="home-card__foot">
-            <Link to="/docs/user/extending/">Extending</Link>
-            <Link href={`${githubUrl}/blob/main/crates/spate/examples/custom_source_sink.rs`} className="home-mono home-connector__filename">
-              custom_source_sink.rs
-            </Link>
-          </div>
+    <Band
+      id="speed"
+      title={`Each core moves ${fmt(of(ours).value, of(ours).unit)} rows a second`}
+      lead={<p>This workload reads Avro from Kafka, transforms it and writes to ClickHouse. Spate’s author ran every system.</p>}>
+      <ol className="home-bars">
+        {order.map((r) => {
+          const e = byId.get(r.entrant);
+          return (
+            <li key={r.key} data-ours={r === ours ? '' : undefined}>
+              <span className="home-bars__name">
+                {e?.display?.short ?? e?.entrant.name ?? r.entrant} <small>{r.version ?? r.commit}</small>
+              </span>
+              <span className="home-bars__track" aria-hidden="true">
+                <span style={{width: `${((of(r).value / max) * 100).toFixed(2)}%`}} />
+              </span>
+              <span className="home-bars__value">{fmt(of(r).value, of(r).unit)}</span>
+            </li>
+          );
+        })}
+      </ol>
+      <p className="home-note">
+        {specOf(PRIMARY).label}, {of(ours).higher_is_better ? 'higher' : 'lower'} is better. {env?.host?.cores}-core {env?.host?.cpu}{' '}
+        host, {measured}. Each system uses its best allowed setup. <Link to={basePath}>See the rules and all results</Link>
+      </p>
+    </Band>
+  );
+}
+
+export function Before(): React.JSX.Element {
+  return (
+    <Band id="before" ground="raised" small title="Check these before you start">
+      <ul className="home-checks">
+        <li>
+          <h3>You run it</h3>
+          <p>Spate is a library. You build a Rust binary and deploy it yourself.</p>
+        </li>
+        <li>
+          <h3>Duplicates</h3>
+          <p>Delivery is at-least-once. No setting makes it exactly-once.</p>
+        </li>
+        <li>
+          <h3>Releases</h3>
+          <p>Spate is 0.x. A minor release can contain breaking changes.</p>
         </li>
       </ul>
-    </Section>
+    </Band>
   );
 }
 
-const PROBES = `readinessProbe:
-  httpGet: { path: /readyz, port: 9090 }
-livenessProbe:
-  httpGet: { path: /healthz, port: 9090 }
-  periodSeconds: 10
-# Above checkpoint.drain_timeout.
-terminationGracePeriodSeconds: 30`;
-
-export function Deploy(): React.JSX.Element {
+export function Posts(): React.JSX.Element {
+  const {posts} = usePluginData('recent-posts') as {posts: {title: string; permalink: string; date: string}[]};
   return (
-    <SplitSection
-      id="deploy"
-      eyebrow="Deploy anywhere"
-      title="One binary. Probes, drain and metrics come standard."
-      lead="On SIGTERM the pipeline stops consuming, flushes its chains, gives sink batches the drain timeout, commits offsets and exits. Set the grace period above the drain timeout and nothing is lost either way."
-      aside={
-        <>
-          <div className="home-chips">
-            {['Docker', 'Kubernetes', 'Prometheus', 'distroless, non-root'].map((c) => (
-              <span key={c} className="home-chip">
-                {c}
-              </span>
-            ))}
-          </div>
-          <p>
-            <Link to="/docs/user/deployment/">The deployment guide</Link> covers sizing, scaling out and
-            monitoring.
-          </p>
-        </>
+    <Band
+      id="posts"
+      title="How it was built and measured"
+      lead={
+        <p>
+          <Link to="/blog">Read the blog</Link>
+        </p>
       }>
-      <CodeBlock language="yaml">{PROBES}</CodeBlock>
-    </SplitSection>
+      <ul className="home-posts">
+        {posts.map(({title, permalink, date}) => (
+          <li key={permalink}>
+            <Link to={permalink}>{title}</Link>
+            <time dateTime={date}>{longDate(date)}</time>
+          </li>
+        ))}
+      </ul>
+    </Band>
   );
 }
 
-export function Faq(): React.JSX.Element {
-  const {msrv, edition} = useToolchain();
+const FIRST_RUN = `git clone ${githubUrl}
+cd spate
+cargo run -p spate --example memory_pipeline`;
+
+export function FirstRun(): React.JSX.Element {
+  const {msrv} = useToolchain();
+  const release = useRelease();
+  const released = useReleased();
   return (
-    <SplitSection id="faq" title="A streaming engineer asks these first.">
-      <div className="home-faq">
-        {faq(msrv, edition).map((item, i) => (
-          <details key={item.q} open={i === 0}>
-            <summary>{item.q}</summary>
-            <p>{item.a}</p>
-          </details>
-        ))}
+    <section id="first-run" className="home-band home-band--dark" data-theme="dark" aria-labelledby="first-run-title">
+      <div className="home-frame home-first">
+        <div>
+          <h2 id="first-run-title" className="home-h2">
+            Run it on your laptop
+          </h2>
+          <p>The first example runs in memory. You need Rust {msrv} and no broker.</p>
+          <p>
+            Latest release: <Link href={`${githubUrl}/blob/main/CHANGELOG.md`}>{release}</Link>, {longDate(released)}. Apache-2.0.
+          </p>
+        </div>
+        <div className="home-first__code">
+          <CodeBlock language="sh">{FIRST_RUN}</CodeBlock>
+          <p>
+            <Link to={`${DOCS}/getting-started/quickstart`}>Follow the quickstart</Link>
+          </p>
+        </div>
       </div>
-    </SplitSection>
+    </section>
   );
 }

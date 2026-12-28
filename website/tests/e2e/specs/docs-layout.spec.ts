@@ -3,6 +3,7 @@ import type {Locator, Page} from '@playwright/test';
 import {expect, test} from '../fixtures';
 import {gotoRoute, settleColorMode} from '../helpers/navigate';
 import {MISSING_ROUTE, REFLOW, VIEWPORTS} from '../helpers/routes';
+import {doubleText} from '../helpers/text';
 
 test.use({colorMode: 'light'});
 
@@ -168,10 +169,6 @@ test.describe('header with the wordmark', () => {
     expect(logo.y + logo.height).toBeLessThanOrEqual(panel.y + panel.height);
   });
 });
-
-/** Doubles the root size, with transitions off so the search box has its new width at once. */
-const doubleText = (page: Page) =>
-  page.addStyleTag({content: 'html { font-size: 200% !important; } * { transition: none !important; }'});
 
 /** WCAG 2.2 SC 1.4.4, with the root size doubled the way a browser's text size setting does. */
 for (const route of ['deliveryGuarantees', 'kafkaSource', 'metrics', 'sqsFeed', 'kafkaFeed', 'shutdown', 'home', 'connectors'] as const) {

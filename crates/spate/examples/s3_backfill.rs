@@ -32,6 +32,7 @@
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 use serde::Deserialize;
+use spate::hash::FastMap;
 use spate::json::JsonFormat;
 use spate::prelude::*;
 use spate::s3::S3Source;
@@ -45,6 +46,15 @@ use std::time::Duration;
 struct PaymentCaptured {
     order_id: u64,
     amount_cents: u64,
+    currency: String,
+}
+
+impl PaymentCaptured {
+    /// The row the sink takes: the order and its amount in US cents, at `rate`
+    /// ten-thousandths of a dollar to one unit of the payment's currency.
+    fn in_usd(self, rate: &u64) -> Vec<u8> {
+        format!("{}={}", self.order_id, self.amount_cents * rate / 10_000).into_bytes()
+    }
 }
 
 /// The `feed:` section, kept out of `format!` so the page that transcludes it
@@ -56,6 +66,9 @@ feed:
   units_held: 32
 # ANCHOR_END: feed
 "#;
+
+/// Every row but the empty payment and the one in an unknown currency.
+const EXPECTED: [&str; 4] = ["1001=19300", "1002=6031", "1003=129000", "1004=9875"];
 
 fn config_yaml(root: &std::path::Path) -> String {
     format!(
@@ -104,14 +117,23 @@ fn run_once(yaml: &str) -> Result<Vec<String>, Box<dyn std::error::Error>> {
         .sink(sink)?
         .chains(move |ctx| {
             let chunk_cfg = ctx.chunk();
+            let rates = FastMap::from_iter([("USD", 10_000), ("EUR", 12_500)]);
             // The S3 lane already frames JSON Lines (one line = one payload),
             // so the deserializer keeps the default `JsonFraming::Single`.
             // ANCHOR: deserializer
             let deser = json.serde_deserializer::<PaymentCaptured>();
             // ANCHOR_END: deserializer
             chain_owned::<PaymentCaptured, _>(deser, &ctx.pipeline, "main")
+                // ANCHOR: transform
                 .filter(|p: &PaymentCaptured| p.amount_cents > 0)
-                .map(|p: PaymentCaptured| format!("{}={}", p.order_id, p.amount_cents).into_bytes())
+                .try_map(
+                    move |p: PaymentCaptured| {
+                        let rate = rates.get(&*p.currency);
+                        rate.map(|r| p.in_usd(r)).ok_or("unknown currency")
+                    },
+                    ErrorPolicy::Skip,
+                )
+                // ANCHOR_END: transform
                 .sink(
                     TestEncoder,
                     KeyHashRouter,
@@ -149,15 +171,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     std::fs::write(
         root.path().join("data/2026-07-13.ndjson"),
         concat!(
-            "{\"order_id\":1001,\"amount_cents\":19300}\n",
-            "{\"order_id\":1002,\"amount_cents\":4825}\n",
+            "{\"order_id\":1001,\"amount_cents\":19300,\"currency\":\"USD\"}\n",
+            "{\"order_id\":1002,\"amount_cents\":4825,\"currency\":\"EUR\"}\n",
+            // Empty, so the filter drops it.
+            "{\"order_id\":1005,\"amount_cents\":0,\"currency\":\"USD\"}\n",
         ),
     )?;
     let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
     gz.write_all(
         concat!(
-            "{\"order_id\":1003,\"amount_cents\":129000}\n",
-            "{\"order_id\":1004,\"amount_cents\":7900}\n",
+            "{\"order_id\":1003,\"amount_cents\":129000,\"currency\":\"USD\"}\n",
+            "{\"order_id\":1004,\"amount_cents\":7900,\"currency\":\"EUR\"}\n",
+            // No rate for this currency, so the transform's policy skips it.
+            "{\"order_id\":1006,\"amount_cents\":500,\"currency\":\"XTS\"}\n",
         )
         .as_bytes(),
     )?;
@@ -169,7 +195,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut rows = run_once(&yaml)?;
     rows.sort();
     println!("rows written ({}): {rows:?}", rows.len());
-    assert_eq!(rows.len(), 4);
+    assert_eq!(rows, EXPECTED);
 
     println!("\n── run 2: rerun on the in-process feed ──");
     let mut rows = run_once(&yaml)?;
@@ -179,7 +205,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
          replayed the prefix; a durable feed is what resumes",
         rows.len()
     );
-    assert_eq!(rows.len(), 4);
+    assert_eq!(rows, EXPECTED);
     Ok(())
 }
 

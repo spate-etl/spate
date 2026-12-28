@@ -93,10 +93,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // `chunk:` block or the 64 KiB default.
             let chunk_cfg = ctx.chunk();
             chain_owned::<Vec<u8>, _>(TestDeserializer::split_on(b','), &ctx.pipeline, "main")
-                // ANCHOR: transform
                 .filter(|word: &Vec<u8>| !word.is_empty())
                 .map(|word: Vec<u8>| word.to_ascii_uppercase())
-                // ANCHOR_END: transform
                 .sink(
                     TestEncoder,
                     KeyHashRouter,

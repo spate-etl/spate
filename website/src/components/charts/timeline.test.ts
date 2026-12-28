@@ -10,6 +10,7 @@ const WIDTHS = [560, 360];
 const KILL: Run = {
   length: 30_000,
   max: 200_000,
+  labelRows: 3,
   events: [{at: 10_000, what: 'killed'}, {at: 12_000, what: 'restarted'}],
   batches: [
     {at: -500, rows: 150_000, repeated: 0},
@@ -73,6 +74,14 @@ for (const width of WIDTHS) {
     const l = timeline({...KILL, events, batches: []}, width, AXIS);
     assert.deepEqual(faults(l), []);
     assert.deepEqual(l.events.map((e) => e.label.anchor), ['start', 'start', 'end']);
+  });
+
+  test(`runs with the same label rows line up at ${width} units`, () => {
+    const events = [...KILL.events, {at: 12_500, what: 'ready'}];
+    const [two, three] = [timeline(KILL, width, AXIS), timeline({...KILL, events}, width, AXIS)];
+    assert.deepEqual(two.plot, three.plot);
+    assert.equal(two.height, three.height);
+    assert.throws(() => timeline({...KILL, events, labelRows: 2}, width, AXIS), /3 events do not fit in 2 rows/);
   });
 
   test(`a line at ${width} units follows its values`, () => {

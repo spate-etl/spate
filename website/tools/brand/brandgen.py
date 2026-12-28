@@ -77,6 +77,10 @@ LIGHT_EDGE = "#e65a0f"
 LIGHT_CORE = "#f16413"
 LIGHT_ACCENT = "#c04409"
 
+# The field the homepage's outage chart fills, one colour on both grounds. Text
+# on it takes `flood-ink`.
+FLOOD = {"flood": LIGHT_ACCENT, "flood-ink": "#ffffff"}
+
 # The salmon's belly. On white it is under 3:1, and it forms part of the right
 # edge. The head, the back, the fins and the tail take the body color.
 BELLY = {"light": "#e8925f", "dark": "#fff4ea"}
@@ -95,6 +99,7 @@ TOKENS = {
         "accent": LIGHT_ACCENT,
         "accent-ink": "#ffffff",
         "accent-soft": "rgba(192, 68, 9, 0.08)",
+        **FLOOD,
         "diagram-node": LIGHT_NODE,
         "diagram-edge": LIGHT_EDGE,
         "diagram-core": LIGHT_CORE,
@@ -118,6 +123,7 @@ TOKENS = {
         "accent": DARK_NODE,
         "accent-ink": DARK_BASE,
         "accent-soft": "rgba(255, 140, 74, 0.10)",
+        **FLOOD,
         "diagram-node": DARK_NODE,
         "diagram-edge": DARK_NODE,
         "diagram-core": DARK_CORE,

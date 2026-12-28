@@ -31,7 +31,8 @@ export type Recording = {
 };
 
 const count = (n: number): string => n.toLocaleString('en-US');
-const seconds = (ms: number): string => `${(ms / 1000).toFixed(1)} s`;
+/** The space does not break, so a figure keeps its unit on the line. */
+const seconds = (ms: number): string => `${(ms / 1000).toFixed(1)}\u00a0s`;
 
 /** When `what` happened. Throws when the recording has no such event. */
 function at(r: Recording, what: string): number {
@@ -40,13 +41,18 @@ function at(r: Recording, what: string): number {
   return found.at_ms;
 }
 
+/** The records that were produced and never reached the table. */
+export function lost(r: Recording): number {
+  return r.produced - r.distinct;
+}
+
 /** Where the records ended up. */
 function landed(r: Recording): string {
-  const missing = r.produced - r.distinct;
+  const missing = lost(r);
   const repeated = r.rows - r.distinct;
-  const lost = missing === 0 ? 'No record was lost' : `${count(missing)} records were lost`;
+  const gone = missing === 0 ? 'No record was lost' : `${count(missing)} records were lost`;
   const twice = repeated === 0 ? 'none was written twice' : `${count(repeated)} were written twice`;
-  return `${count(r.produced)} records were produced. ${lost}, and ${twice}.`;
+  return `${count(r.produced)} records were produced. ${gone}, and ${twice}.`;
 }
 
 /** The first batch that landed after `from`, as a time after it. */
@@ -56,7 +62,18 @@ function resumed(r: Recording, restart: number, from: number): string {
   return seconds(first[0] - from);
 }
 
-function outage(r: Recording): string {
+export type Outage = {
+  /** When the destination went down, the source paused, the destination came back and the backlog was gone. */
+  down: number;
+  paused: number;
+  back: number;
+  clear: number;
+  /** The most records that waited at the source. */
+  most: number;
+};
+
+/** The moments of an outage. Throws when the recording lacks one. */
+export function outageOf(r: Recording): Outage {
   const down = at(r, 'destination down');
   const back = at(r, 'destination back');
   const waiting = r.waiting ?? [];
@@ -65,10 +82,15 @@ function outage(r: Recording): string {
   const usual = Math.max(...waiting.filter(([t]) => t < down).map(([, n]) => n));
   const clear = waiting.find(([t, n]) => t >= back && n <= usual);
   if (!paused || !clear) throw new Error('the outage recording has no pause, or ends before the backlog clears');
+  return {down, paused: paused[0], back, clear: clear[0], most};
+}
+
+function outage(r: Recording): string {
+  const {down, paused, back, clear, most} = outageOf(r);
   return (
-    `The destination was down for ${seconds(back - down)}. The source paused ${seconds(paused[0] - down)} after it went down, ` +
+    `The destination was down for ${seconds(back - down)}. The source paused ${seconds(paused - down)} after it went down, ` +
     `and up to ${count(most)} records waited at the source. ` +
-    `The backlog was gone ${seconds(clear[0] - back)} after the destination came back.`
+    `The backlog was gone ${seconds(clear - back)} after the destination came back.`
   );
 }
 

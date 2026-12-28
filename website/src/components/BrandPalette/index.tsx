@@ -12,6 +12,8 @@ const TOKENS: Array<{name: string; role: string}> = [
   {name: 'dim', role: 'Graphic fill'},
   {name: 'grid', role: 'Background texture'},
   {name: 'accent', role: 'Data and the salmon'},
+  {name: 'flood', role: 'Homepage field'},
+  {name: 'flood-ink', role: 'Text on the field'},
   {name: 'diagram-node', role: 'Diagram: nodes'},
   {name: 'diagram-core', role: 'Diagram: core'},
   {name: 'danger', role: 'Loses data'},

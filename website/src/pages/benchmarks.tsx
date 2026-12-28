@@ -26,35 +26,35 @@ function Headline() {
   return (
     <section className="bench-hero" aria-labelledby="bench-hero-title">
       <div className="site-container">
-        <span className="home-eyebrow">
+        <span className="bench-eyebrow">
           {specOf(PRIMARY).label} · {row.approach} arm · ranked
         </span>
         <h1 id="bench-hero-title" className="bench-hero__number">
           <span className="bench-hero__value">{fmt(primary.value, primary.unit)}</span>
           <span className="bench-hero__unit">rows/s per core</span>
         </h1>
-        <p className="home-mono home-muted bench-hero__prov">
+        <p className="bench-mono bench-muted bench-hero__prov">
           {entrant.entrant.name} <span title="Run by the vendor of this benchmark">†</span> · {label} ·{' '}
-          <span className="home-chip">{row.version ?? row.commit}</span> · {row.env_id} · harness v{row.harness_version} ·
+          <span className="bench-chip">{row.version ?? row.commit}</span> · {row.env_id} · harness v{row.harness_version} ·
           corpus {row.dataset_version} · {isoDate(row.ts_ms)} · {row.reps_counted} reps
           {primary.spread !== null && ` · range ${(primary.spread * 100).toFixed(1)}%`}
         </p>
-        <p className="home-lead bench-hero__lead">{DESCRIPTION}</p>
-        <div className="home-ctas">
-          <Link className="home-btn home-btn--ghost" to={`${basePath}contract/rules`}>
+        <p className="site-lead bench-hero__lead">{DESCRIPTION}</p>
+        <div className="bench-ctas">
+          <Link className="site-btn site-btn--ghost" to={`${basePath}contract/rules`}>
             The fairness contract
           </Link>
-          <Link className="home-btn home-btn--ghost" to={`${basePath}reproduce`}>
+          <Link className="site-btn site-btn--ghost" to={`${basePath}reproduce`}>
             Reproducing this
           </Link>
         </div>
-        <div className="home-proof__tiles bench-hero__tiles">
+        <div className="bench-proof__tiles bench-hero__tiles">
           {tiles.map((id) => {
             const m = row.metrics[id];
             return (
-              <div key={id} className="home-proof__tile">
-                <span className="home-proof__value">{fmt(m.value, m.unit)}</span>
-                <span className="home-proof__label">
+              <div key={id} className="bench-proof__tile">
+                <span className="bench-proof__value">{fmt(m.value, m.unit)}</span>
+                <span className="bench-proof__label">
                   {specOf(id).label}
                   {m.spread !== null && m.n > 1 ? ` · ±${(m.spread * 50).toFixed(1)}%` : ' · no spread'}
                 </span>
@@ -82,24 +82,24 @@ function TheField() {
     <section className="bench-field" aria-labelledby="field-title">
       <div className="site-container">
         <div className="bench-field__head">
-          <h2 id="field-title" className="home-h2 home-h2--small">
+          <h2 id="field-title" className="bench-h2 bench-h2--small">
             The field
           </h2>
-          <div role="radiogroup" aria-label="Metric" className="home-tabs">
+          <div role="radiogroup" aria-label="Metric" className="bench-tabs">
             {choices.map((id) => (
               <button
                 key={id}
                 type="button"
                 role="radio"
                 aria-checked={metric === id}
-                className={metric === id ? 'home-tab home-tab--on' : 'home-tab'}
+                className={metric === id ? 'bench-tab bench-tab--on' : 'bench-tab'}
                 onClick={() => setMetric(id)}>
                 {specOf(id).label}
               </button>
             ))}
           </div>
         </div>
-        <div className="home-panel">
+        <div className="bench-panel">
           <Field rows={rows} entrants={entrants} metric={metric} basePath={basePath} />
           {attempts.length > 0 && (
             <p className="field__legend">
@@ -111,7 +111,7 @@ function TheField() {
             </p>
           )}
         </div>
-        <p className="home-lead bench-field__more">
+        <p className="site-lead bench-field__more">
           Each system name opens its profile: every arm it declared, the configuration behind each number, and
           the deviations it declared.
         </p>

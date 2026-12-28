@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {PRIMARY, type Entrant, type Row} from '../Results/data.ts';
-import {headlineLanes, vendorLane} from './benchmark.ts';
+import {headlineLanes, vendorLane} from './headline.ts';
 
 const entrant = (id: string, vendor = 'other'): Entrant => ({
   entrant: {id, vendor, name: id, status: 'active', runtime: 'native', licence: 'Apache-2.0'},

@@ -24,8 +24,17 @@ export function parseManifest(text: string): Manifest {
   };
 }
 
-/** What the workspace's Cargo.toml declares. */
-export function readManifest(): Manifest {
-  const file = path.resolve(__dirname, '..', '..', '..', 'Cargo.toml');
-  return parseManifest(fs.readFileSync(file, 'utf8'));
+/** The day `version` came out, as the changelog's heading for it gives it: YYYY-MM-DD. */
+export function releaseDate(changelog: string, version: string): string {
+  const heading = changelog.split('\n').find((line) => line.startsWith(`## [${version}]`));
+  const day = heading?.match(/ (\d{4}-\d{2}-\d{2})$/)?.[1];
+  if (!day) throw new Error(`CHANGELOG.md has no dated heading for ${version}`);
+  return day;
+}
+
+/** What the workspace's Cargo.toml declares, and when that release came out. */
+export function readManifest(): Manifest & {released: string} {
+  const read = (name: string) => fs.readFileSync(path.resolve(__dirname, '..', '..', '..', name), 'utf8');
+  const manifest = parseManifest(read('Cargo.toml'));
+  return {...manifest, released: releaseDate(read('CHANGELOG.md'), manifest.version)};
 }

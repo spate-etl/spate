@@ -11345,7 +11345,7 @@ fn start_losing_an_ack(lost: LostAck) -> (Harness, Arc<crate::clock::TestClock>)
 }
 
 /// A lane that loses the acknowledgment it issued commits nothing past the
-/// batch the pipeline never got.
+/// batch the pipeline never got. Regression for #3045.
 #[test]
 fn a_batch_whose_ack_the_lane_lost_is_not_committed() {
     for lost in [

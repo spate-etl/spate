@@ -33,8 +33,9 @@ pub enum AckStatus {
     /// Every record was durably delivered, filtered, or intentionally
     /// skipped by policy.
     Delivered = 0,
-    /// At least one record could not be delivered; the partition watermark
-    /// must not advance past this batch.
+    /// At least one record could not be delivered, no operator chain took the
+    /// batch, or its last handle dropped during a panic. The partition
+    /// watermark must not advance past this batch.
     Failed = 1,
 }
 
@@ -47,7 +48,7 @@ pub struct AckMsg {
     /// Highest source offset the batch covers (inclusive), which may hold no
     /// record. The committable position after this batch is `last_offset + 1`.
     pub last_offset: i64,
-    /// Worst status observed across the batch's records.
+    /// How the batch resolved.
     pub status: AckStatus,
 }
 
@@ -109,6 +110,11 @@ impl Drop for AckState {
         } else {
             AckStatus::Failed
         };
+        self.tx.send(AckMsg {
+            id: self.id,
+            last_offset: self.last_offset,
+            status,
+        });
         // Loom does not model the rate limiter's clock and process-wide state.
         #[cfg(not(loom))]
         if bits == 0 {
@@ -120,11 +126,6 @@ impl Drop for AckState {
                  the partition commits nothing from that batch on"
             );
         }
-        self.tx.send(AckMsg {
-            id: self.id,
-            last_offset: self.last_offset,
-            status,
-        });
     }
 }
 

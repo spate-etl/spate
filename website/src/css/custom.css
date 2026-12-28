@@ -437,6 +437,48 @@ table tr:nth-child(2n) {
   background: transparent;
 }
 
+/* Options and metrics, which `src/remark/referenceLists.ts` renders from tables. */
+.reference-list {
+  margin: 0 0 var(--ifm-leading);
+}
+
+.reference-list > div {
+  padding: 1rem 0;
+  border-top: 1px solid var(--spate-border);
+}
+
+.reference-list dt {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.25rem;
+  align-items: baseline;
+  font-weight: 400;
+}
+
+.reference-list dt > span {
+  min-width: 0;
+}
+
+.reference-list__name code {
+  padding: 0;
+  border: 0;
+  background: none;
+  font-weight: 700;
+}
+
+.reference-list code {
+  overflow-wrap: anywhere;
+}
+
+.reference-list__facts {
+  font-size: 1rem;
+  color: var(--spate-muted);
+}
+
+.reference-list dd {
+  margin: 0.375rem 0 0;
+}
+
 /* Code blocks: one dark block on both grounds, with the file name as a quiet
  * header when a fence carries one. */
 
@@ -451,16 +493,34 @@ table tr:nth-child(2n) {
 }
 
 .theme-code-block [class*='codeBlockTitle'] {
-  padding: 0.6rem 1.25rem 0.1rem;
+  display: flex;
+  align-items: center;
+  min-height: 3.25rem;
+  padding: 0.5rem 6.5rem 0 var(--ifm-pre-padding);
   border-bottom: 0;
   background: var(--prism-background-color);
   font-family: var(--ifm-font-family-monospace);
   font-size: 1rem;
   color: #e8e9ec;
+  overflow-wrap: anywhere;
 }
 
-.theme-code-block [class*='codeBlockTitle'] + div pre {
-  padding-top: 0.6rem;
+.theme-code-block [class*='codeBlockTitle'] + div pre code {
+  padding-top: 0.5rem;
+}
+
+/* A named block has a header for its buttons to sit in, so they cover no code
+ * and stay in view for a reader who cannot hover. */
+.theme-code-block:has([class*='codeBlockTitle']) [class*='codeBlockContent'] {
+  position: static;
+}
+
+.theme-code-block:has([class*='codeBlockTitle']) {
+  position: relative;
+}
+
+.theme-code-block:has([class*='codeBlockTitle']) [class*='buttonGroup_'] button {
+  opacity: 1;
 }
 
 /* The copy and wrap buttons fill with the code ground behind them, so their

@@ -54,7 +54,7 @@ client reports into what the series means. A shipped source's translation, as a
 worked reference
 ([`spate-kafka/src/source.rs`](repo:crates/spate-kafka/src/source.rs)):
 
-```rust file=crates/spate-kafka/src/source.rs region=lag title="source.rs"
+```rust file=crates/spate-kafka/src/source.rs region=lag
 ```
 
 `publish_lag` takes the handle as an argument rather than reaching for one, and
@@ -153,7 +153,7 @@ A connector claims a namespace segment of its own; a pipeline author reaches
 for `Meter::new` and the shared `spate_custom_` bucket instead. Either way you
 pass the local name and the scope supplies the prefix:
 
-```rust file=crates/spate/examples/custom_metrics.rs region=namespace title="custom_metrics.rs"
+```rust file=crates/spate/examples/custom_metrics.rs region=namespace
 ```
 
 That counter renders as one series, carrying the scope's three standard labels
@@ -212,7 +212,7 @@ closure*. The chain factory hands you a
 [`ChainCtx`](../07-reference/README.mdx); call `ctx.meter(component,
 component_type)` there (it uses the `custom` namespace):
 
-```rust file=crates/spate/examples/instrumented_operator.rs region=chain title="instrumented_operator.rs"
+```rust file=crates/spate/examples/instrumented_operator.rs region=chain
 ```
 
 The example carries on past this region to render its own exposition and assert
@@ -228,7 +228,7 @@ third-party library's own naming for instance, record it straight onto the
 and no namespace enforcement, so the collision-avoidance is yours: prefix with
 your own name, **not** `spate_` (that umbrella belongs to the `Meter`).
 
-```rust file=crates/spate/examples/custom_metrics.rs region=facade title="custom_metrics.rs"
+```rust file=crates/spate/examples/custom_metrics.rs region=facade
 ```
 
 Pre-registration and batch-boundary counting bind here exactly as they do

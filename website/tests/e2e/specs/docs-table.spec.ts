@@ -8,12 +8,12 @@ test.use({colorMode: 'light', viewport: VIEWPORTS.desktop});
 
 /**
  * Presses Tab until `target` is the active element, so the check exercises
- * real keyboard navigation rather than a direct `.focus()` call. The Kafka
- * source page's navbar, sidebar and in-page links put roughly 80 focusable
- * elements before the Metrics table; the bound leaves headroom for the page
- * growing without letting a broken tab order spin until the test timeout.
+ * real keyboard navigation rather than a direct `.focus()` call. The
+ * monitoring page's header and in-page links put 25 focusable elements before
+ * the table at phone width; the bound leaves headroom for the page growing
+ * without letting a broken tab order spin until the test timeout.
  */
-async function tabTo(page: Page, target: Locator, maxPresses = 200): Promise<void> {
+async function tabTo(page: Page, target: Locator, maxPresses = 100): Promise<void> {
   for (let i = 0; i < maxPresses; i++) {
     await page.keyboard.press('Tab');
     if (await target.evaluate((el) => el === document.activeElement)) return;
@@ -21,15 +21,16 @@ async function tabTo(page: Page, target: Locator, maxPresses = 200): Promise<voi
   throw new Error(`did not reach the target element within ${maxPresses} Tab presses`);
 }
 
-// Anchored on the Kafka source page's Metrics table, not the metrics reference:
+// Anchored on the monitoring page's "Which side binds" table at phone width.
 // axe's scrollable-region-focusable passes a scroll container that already
-// has a focusable descendant, and some rows of that reference hold a link.
-// This table's cells hold only `<code>`, and a link added to one would
-// neuter the sweep.
-test.describe('overflowing Metrics table (#396)', () => {
+// holds a focusable descendant, so the sweep in `a11y.spec.ts` needs a table
+// with no link in a cell, and both files read this one.
+test.describe('overflowing table (#396)', () => {
+  test.use({viewport: VIEWPORTS.phone});
+
   test('the wrapper overflows the docs column at this viewport', async ({page, colorMode}) => {
-    await gotoRoute(page, 'kafkaSource', colorMode);
-    const wrapper = page.locator('h2#metrics ~ [data-table-overflow]');
+    await gotoRoute(page, 'monitoring', colorMode);
+    const wrapper = page.locator('h2#which-side-binds ~ [data-table-overflow]');
     await expect(wrapper).toHaveCount(1);
     // A hard assertion, not a skip: the rest of this file only means
     // something if the table genuinely overflows here.
@@ -39,20 +40,20 @@ test.describe('overflowing Metrics table (#396)', () => {
   });
 
   test('the wrapper is a focusable, named region', async ({page, colorMode}) => {
-    await gotoRoute(page, 'kafkaSource', colorMode);
-    const wrapper = page.locator('h2#metrics ~ [data-table-overflow="true"]');
+    await gotoRoute(page, 'monitoring', colorMode);
+    const wrapper = page.locator('h2#which-side-binds ~ [data-table-overflow="true"]');
     await expect(wrapper).toHaveAttribute('tabindex', '0');
     await expect(wrapper).toHaveAttribute('role', 'region');
     // An exact match, not a pattern: a regression to `aria-labelledby`
-    // pointing at the heading computes "MetricsDirect link to Metrics" by
+    // pointing at the heading computes "Which side bindsDirect link to Which side binds" by
     // concatenating the heading's text with its hash-link's own aria-label,
-    // and a substring match like /Metrics/i would still accept that string.
-    await expect(wrapper).toHaveAccessibleName('Metrics');
+    // and a substring match like /binds/i would still accept that string.
+    await expect(wrapper).toHaveAccessibleName('Which side binds');
   });
 
   test('the table itself is not the scroll container', async ({page, colorMode}) => {
-    await gotoRoute(page, 'kafkaSource', colorMode);
-    const table = page.locator('h2#metrics ~ [data-table-overflow] table');
+    await gotoRoute(page, 'monitoring', colorMode);
+    const table = page.locator('h2#which-side-binds ~ [data-table-overflow] table');
     await expect(table).toHaveCSS('display', 'table');
     await expect
       .poll(async () => table.evaluate((el) => el.scrollWidth - el.clientWidth))
@@ -67,8 +68,8 @@ test.describe('overflowing Metrics table (#396)', () => {
   // webkit; this test covers the scrolling behaviour behind it.
   test('the wrapper scrolls when tabbed to and sent ArrowRight', async ({page, colorMode, browserName}) => {
     test.skip(browserName === 'webkit', 'WebKit does not arrow-key scroll a focused overflow container');
-    await gotoRoute(page, 'kafkaSource', colorMode);
-    const wrapper = page.locator('h2#metrics ~ [data-table-overflow="true"]');
+    await gotoRoute(page, 'monitoring', colorMode);
+    const wrapper = page.locator('h2#which-side-binds ~ [data-table-overflow="true"]');
     await tabTo(page, wrapper);
     await page.keyboard.press('ArrowRight');
     await expect.poll(async () => wrapper.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);

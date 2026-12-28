@@ -1,7 +1,7 @@
 /**
  * Routes the end-to-end suite visits. `home`, `quickstart`, `kafkaSource`,
- * `kafkaTuning`, `deliveryGuarantees`, `benchmarks`, `blog`, `brand` and
- * `privacy` are the accessibility sweep's set; `installation` is a `docs-table.spec.ts`
+ * `kafkaTuning`, `deliveryGuarantees`, `benchmarks`, `blog`, `brand`,
+ * `privacy`, `metrics`, `kafkaFeed`, `shutdown` and `monitoring` are the accessibility sweep's set; `installation` is a `docs-table.spec.ts`
  * fixture for a table that fits its column and carries no axe run of its
  * own; `clickdoomPost` is the one built page carrying an `<hr>`;
  * `architecture` and `multiSink` carry the concept figures, `releasePost03`
@@ -25,6 +25,12 @@ export const ROUTES = {
   architecture: '/docs/user/concepts/architecture',
   multiSink: '/docs/user/concepts/multi-sink',
   metrics: '/docs/user/reference/metrics',
+  monitoring: '/docs/user/deployment/monitoring',
+  kafkaSink: '/docs/user/connectors/sinks/kafka',
+  kafkaFeed: '/docs/user/connectors/feeds/kafka',
+  sqsFeed: '/docs/user/connectors/feeds/sqs',
+  assembling: '/docs/user/guides/assembling-a-pipeline',
+  shutdown: '/docs/user/guides/graceful-shutdown',
   releasePost03: '/blog/releases/0.3',
   compressionPost: '/blog/compression-on-the-pipeline-threads',
   engineeringTag: '/blog/tags/engineering',

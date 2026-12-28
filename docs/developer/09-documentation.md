@@ -316,6 +316,19 @@ Match the wording already there, and do not invent a stronger one.
 
 **Why:** a figure that cannot be placed cannot later be checked, and the same figure worded two ways on two pages is worse than either.
 
+### Let the header choose the layout
+
+A table under one of these headers renders as a list, with the name, type and default or labels on one line and the description below at full width:
+
+- `Key`, `Type`, `Default`, `Description`
+- `Metric`, `Type`, `Extra labels`, `Description`
+- `Metric`, `Type`, `Extra labels`, `As`, for a metric that mirrors another
+
+Write the header word for word, because any other header renders as a table.
+Prose around it says "listed", and never "the table".
+
+**Why:** a description squeezed into the fourth column is hard to read, and a long name makes the table scroll sideways.
+
 ### Write a default in one of three forms
 
 A Default cell takes exactly three forms, no others, on a connector page and in the appendix:
@@ -394,13 +407,12 @@ A page that needs two stretches wants two fences, with the sentence that belongs
 
 ### Say once where the code comes from
 
-A fence renders with no header, so name its source once in prose, where the sentence can also say how to run it.
+The build names a fence after its source, by the rule that [labels a `repo:` link](#link-a-repository-file-with-repo).
+Write a `title="…"` only when it says more than that name, as `memory_pipeline.rs · excerpt` does on the homepage.
+Say once in prose where the source is and how to run it.
 That sentence carries a `repo:` link, so a reader who wants the whole program can open it.
 
-**Why:** a reader who holds the published crate has no `crates/` directory to look in, so a path on every fence is repetition they cannot act on.
-
-Add `title="…"` to a single fence when it matters which source it is, usually on a page that draws on two.
-Its value is the source's file name (`memory_pipeline.rs`), and never a path.
+**Why:** the name tells a reader which file the lines came from, and it does not say where the file is or how to run it.
 
 ### Write a snippet by hand only where it is exempt
 

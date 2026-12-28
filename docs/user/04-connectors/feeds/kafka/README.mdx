@@ -42,9 +42,9 @@ KAFKA_BROKERS=localhost:9092 \
 Code that builds its pipeline without a file starts from `KafkaFeedConfig::new`,
 sets the public fields it needs, and passes the config to `KafkaFeed::connect`
 with a `KafkaStoreConfig` for the connection and the I/O runtime handle. `new`
-takes the group and the four topics in the order the table lists them. The
-config has the keys and defaults of the table under
-[Configuration](#configuration), and an `attempt_cap` field.
+takes the group and the four topics in the order
+[Configuration](#configuration) lists them. The config has the keys and defaults
+listed there, and an `attempt_cap` field.
 
 `KafkaFeed::connect` first checks the config and the store, and fails as a
 configuration error on a value either refuses. It then checks the feed's topics

@@ -208,7 +208,7 @@ defaults suit production. The one you will touch is
 `handle_signals: false` in tests and demos, where you drive shutdown
 yourself:
 
-```rust file=crates/spate/examples/memory_pipeline.rs region=options title="memory_pipeline.rs"
+```rust file=crates/spate/examples/memory_pipeline.rs region=options
 ```
 
 ## Step 6: `.run(source)` or `.into_runtime(source)`
@@ -223,7 +223,7 @@ non-generic, nameable, and storable.
   running it, for callers that need a `shutdown_handle()` before a spawned
   `run`, such as tests and embedded pipelines:
 
-```rust file=crates/spate/examples/memory_pipeline.rs region=handoff title="memory_pipeline.rs"
+```rust file=crates/spate/examples/memory_pipeline.rs region=handoff
 ```
 
 From there you drive data, trigger the shutdown and join the spawned run

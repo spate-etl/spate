@@ -108,12 +108,12 @@ deserializer:
 | `delimiter` | char | `\t` | The field delimiter: one ASCII character other than CR, LF and a backslash. |
 | `escapes` | bool | `true` | Read backslash escapes. With `false` every byte is data. See [TSV escapes](#tsv-escapes). |
 | `escaped_newlines` | bool | `false` | A backslash before a line feed puts the line feed in the field. With `false` the line feed ends the record. Needs `escapes: true`. Read only: see [Keys only reading uses](#keys-only-reading-uses). |
-| `header` | bool | `false` | As in the CSV table. |
-| `columns` | list of strings | `none` | As in the CSV table. |
-| `null_marker` | string | `\N` | As in the CSV table, without the rules on the quote and `trim`. With `escapes: true` the section also refuses a marker that ends in an odd number of backslashes. |
-| `ragged` | string | `strict` | As in the CSV table. |
-| `on_error` | string | `skip` | As in the CSV table. |
-| `empty_as` | string | `empty_string` | As in the CSV table, with the TSV default. |
+| `header` | bool | `false` | As for CSV. |
+| `columns` | list of strings | `none` | As for CSV. |
+| `null_marker` | string | `\N` | As for CSV, without the rules on the quote and `trim`. With `escapes: true` the section also refuses a marker that ends in an odd number of backslashes. |
+| `ragged` | string | `strict` | As for CSV. |
+| `on_error` | string | `skip` | As for CSV. |
+| `empty_as` | string | `empty_string` | As for CSV, with the TSV default. |
 
 `null_marker` takes a quoted string in YAML: an unquoted `NULL` or `null` is
 YAML's null, and the section refuses it.

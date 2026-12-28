@@ -33,7 +33,7 @@ JOB_LOCATION="file://$(mktemp -d)/" \
 Code that builds its pipeline without a file starts from
 `SqsFeedConfig::new(queue_url)`, sets the public fields it needs, and passes the
 config to `SqsFeed::connect` with an `SqsStoreConfig` for the connection and the
-I/O runtime handle. The config has the keys and defaults of the table under
+I/O runtime handle. The config has the keys and defaults listed under
 [Configuration](#configuration), and the store those under
 [The `sqs` store](#the-sqs-store).
 

@@ -71,6 +71,10 @@ pub(crate) struct SourceLog {
     pub(crate) finishing: BTreeSet<LaneId>,
     /// Every lane poll, with the timeout the driver passed.
     pub(crate) lane_polls: Vec<(LaneId, Duration)>,
+    /// Lanes that panic in every poll, once a hold in `held_polls` ends.
+    pub(crate) panicking_polls: BTreeSet<LaneId>,
+    /// Lanes that panic when they drop, unless their thread already unwinds.
+    pub(crate) panicking_drops: BTreeSet<LaneId>,
     /// How many times the driver asked each lane whether it has finished.
     pub(crate) finished_calls: BTreeMap<LaneId, usize>,
     /// When set, blocks one `finished()` read; see [`FinishedHook`].
@@ -475,6 +479,14 @@ impl Drop for FakeLane {
         {
             log.log.push("lane-dropped".into());
         }
+        let panics = self
+            .log
+            .lock()
+            .is_ok_and(|log| log.panicking_drops.contains(&self.id));
+        assert!(
+            !panics || std::thread::panicking(),
+            "scripted panic in a lane's drop"
+        );
     }
 }
 
@@ -509,6 +521,8 @@ impl SourceLane for FakeLane {
             let _ = reached.send(());
             let _ = go.recv();
         }
+        let panics = self.log.lock().unwrap().panicking_polls.contains(&self.id);
+        assert!(!panics, "scripted panic in a lane's poll");
         match self.batches.pop_front() {
             Some(batch) => {
                 self.current = batch;
@@ -706,6 +720,8 @@ pub(crate) enum HoldEnd {
     Fatal,
     /// The push panics.
     Panic,
+    /// The next flush panics. The pushes stay not ready.
+    PanicOnFlush,
 }
 
 pub(crate) enum ChainMode {
@@ -749,7 +765,7 @@ pub(crate) enum ChainMode {
     BlockEveryOtherFlush(AtomicBool),
     /// Take every batch, and run the hook in every flush, which then succeeds.
     OnFlush(Arc<dyn Fn() + Send + Sync>),
-    /// Panic in every flush, which runs outside the driver's batch guard.
+    /// Panic in every flush.
     PanicOnFlush,
 }
 
@@ -797,7 +813,7 @@ impl RunnableChain for FakeChain {
             ChainMode::NotReady { answers, end } => {
                 let end = *end.lock().unwrap();
                 match end {
-                    None => {
+                    None | Some(HoldEnd::PanicOnFlush) => {
                         answers.fetch_add(1, Ordering::Relaxed);
                         return PushOutcome::Blocked {
                             resume_at: from,
@@ -848,8 +864,10 @@ impl RunnableChain for FakeChain {
     fn flush(&mut self) -> PushOutcome {
         self.shared.flushes.fetch_add(1, Ordering::Relaxed);
         self.log.lock().unwrap().log.push("flush".into());
+        let hold_panics = matches!(&self.mode, ChainMode::NotReady { end, .. }
+            if matches!(*end.lock().unwrap(), Some(HoldEnd::PanicOnFlush)));
         assert!(
-            !matches!(self.mode, ChainMode::PanicOnFlush),
+            !matches!(self.mode, ChainMode::PanicOnFlush) && !hold_panics,
             "the chain panicked in a flush"
         );
         let every_other = matches!(&self.mode, ChainMode::BlockEveryOtherFlush(blocked) if !blocked.fetch_xor(true, Ordering::Relaxed));

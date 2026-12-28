@@ -910,9 +910,8 @@ impl<S: Source + 'static> PipelineRuntime<S> {
             &health,
         );
         driver_failure = driver_failure.or(failure);
-        // A driver that panicked outside the batch guard, or that did not
-        // stop, is a bug worth failing the run over, even if the drain
-        // otherwise completed.
+        // A driver that panicked as it stopped, or that did not stop, is a bug
+        // worth failing the run over, even if the drain otherwise completed.
         if let (ExitState::Completed, Some(report)) = (&state, driver_failure) {
             state = ExitState::Failed(report);
         }
@@ -1135,12 +1134,11 @@ fn driver_join_deadline(deadline: Instant) -> Instant {
 }
 
 /// Join each pipeline thread in `handles`, indexed by its position, until
-/// `clock` reads `by`, and return the first failure. A thread that panicked
-/// outside the batch guard is one. So is a thread still running at `by`, which
-/// is logged with how long ago it last beat and left running: a recent beat
-/// means it loops without taking its `Shutdown`, an old one that it is held in
-/// a call.
-fn join_drivers(
+/// `clock` reads `by`, and return the first failure. A thread that ended in
+/// a panic is one. So is a thread still running at `by`, which is logged with
+/// how long ago it last beat and left running: a recent beat means it loops
+/// without taking its `Shutdown`, an old one that it is held in a call.
+pub(super) fn join_drivers(
     handles: Vec<task::ThreadHandle<DriverExit>>,
     by: Instant,
     clock: &dyn Clock,
@@ -1150,7 +1148,7 @@ fn join_drivers(
     for (thread, handle) in handles.into_iter().enumerate() {
         let reason = match handle.join_by(by, clock) {
             Some(Ok(_)) => continue,
-            Some(Err(_)) => "pipeline thread panicked outside the batch guard".to_owned(),
+            Some(Err(_)) => "pipeline thread panicked as it stopped".to_owned(),
             None => {
                 tracing::error!(
                     thread,

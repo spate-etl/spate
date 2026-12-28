@@ -189,12 +189,49 @@ impl<L> DriverContext<L> {
 }
 
 /// Run one driver thread to completion.
+///
+/// A panic is reported to the controller as a fatal error. The thread then
+/// answers its barriers until it is told to stop, so the run does not wait out
+/// a deadline for it.
 pub(crate) fn run_driver<L: SourceLane>(ctx: DriverContext<L>) -> DriverExit {
+    let thread = ctx.params.thread;
+    let control = ctx.control.clone();
+    let events = ctx.events.clone();
+    let health = Arc::clone(&ctx.health);
+    let mut lanes: Lanes<L> = Lanes::new();
+    // Control messages received outside the drain at the top of the loop: by a
+    // park with nothing to poll, or by a hold that could not serve them. They
+    // are older than any message still in the channel, so they are served
+    // first.
+    let mut parked: VecDeque<ThreadControl<L>> = VecDeque::new();
+    let ran = std::panic::catch_unwind(AssertUnwindSafe(|| drive(ctx, &mut lanes, &mut parked)));
+    let exit = match ran {
+        Ok(exit) => exit,
+        Err(panic) => {
+            // Sent before any arrival, because the controller stops reading
+            // events once a shutdown's barrier completes.
+            let _ = events.send(DriverEvent::Fatal {
+                thread,
+                error: thread_panicked(thread, "pipeline thread", panic.as_ref()),
+            });
+            lanes.settle()
+        }
+    };
+    exit.unwrap_or_else(|| park_until_shutdown(&control, parked, lanes, &health, thread))
+}
+
+/// The driver loop. Returns `None` when the thread stops on a fatal error it
+/// has reported, with its `Shutdown` still to come.
+fn drive<L: SourceLane>(
+    ctx: DriverContext<L>,
+    lanes: &mut Lanes<L>,
+    parked: &mut VecDeque<ThreadControl<L>>,
+) -> Option<DriverExit> {
     let DriverContext {
         params,
         control,
         events,
-        mut chain,
+        chain,
         mut bp,
         budget,
         queues,
@@ -206,18 +243,13 @@ pub(crate) fn run_driver<L: SourceLane>(ctx: DriverContext<L>) -> DriverExit {
         stop_clock,
     } = ctx;
 
-    let mut lanes: Lanes<L> = Lanes::new();
+    let mut chain = GuardedChain::new(chain, params.thread);
     let mut last_data = clock.now();
     let mut flushed_since_data = false;
     let mut pause_started: Option<Stopwatch> = None;
     // Consecutive empty or failed lane polls since the last batch; a skipped
     // lane does not count.
     let mut empty_polls: usize = 0;
-    // Control messages received outside the drain at the top of the loop: by a
-    // park with nothing to poll, or by a hold that could not serve them. They
-    // are older than any message still in the channel, so they are served
-    // first.
-    let mut parked: VecDeque<ThreadControl<L>> = VecDeque::new();
 
     loop {
         health.heartbeat(params.thread);
@@ -226,8 +258,8 @@ pub(crate) fn run_driver<L: SourceLane>(ctx: DriverContext<L>) -> DriverExit {
         while let Some(msg) = parked.pop_front().or_else(|| control.try_recv().ok()) {
             let shutdown = serve(
                 msg,
-                &mut lanes,
-                chain.as_mut(),
+                lanes,
+                &mut chain,
                 &mut flushed_since_data,
                 &mut bp,
                 &budget,
@@ -237,8 +269,9 @@ pub(crate) fn run_driver<L: SourceLane>(ctx: DriverContext<L>) -> DriverExit {
                 &*stop_clock,
             );
             if let Some((barrier, deadline)) = shutdown {
+                lanes.owe(barrier, 1, Some(DriverExit::Failed));
                 flush_until(
-                    chain.as_mut(),
+                    &mut chain,
                     deadline,
                     &*stop_clock,
                     &mut bp,
@@ -248,14 +281,23 @@ pub(crate) fn run_driver<L: SourceLane>(ctx: DriverContext<L>) -> DriverExit {
                     params.thread,
                     params.blocked_retry,
                 );
-                drop(lanes);
+                lanes.queue.clear();
+                let exit = if chain.is_dropped() {
+                    DriverExit::Failed
+                } else {
+                    DriverExit::Completed
+                };
                 // Dropping the chain closes this thread's shard-queue
                 // senders; the terminal stage fails the acks of any records
                 // it still parks (its documented Drop contract).
                 drop(chain);
-                barrier.arrive();
-                return DriverExit::Completed;
+                lanes.settle();
+                return Some(exit);
             }
+        }
+
+        if chain.is_dropped() {
+            return None;
         }
 
         // 2. Backpressure transitions. Pause/resume are *requests*; only
@@ -274,9 +316,9 @@ pub(crate) fn run_driver<L: SourceLane>(ctx: DriverContext<L>) -> DriverExit {
             // Wait on the control channel, not the clock. Sleeping out the full
             // poll timeout delays every control message by up to that long,
             // including `Shutdown` and the `AddLane` handing over the next unit.
-            park_on_control(&control, &mut parked, params.poll_timeout);
+            park_on_control(&control, parked, params.poll_timeout);
             idle_flush(
-                chain.as_mut(),
+                &mut chain,
                 clock.now().saturating_duration_since(last_data),
                 &mut flushed_since_data,
                 params.idle_flush,
@@ -345,9 +387,9 @@ pub(crate) fn run_driver<L: SourceLane>(ctx: DriverContext<L>) -> DriverExit {
             lanes.skipped_streak += 1;
             if lanes.skipped_streak >= lane_count {
                 lanes.skipped_streak = 0;
-                park_on_control(&control, &mut parked, params.poll_timeout);
+                park_on_control(&control, parked, params.poll_timeout);
                 idle_flush(
-                    chain.as_mut(),
+                    &mut chain,
                     clock.now().saturating_duration_since(last_data),
                     &mut flushed_since_data,
                     params.idle_flush,
@@ -387,20 +429,20 @@ pub(crate) fn run_driver<L: SourceLane>(ctx: DriverContext<L>) -> DriverExit {
                     }
                     let mut counting = CountingBatch::new(&mut batch, params.max_records);
                     let outcome = drive_batch(
-                        chain.as_mut(),
+                        &mut chain,
                         &mut counting,
                         &mut bp,
                         &budget,
                         &queues,
                         &params,
                         &events,
-                        &mut lanes,
+                        lanes,
                         &health,
                         &bp_metrics,
                         &mut pause_started,
                         &shutdown,
                         &control,
-                        &mut parked,
+                        parked,
                         &mut flushed_since_data,
                         &*stop_clock,
                     );
@@ -423,7 +465,7 @@ pub(crate) fn run_driver<L: SourceLane>(ctx: DriverContext<L>) -> DriverExit {
                 Ok(None) => {
                     empty_polls = empty_polls.saturating_add(1);
                     idle_flush(
-                        chain.as_mut(),
+                        &mut chain,
                         clock.now().saturating_duration_since(last_data),
                         &mut flushed_since_data,
                         params.idle_flush,
@@ -465,10 +507,10 @@ pub(crate) fn run_driver<L: SourceLane>(ctx: DriverContext<L>) -> DriverExit {
         }
         lanes.put_back(lane);
         if fatal_reported {
-            // Dropping the chain closes this thread's shard-queue senders and
-            // fails any parked acks (the terminal's Drop contract).
-            drop(chain);
-            return park_until_shutdown(&control, parked, lanes, &health, params.thread);
+            // Dropping the chain on return closes this thread's shard-queue
+            // senders and fails any parked acks (the terminal's Drop
+            // contract).
+            return None;
         }
     }
 }
@@ -591,6 +633,18 @@ struct Lanes<L> {
     /// Consecutive lanes skipped as gated or finished; a full skipped pass
     /// parks on the control channel.
     skipped_streak: usize,
+    /// What the message being served still owes its barrier.
+    owed: Option<Owed>,
+}
+
+/// Arrivals a thread makes at a barrier once it has dropped the lanes they
+/// stand for.
+struct Owed {
+    barrier: DrainBarrier,
+    arrivals: usize,
+    /// How the thread ends if it panics before it arrives. `None` when it has
+    /// still to take its `Shutdown`.
+    exit: Option<DriverExit>,
 }
 
 impl<L: SourceLane> Lanes<L> {
@@ -600,7 +654,27 @@ impl<L: SourceLane> Lanes<L> {
             polled: None,
             gates: FastMap::default(),
             skipped_streak: 0,
+            owed: None,
         }
+    }
+
+    /// Record arrivals before the work that can panic, so that
+    /// [`settle`](Self::settle) can make them after one.
+    fn owe(&mut self, barrier: DrainBarrier, arrivals: usize, exit: Option<DriverExit>) {
+        self.owed = Some(Owed {
+            barrier,
+            arrivals,
+            exit,
+        });
+    }
+
+    /// Make the recorded arrivals, and return the exit recorded with them.
+    fn settle(&mut self) -> Option<DriverExit> {
+        let owed = self.owed.take()?;
+        for _ in 0..owed.arrivals {
+            owed.barrier.arrive();
+        }
+        owed.exit
     }
 
     /// Take the front lane out for its poll.
@@ -653,12 +727,13 @@ impl<L: SourceLane> Lanes<L> {
         self.queue.push_back(Box::new(lane));
     }
 
-    /// Drop the queued lanes in `named`, with the gates of partitions left
-    /// with no lane, and return how many lanes went. The polled lane and its
-    /// gate stay.
-    fn remove(&mut self, named: &[LaneId]) -> usize {
-        let before = self.queue.len();
-        self.queue.retain(|l| !named.contains(&l.id()));
+    /// Take out the queued lanes in `named`, and drop the gates of partitions
+    /// left with no lane. The polled lane and its gate stay.
+    fn remove(&mut self, named: &[LaneId]) -> VecDeque<Box<L>> {
+        let (gone, kept) = std::mem::take(&mut self.queue)
+            .into_iter()
+            .partition(|l| named.contains(&l.id()));
+        self.queue = kept;
         let (queue, polled) = (&self.queue, self.polled);
         self.gates.retain(|p, _| {
             polled.is_some_and(|(_, held)| held == *p) || queue.iter().any(|l| l.partition() == *p)
@@ -666,7 +741,7 @@ impl<L: SourceLane> Lanes<L> {
         // A streak counted against the old rotation would park the smaller one
         // before it has seen every lane.
         self.skipped_streak = 0;
-        before - self.queue.len()
+        gone
     }
 
     /// Whether `named` has the polled lane.
@@ -719,7 +794,7 @@ impl<L: SourceLane> Lanes<L> {
 fn serve<L: SourceLane>(
     msg: ThreadControl<L>,
     lanes: &mut Lanes<L>,
-    chain: &mut dyn RunnableChain,
+    chain: &mut GuardedChain,
     flushed_since_data: &mut bool,
     bp: &mut WatermarkController<SyncClock>,
     budget: &InflightBudget,
@@ -735,7 +810,12 @@ fn serve<L: SourceLane>(
             barrier,
             deadline,
         } => {
-            let stopped = lanes.remove(&stop);
+            let gone = lanes.remove(&stop);
+            let stopped = gone.len();
+            // One arrival per stopped lane; the source sized the barrier by
+            // lane count.
+            lanes.owe(barrier, stopped, None);
+            drop(gone);
             if stopped > 0 {
                 flush_until(
                     chain,
@@ -749,11 +829,7 @@ fn serve<L: SourceLane>(
                     params.blocked_retry,
                 );
             }
-            // One arrival per stopped lane; the source sized the barrier by
-            // lane count.
-            for _ in 0..stopped {
-                barrier.arrive();
-            }
+            lanes.settle();
         }
         ThreadControl::FlushNow => {
             // Push the tail out now so the acks it holds can resolve instead
@@ -773,11 +849,11 @@ fn serve<L: SourceLane>(
                 }
             }
         }
-        ThreadControl::DropLanes { lanes: drop } => {
+        ThreadControl::DropLanes { lanes: retired } => {
             // Committed-and-complete lanes are dropped without a flush; their
             // records are already sink-durable, and flushing here emits a
             // partial chunk once per completed unit.
-            lanes.remove(&drop);
+            drop(lanes.remove(&retired));
         }
         ThreadControl::Shutdown { barrier, deadline } => return Some((barrier, deadline)),
     }
@@ -791,6 +867,9 @@ fn serve<L: SourceLane>(
 /// arrival that can never come. Park here (chain already dropped, lanes
 /// released on request) until `Shutdown` arrives, then join the barrier. The
 /// messages in `parked` are served before the channel's.
+///
+/// A lane whose poll panicked is gone from the queue and still named in
+/// `lanes`, so a revocation of it is answered for too.
 fn park_until_shutdown<L: SourceLane>(
     control: &crossbeam_channel::Receiver<ThreadControl<L>>,
     mut parked: VecDeque<ThreadControl<L>>,
@@ -804,26 +883,32 @@ fn park_until_shutdown<L: SourceLane>(
             .pop_front()
             .map_or_else(|| control.recv_timeout(Duration::from_millis(50)), Ok);
         match next {
-            // A lane assigned in the fatal→shutdown race: accept and drop
-            // it; the failure is already latched, nothing polls it again.
-            Ok(ThreadControl::AddLane { lane, .. }) => drop(lane),
+            // Nothing polls the lane. It is kept because a revocation that
+            // names it waits for an arrival.
+            Ok(ThreadControl::AddLane { lane, .. }) => lanes.queue.push_back(Box::new(lane)),
             Ok(ThreadControl::StopLanes {
                 lanes: stop,
                 barrier,
                 ..
             }) => {
-                let stopped = lanes.remove(&stop);
+                let gone = lanes.remove(&stop);
+                let mut stopped = gone.len();
+                if lanes.names_polled(&stop) {
+                    lanes.polled = None;
+                    stopped += 1;
+                }
+                gone.into_iter().for_each(drop_guarded);
                 for _ in 0..stopped {
                     barrier.arrive();
                 }
             }
-            Ok(ThreadControl::DropLanes { lanes: drop }) => {
-                lanes.remove(&drop);
+            Ok(ThreadControl::DropLanes { lanes: retired }) => {
+                lanes.remove(&retired).into_iter().for_each(drop_guarded);
             }
             // Chain already dropped here; nothing to flush.
             Ok(ThreadControl::FlushNow) => {}
             Ok(ThreadControl::Shutdown { barrier, .. }) => {
-                drop(lanes);
+                lanes.queue.into_iter().for_each(drop_guarded);
                 barrier.arrive();
                 return DriverExit::Failed;
             }
@@ -831,6 +916,12 @@ fn park_until_shutdown<L: SourceLane>(
             Err(crossbeam_channel::RecvTimeoutError::Disconnected) => return DriverExit::Failed,
         }
     }
+}
+
+/// Drop `lane` on a thread that has reported its failure. A panic in the drop
+/// ends there, because the thread still has barriers to arrive at.
+fn drop_guarded<T>(lane: T) {
+    let _ = std::panic::catch_unwind(AssertUnwindSafe(|| drop(lane)));
 }
 
 /// Serve control messages while the polled lane's batch is held as not ready.
@@ -849,7 +940,7 @@ fn serve_during_hold<L: SourceLane>(
     control: &crossbeam_channel::Receiver<ThreadControl<L>>,
     parked: &mut VecDeque<ThreadControl<L>>,
     lanes: &mut Lanes<L>,
-    chain: &mut dyn RunnableChain,
+    chain: &mut GuardedChain,
     flushed_since_data: &mut bool,
     bp: &mut WatermarkController<SyncClock>,
     budget: &InflightBudget,
@@ -882,14 +973,87 @@ fn serve_during_hold<L: SourceLane>(
     lanes.loses_polled_partition(parked)
 }
 
-/// The error a thread stops with when its chain panics.
-fn chain_panicked(thread: usize, panic: &(dyn Any + Send)) -> FatalError {
+/// The error a thread stops with when `what` panics on it.
+fn thread_panicked(thread: usize, what: &str, panic: &(dyn Any + Send)) -> FatalError {
     FatalError {
         component: format!("driver-{thread}"),
-        reason: format!(
-            "operator chain panicked: {}",
-            crate::task::panic_text(panic)
-        ),
+        reason: format!("{what} panicked: {}", crate::task::panic_text(panic)),
+    }
+}
+
+/// A thread's operator chain, which the first call that panics drops.
+///
+/// A chain that panicked can hold rows its encoder has lost beside the
+/// acknowledgments for them. A later flush would ship the one without the
+/// other and commit past the lost rows. Dropping the chain fails those
+/// acknowledgments.
+struct GuardedChain {
+    /// The error it was dropped for, once it is.
+    chain: Result<Box<dyn RunnableChain>, FatalError>,
+    thread: usize,
+}
+
+impl GuardedChain {
+    fn new(chain: Box<dyn RunnableChain>, thread: usize) -> Self {
+        GuardedChain {
+            chain: Ok(chain),
+            thread,
+        }
+    }
+
+    fn is_dropped(&self) -> bool {
+        self.chain.is_err()
+    }
+
+    /// Push a batch. A dropped chain answers the error it was dropped for, so
+    /// the batch fails.
+    fn push_batch(&mut self, batch: &mut dyn PayloadBatch<'_>, from: usize) -> PushOutcome {
+        self.call(|chain| chain.push_batch(batch, from))
+            .unwrap_or_else(PushOutcome::Fatal)
+    }
+
+    /// Flush the chain. A dropped chain has nothing to flush, and its error is
+    /// already reported.
+    fn flush(&mut self) -> PushOutcome {
+        self.call(|chain| chain.flush())
+            .unwrap_or(PushOutcome::Done)
+    }
+
+    fn abandon_batch(&mut self) {
+        if let Ok(chain) = &mut self.chain {
+            chain.abandon_batch();
+        }
+    }
+
+    /// Run `f` on the chain, or return the error an earlier call dropped it
+    /// for.
+    fn call(
+        &mut self,
+        f: impl FnOnce(&mut dyn RunnableChain) -> PushOutcome,
+    ) -> Result<PushOutcome, FatalError> {
+        let chain = self.chain.as_deref_mut().map_err(|e| e.clone())?;
+        Ok(
+            match std::panic::catch_unwind(AssertUnwindSafe(|| f(chain))) {
+                Ok(outcome) => outcome,
+                Err(panic) => {
+                    let error = thread_panicked(self.thread, "operator chain", panic.as_ref());
+                    self.chain = Err(error.clone());
+                    PushOutcome::Fatal(error)
+                }
+            },
+        )
+    }
+}
+
+/// The acknowledgment of the batch in hand. It fails when the thread unwinds,
+/// where a plain handle would count the batch as delivered.
+struct FailOnPanic(AckRef);
+
+impl Drop for FailOnPanic {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.0.fail();
+        }
     }
 }
 
@@ -897,8 +1061,9 @@ fn chain_panicked(thread: usize, panic: &(dyn Any + Send)) -> FatalError {
 /// resume cursor until the batch completes or is abandoned for replay.
 ///
 /// A blocked batch is abandoned once `shutdown` is set. A batch held as not
-/// ready is also abandoned once a revocation takes its partition, and the
-/// thread serves its other control messages during the hold. A batch blocked
+/// ready is also abandoned once a revocation takes its partition, or once a
+/// flush served during the hold panics. The thread serves its other control
+/// messages during the hold. A batch blocked
 /// on capacity does neither, because the drain's flush waits on the same full
 /// queue.
 ///
@@ -914,7 +1079,7 @@ fn chain_panicked(thread: usize, panic: &(dyn Any + Send)) -> FatalError {
     reason = "free function over disjoint driver-state borrows"
 )]
 fn drive_batch<L: SourceLane>(
-    chain: &mut dyn RunnableChain,
+    chain: &mut GuardedChain,
     batch: &mut dyn PayloadBatch<'_>,
     bp: &mut WatermarkController<SyncClock>,
     budget: &InflightBudget,
@@ -931,20 +1096,19 @@ fn drive_batch<L: SourceLane>(
     flushed_since_data: &mut bool,
     stop_clock: &dyn Clock,
 ) -> Result<(), FatalError> {
-    // Cloned before the first push. If the chain panics the batch may be
-    // in an arbitrary state, but this handle can still fail it.
-    let ack: AckRef = batch.ack().clone();
+    // Cloned before the first push. After a panic the batch may be in an
+    // arbitrary state, but this handle can still fail it.
+    let ack = FailOnPanic(batch.ack().clone());
     let mut from = 0usize;
     let mut capacity = None;
     loop {
         health.heartbeat(params.thread);
-        let pushed = std::panic::catch_unwind(AssertUnwindSafe(|| chain.push_batch(batch, from)));
-        match pushed {
-            Ok(PushOutcome::Done) => {
+        match chain.push_batch(batch, from) {
+            PushOutcome::Done => {
                 bp.on_push_done();
                 return Ok(());
             }
-            Ok(PushOutcome::Blocked { resume_at, reason }) => {
+            PushOutcome::Blocked { resume_at, reason } => {
                 debug_assert!(resume_at >= from, "resume cursor must not go backwards");
                 from = resume_at;
                 // Abandon a batch that cannot unblock rather than hold a
@@ -952,29 +1116,25 @@ fn drive_batch<L: SourceLane>(
                 let cause = if shutdown.load(Ordering::Relaxed) {
                     Some("shutdown")
                 } else if reason == BlockReason::NotReady {
-                    // Serving a message can flush the chain, and that runs
-                    // the encoder.
-                    let served = std::panic::catch_unwind(AssertUnwindSafe(|| {
-                        serve_during_hold(
-                            control,
-                            parked,
-                            lanes,
-                            chain,
-                            flushed_since_data,
-                            bp,
-                            budget,
-                            events,
-                            health,
-                            params,
-                            stop_clock,
-                        )
-                    }));
-                    match served {
-                        Ok(revoked) => revoked.then_some("revocation"),
-                        Err(panic) => {
-                            ack.fail();
-                            return Err(chain_panicked(params.thread, panic.as_ref()));
-                        }
+                    let revoked = serve_during_hold(
+                        control,
+                        parked,
+                        lanes,
+                        chain,
+                        flushed_since_data,
+                        bp,
+                        budget,
+                        events,
+                        health,
+                        params,
+                        stop_clock,
+                    );
+                    if chain.is_dropped() {
+                        // The flush has reported its panic. Another push would
+                        // report it again.
+                        Some("a panic")
+                    } else {
+                        revoked.then_some("revocation")
                     }
                 } else {
                     None
@@ -986,7 +1146,7 @@ fn drive_batch<L: SourceLane>(
                     );
                     // The failed acknowledgment keeps the batch's positions
                     // uncommitted, so its records are read again.
-                    ack.fail();
+                    ack.0.fail();
                     // Discard the chain's mid-batch cursor and not-ready stash;
                     // otherwise the drain's flush or the next batch trips the
                     // resume asserts or replays the stale payload.
@@ -1004,13 +1164,9 @@ fn drive_batch<L: SourceLane>(
                 }
                 std::thread::sleep(retry_wait(reason, &mut capacity, params.blocked_retry));
             }
-            Ok(PushOutcome::Fatal(error)) => {
-                ack.fail();
+            PushOutcome::Fatal(error) => {
+                ack.0.fail();
                 return Err(error);
-            }
-            Err(panic) => {
-                ack.fail();
-                return Err(chain_panicked(params.thread, panic.as_ref()));
             }
         }
     }
@@ -1094,7 +1250,7 @@ fn retry_wait(
     reason = "free function over disjoint driver-state borrows"
 )]
 fn flush_until(
-    chain: &mut dyn RunnableChain,
+    chain: &mut GuardedChain,
     deadline: Instant,
     stop_clock: &dyn Clock,
     bp: &mut WatermarkController<SyncClock>,
@@ -1141,7 +1297,7 @@ fn flush_until(
     reason = "free function over disjoint driver-state borrows"
 )]
 fn idle_flush(
-    chain: &mut dyn RunnableChain,
+    chain: &mut GuardedChain,
     quiet_for: Duration,
     flushed_since_data: &mut bool,
     after: Duration,
@@ -1213,11 +1369,13 @@ mod tests {
     use crate::clock::TestClock;
     use crate::metrics::ComponentLabels;
     use crate::pipeline::fakes::{ChainMode, ChainShared, FakeChain, HoldEnd, SourceLog};
+    use crate::sink::EncodedChunk;
     use crate::source::DefaultLane;
     use bytesize::ByteSize;
     use spate_test::{HANG, wait_until};
     use std::sync::Mutex;
     use std::sync::atomic::AtomicUsize;
+    use tokio::sync::mpsc;
 
     /// A thread's lanes, each on the partition of its own number and with a
     /// gate for it.
@@ -1260,10 +1418,10 @@ mod tests {
     fn removing_lanes_keeps_the_polled_lanes_gate() {
         let mut held = lanes(&[0, 1, 2]);
         let lane = held.take_next();
-        assert_eq!(held.remove(&[LaneId(0), LaneId(1)]), 1);
+        assert_eq!(held.remove(&[LaneId(0), LaneId(1)]).len(), 1);
         assert_eq!(gated(&held), [PartitionId(0), PartitionId(2)]);
         held.put_back(lane);
-        assert_eq!(held.remove(&[LaneId(0)]), 1);
+        assert_eq!(held.remove(&[LaneId(0)]).len(), 1);
         assert_eq!(gated(&held), [PartitionId(2)]);
     }
 
@@ -1540,6 +1698,64 @@ mod tests {
         );
     }
 
+    /// Driver thread 0 before it starts, and what a test drives it with.
+    struct Setup<L> {
+        ctx: DriverContext<L>,
+        driver: Detached<L>,
+        clock: Arc<TestClock>,
+        shared: Arc<ChainShared>,
+        _receivers: Vec<mpsc::Receiver<EncodedChunk>>,
+    }
+
+    impl<L> Setup<L> {
+        fn new(
+            blocked_retry: Duration,
+            mode: ChainMode,
+            min_pause: Duration,
+            idle_flush: Duration,
+        ) -> Self {
+            let clock = TestClock::frozen();
+            let options = RuntimeOptions {
+                poll_timeout: Duration::from_millis(1),
+                idle_flush,
+                blocked_retry,
+                ..RuntimeOptions::default()
+            };
+            let backpressure = BackpressureSection {
+                min_pause,
+                ..BackpressureSection::default()
+            };
+            let (queues, receivers) = crate::sink::shard_queues(1, 4);
+            let shared = Arc::new(ChainShared::default());
+            let chain = FakeChain {
+                shared: Arc::clone(&shared),
+                log: Arc::new(Mutex::new(SourceLog::default())),
+                mode,
+                batches_seen: 0,
+            };
+            let (ctx, driver) = DriverContext::detached(
+                &options,
+                &backpressure,
+                &CheckpointSection::default(),
+                Box::new(chain),
+                vec![queues],
+                &ComponentLabels::new(
+                    spate_test::unique_name("test"),
+                    spate_test::unique_name("driver"),
+                    "driver",
+                ),
+                clock.clone(),
+            );
+            Setup {
+                ctx,
+                driver,
+                clock,
+                shared,
+                _receivers: receivers,
+            }
+        }
+    }
+
     /// [`with_driver`] with the thread's `blocked_retry`. A failed `check`
     /// is raised without waiting for the thread, which may be asleep for a
     /// long `blocked_retry`, and leaves the thread running.
@@ -1552,38 +1768,13 @@ mod tests {
         gated: bool,
         check: impl FnOnce(&Driving<'_>),
     ) {
-        let clock = TestClock::frozen();
-        let options = RuntimeOptions {
-            poll_timeout: Duration::from_millis(1),
-            idle_flush,
-            blocked_retry,
-            ..RuntimeOptions::default()
-        };
-        let backpressure = BackpressureSection {
-            min_pause,
-            ..BackpressureSection::default()
-        };
-        let (queues, _receivers) = crate::sink::shard_queues(1, 4);
-        let shared = Arc::new(ChainShared::default());
-        let chain = FakeChain {
-            shared: Arc::clone(&shared),
-            log: Arc::new(Mutex::new(SourceLog::default())),
-            mode,
-            batches_seen: 0,
-        };
-        let (ctx, driver) = DriverContext::<BatchLane>::detached(
-            &options,
-            &backpressure,
-            &CheckpointSection::default(),
-            Box::new(chain),
-            vec![queues],
-            &ComponentLabels::new(
-                spate_test::unique_name("test"),
-                spate_test::unique_name("driver"),
-                "driver",
-            ),
-            clock.clone(),
-        );
+        let Setup {
+            ctx,
+            driver,
+            clock,
+            shared,
+            _receivers,
+        } = Setup::<BatchLane>::new(blocked_retry, mode, min_pause, idle_flush);
         let (ack, _acks) = crate::checkpoint::AckRef::test_pair();
         if let Some(batches) = lane {
             driver
@@ -2343,5 +2534,287 @@ mod tests {
                 min_pause: Duration::from_millis(13),
             }
         );
+    }
+
+    /// Where a [`PanickingLane`] panics.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum PanicIn {
+        Poll,
+        Drop,
+        Id,
+    }
+
+    /// Lane `id`, on the partition of the same number. It has one batch while
+    /// it holds `ack`.
+    struct PanickingLane {
+        id: u32,
+        panics: Option<PanicIn>,
+        ack: Option<crate::checkpoint::AckRef>,
+    }
+
+    impl PanickingLane {
+        fn new(id: u32, panics: Option<PanicIn>) -> Self {
+            PanickingLane {
+                id,
+                panics,
+                ack: None,
+            }
+        }
+    }
+
+    impl Drop for PanickingLane {
+        fn drop(&mut self) {
+            assert!(
+                self.panics != Some(PanicIn::Drop) || std::thread::panicking(),
+                "scripted panic in a lane's drop"
+            );
+        }
+    }
+
+    impl SourceLane for PanickingLane {
+        type Batch<'a> = OnePayload<'a>;
+
+        fn id(&self) -> LaneId {
+            assert!(
+                self.panics != Some(PanicIn::Id),
+                "scripted panic in a lane's id"
+            );
+            LaneId(self.id)
+        }
+
+        fn partition(&self) -> PartitionId {
+            PartitionId(self.id)
+        }
+
+        fn poll(
+            &mut self,
+            _max_records: usize,
+            _timeout: Duration,
+        ) -> Result<Option<OnePayload<'_>>, crate::error::SourceError> {
+            assert!(
+                self.panics != Some(PanicIn::Poll),
+                "scripted panic in a lane's poll"
+            );
+            Ok(self
+                .ack
+                .as_ref()
+                .map(|ack| OnePayload { ack, taken: false }))
+        }
+    }
+
+    /// A driver thread over `lanes`, for a check of what it does once one of
+    /// them panics.
+    struct Panicking {
+        driver: Detached<PanickingLane>,
+        clock: Arc<TestClock>,
+        thread: crate::task::ThreadHandle<DriverExit>,
+        _receivers: Vec<mpsc::Receiver<EncodedChunk>>,
+    }
+
+    impl Panicking {
+        fn start(mode: ChainMode, min_pause: Duration, lanes: Vec<PanickingLane>) -> Panicking {
+            let Setup {
+                ctx,
+                driver,
+                clock,
+                _receivers,
+                ..
+            } = Setup::new(Duration::from_millis(1), mode, min_pause, AN_HOUR);
+            for lane in lanes {
+                let add = ThreadControl::AddLane { lane, gate: None };
+                driver.control.send(add).unwrap();
+            }
+            let thread =
+                crate::task::spawn_thread("driver-panic", move || run_driver(ctx)).unwrap();
+            Panicking {
+                driver,
+                clock,
+                thread,
+                _receivers,
+            }
+        }
+
+        fn send(&self, msg: ThreadControl<PanickingLane>) {
+            self.driver.control.send(msg).unwrap();
+        }
+
+        /// Wait for the thread to report a fatal error, and return its reason.
+        fn reported(&self) -> String {
+            match self.driver.events.recv_timeout(HANG) {
+                Ok(DriverEvent::Fatal { thread: 0, error }) => error.reason,
+                other => panic!("the thread reports its panic: {other:?}"),
+            }
+        }
+
+        fn shut_down(&self) -> DrainBarrier {
+            let barrier = DrainBarrier::new(1);
+            self.send(ThreadControl::Shutdown {
+                barrier: barrier.clone(),
+                deadline: self.clock.now(),
+            });
+            barrier
+        }
+    }
+
+    /// A thread that has failed answers its barriers although the lane a
+    /// message makes it drop panics.
+    #[test]
+    fn a_failed_thread_outlives_a_panic_in_a_lane_drop() {
+        for message in ["assignment", "revocation", "retirement", "shutdown"] {
+            let lanes = vec![
+                PanickingLane::new(0, Some(PanicIn::Poll)),
+                PanickingLane::new(1, Some(PanicIn::Drop)),
+            ];
+            let run = Panicking::start(ChainMode::Ok, AN_HOUR, lanes);
+            assert_eq!(
+                run.reported(),
+                "pipeline thread panicked: scripted panic in a lane's poll"
+            );
+            match message {
+                "assignment" => run.send(ThreadControl::AddLane {
+                    lane: PanickingLane::new(2, Some(PanicIn::Drop)),
+                    gate: None,
+                }),
+                "revocation" => {
+                    let barrier = DrainBarrier::new(1);
+                    run.send(ThreadControl::StopLanes {
+                        lanes: vec![LaneId(1)],
+                        barrier: barrier.clone(),
+                        deadline: run.clock.now(),
+                    });
+                    assert!(barrier.wait(HANG), "the revocation is not answered");
+                }
+                "retirement" => run.send(ThreadControl::DropLanes {
+                    lanes: vec![LaneId(1)],
+                }),
+                _ => {}
+            }
+            assert!(run.shut_down().wait(HANG), "{message}: no arrival");
+            assert_eq!(run.thread.join().unwrap(), DriverExit::Failed, "{message}");
+        }
+    }
+
+    /// A thread that panics while it serves its `Shutdown` has reported the
+    /// panic by the time it arrives, because the controller reads no event
+    /// sent later.
+    #[test]
+    fn a_panic_in_a_shutdown_is_reported_before_the_arrival() {
+        let Setup {
+            mut ctx,
+            driver,
+            clock,
+            _receivers,
+            ..
+        } = Setup::new(Duration::from_millis(1), ChainMode::Ok, AN_HOUR, AN_HOUR);
+        // Holds no event, so the thread stays in its send until the report is
+        // taken.
+        let (events, reports) = crossbeam_channel::bounded(0);
+        ctx.events = events;
+        let barrier = DrainBarrier::new(1);
+        for msg in [
+            ThreadControl::AddLane {
+                lane: PanickingLane::new(0, Some(PanicIn::Drop)),
+                gate: None,
+            },
+            ThreadControl::Shutdown {
+                barrier: barrier.clone(),
+                deadline: clock.now(),
+            },
+        ] {
+            driver.control.send(msg).unwrap();
+        }
+        let thread = crate::task::spawn_thread("driver-panic", move || run_driver(ctx)).unwrap();
+        let mut sending = crossbeam_channel::Select::new();
+        sending.recv(&reports);
+        sending.ready_timeout(HANG).expect("the thread reports");
+        let arrivals_owed = barrier.remaining();
+        let report = reports.recv_timeout(HANG);
+        assert!(
+            matches!(report, Ok(DriverEvent::Fatal { .. })),
+            "{report:?}"
+        );
+        assert_eq!(arrivals_owed, 1, "arrived before the report");
+        assert!(barrier.wait(HANG), "no arrival");
+        assert_eq!(thread.join().unwrap(), DriverExit::Failed);
+    }
+
+    /// A chain that panics in a flush served during a hold is reported once.
+    #[test]
+    fn a_panic_in_a_flush_during_a_hold_is_reported_once() {
+        let answers = Arc::new(AtomicUsize::new(0));
+        let mode = ChainMode::NotReady {
+            answers: Arc::clone(&answers),
+            end: Arc::new(Mutex::new(Some(HoldEnd::PanicOnFlush))),
+        };
+        let (ack, _acks) = crate::checkpoint::AckRef::test_pair();
+        let mut held = PanickingLane::new(0, None);
+        held.ack = Some(ack);
+        let run = Panicking::start(mode, AN_HOUR, vec![held]);
+        wait_until(HANG, "the hold", || answers.load(Ordering::Relaxed) > 0);
+        run.send(ThreadControl::FlushNow);
+        assert_eq!(
+            run.reported(),
+            "operator chain panicked: the chain panicked in a flush"
+        );
+        assert!(run.shut_down().wait(HANG), "no arrival");
+        assert_eq!(run.thread.join().unwrap(), DriverExit::Failed);
+        assert_eq!(run.driver.events.try_iter().count(), 0);
+    }
+
+    /// A push on a chain that panicked fails with the panic's error, so its
+    /// batch is not taken as pushed.
+    #[test]
+    fn a_push_on_a_chain_that_panicked_is_fatal() {
+        let chain = FakeChain {
+            shared: Arc::new(ChainShared::default()),
+            log: Arc::new(Mutex::new(SourceLog::default())),
+            mode: ChainMode::PanicOnFlush,
+            batches_seen: 0,
+        };
+        let mut chain = GuardedChain::new(Box::new(chain), 0);
+        assert!(matches!(chain.flush(), PushOutcome::Fatal(_)));
+        let (ack, _acks) = crate::checkpoint::AckRef::test_pair();
+        let mut batch = OnePayload {
+            ack: &ack,
+            taken: false,
+        };
+        let PushOutcome::Fatal(error) = chain.push_batch(&mut batch, 0) else {
+            panic!("a dropped chain takes no batch");
+        };
+        assert_eq!(
+            error.reason,
+            "operator chain panicked: the chain panicked in a flush"
+        );
+    }
+
+    /// A thread whose `Shutdown` flush panics ends as failed.
+    #[test]
+    fn a_panic_in_a_shutdown_flush_ends_the_thread_as_failed() {
+        let run = Panicking::start(ChainMode::PanicOnFlush, AN_HOUR, vec![]);
+        assert!(run.shut_down().wait(HANG), "no arrival");
+        assert_eq!(run.thread.join().unwrap(), DriverExit::Failed);
+    }
+
+    /// A panic outside the chain while a batch is blocked on capacity fails
+    /// that batch. The thread reads its lanes' IDs to ask for a pause.
+    #[test]
+    fn a_panic_beside_a_blocked_batch_fails_it() {
+        let (ack, acks) = crate::checkpoint::AckRef::test_pair();
+        let mut blocked = PanickingLane::new(0, None);
+        blocked.ack = Some(ack);
+        let other = PanickingLane::new(1, Some(PanicIn::Id));
+        let min_pause = Duration::from_secs(1);
+        let run = Panicking::start(ChainMode::BlockForever, min_pause, vec![blocked, other]);
+        wait_until(HANG, "the thread to report its panic", || {
+            run.clock.advance(min_pause);
+            !run.driver.events.is_empty()
+        });
+        assert_eq!(
+            run.reported(),
+            "pipeline thread panicked: scripted panic in a lane's id"
+        );
+        let resolved = acks.recv_timeout(HANG).expect("the batch resolves");
+        assert_eq!(resolved.status, crate::checkpoint::AckStatus::Failed);
+        assert!(run.shut_down().wait(HANG), "no arrival");
     }
 }

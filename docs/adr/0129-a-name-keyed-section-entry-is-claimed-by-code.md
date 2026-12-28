@@ -82,5 +82,5 @@ framework blocks.
   `encoder:` and `stores:`.
 - [ADR-0130](0130-the-programs-own-settings-sit-in-custom.md) records the
   `custom:` section.
-- [The configuration reference](../user-guide/07-reference/configuration.mdx#lookups)
+- [The configuration reference](../user/07-reference/configuration.mdx#lookups)
   states the rules for each section.

@@ -10,7 +10,7 @@ export const BENCHMARK_REPO = 'https://github.com/spate-etl/benchmark';
 export type NavItem = {label: string; to: string};
 
 export const NAV_ITEMS: NavItem[] = [
-  {label: 'Docs', to: '/docs/user-guide/'},
+  {label: 'Docs', to: '/docs/user/'},
   {label: 'Benchmarks', to: `/${BENCHMARKS_BASE}/`},
   {label: 'Blog', to: '/blog/'},
 ];
@@ -19,7 +19,7 @@ export const NAV_ITEMS: NavItem[] = [
 export type FooterLink = {label: string; to?: string; href?: string};
 
 export const FOOTER_LINKS: FooterLink[] = [
-  {label: 'Docs', to: '/docs/user-guide/'},
+  {label: 'Docs', to: '/docs/user/'},
   {label: 'Design decisions', to: '/docs/adr/'},
   {label: 'Changelog', href: `${githubUrl}/blob/main/CHANGELOG.md`},
   {label: 'docs.rs', href: 'https://docs.rs/spate'},

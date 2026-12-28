@@ -133,5 +133,5 @@ linger ceiling and say nothing about throughput on other hardware.
   records. A unit's dead-letter destination is the feed's own queue or topic.
 - [ADR-0009](0009-yaml-configuration-with-opaque-passthrough.md), for why a
   deployment setting belongs in the file.
-- [The `feed:` section](../user-guide/07-reference/configuration.mdx#feed) and
-  [Who provisions the feed](../user-guide/02-concepts/09-work-feed.mdx#who-provisions-the-feed).
+- [The `feed:` section](../user/07-reference/configuration.mdx#feed) and
+  [Who provisions the feed](../user/02-concepts/09-work-feed.mdx#who-provisions-the-feed).

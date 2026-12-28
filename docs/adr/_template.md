@@ -84,7 +84,7 @@ description: "REPLACE-ME"
   WHICH DOCUMENTATION RULES APPLY
 
   A record is not documentation, and belongs to no Diátaxis quadrant. A page in
-  `user-guide/` says how the system behaves; a record says why that was chosen
+  `docs/user/` says how the system behaves; a record says why that was chosen
   and what else was considered. Send a reader who needs the first to the guide.
   A record that starts explaining how to configure something has become the
   wrong kind of document.

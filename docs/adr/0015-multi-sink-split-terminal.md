@@ -79,5 +79,5 @@ more the fan-out favors one branch, the less there is to move off the server.
 ## More information
 
 - Landed in `89cb31d` (#14).
-- [Multi-sink](../user-guide/02-concepts/06-multi-sink.mdx) — the split terminal
+- [Multi-sink](../user/02-concepts/06-multi-sink.mdx) — the split terminal
   in use, and the trade it makes.

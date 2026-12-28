@@ -91,7 +91,7 @@ nothing. The desugaring is held to the manual primitives by the rustdoc on
 ## More information
 
 - Landed in `affb949` (#3).
-- [Assembling a pipeline](../user-guide/03-guides/assembling-a-pipeline.mdx) —
+- [Assembling a pipeline](../user/03-guides/assembling-a-pipeline.mdx) —
   the builder in use.
 - [Manual assembly][manual-assembly] — the
   lower-level path and the desugaring table.

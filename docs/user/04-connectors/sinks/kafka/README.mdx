@@ -1,0 +1,319 @@
+---
+description: "The Kafka sink writes to one topic per instance through a single producer, acknowledging a batch only once every message's delivery report confirms."
+---
+
+# Kafka sink
+
+import SecuringKafka from '../../_securing-kafka.mdx';
+import LoggingKafka from '../../_logging-kafka.mdx';
+import ClientIdKafka from '../../_client-id-kafka.mdx';
+
+The Kafka sink (`spate-kafka`, feature `kafka` on the `spate` facade) is the
+producer half of the Kafka connector: pipelines terminate in a Kafka topic,
+running Kafka → operator chain → Kafka for filter/reshape/fan-out. It is built
+on `rdkafka` with exactly **one producer per sink instance**, and a batch
+acknowledges only once **every** message's delivery report has confirmed, which
+is what lets the framework commit source offsets past it. Rationale and the ack
+wiring are in [ADR-0016](../../../../adr/0016-kafka-sink-ack-wiring.md).
+
+Construct it from the pipeline's opaque section, and terminate the chain
+with one of the sink's encoder helpers. `encoder(payload)` writes each message
+body with any `PayloadEncoder`, such as `BytesPassthrough` for byte records,
+the [CSV and TSV format](../../formats/csv/README.mdx#writing)'s `CsvEncoder`,
+or the encoder `JsonFormat::encoder` hands out for JSON (see
+[Writing JSON](../../formats/json/README.mdx#writing-json)). `encoder_with`
+takes any `MessageEncoder`, such as a `KafkaFormatEncoder` with a key function,
+or a custom encoder that sets headers or tombstones. All of them bake the
+configured `max_message_bytes` guard into the encoder:
+
+```rust file=crates/spate/examples/kafka_to_kafka_split.rs region=encoder
+```
+
+One topic per sink instance, which is why two sinks are constructed there:
+fan-out to multiple topics is the chain's
+[`split`](../../../02-concepts/06-multi-sink.mdx) terminal with one Kafka sink
+per topic. `"eu"` and `"us"` name entries in the pipeline's `sinks:` map. Both
+use `encoder_with` to attach a produce key: the `KafkaFormatEncoder` passes
+each payload through, and `order_key` is a plain `fn` that takes the key from
+the payload.
+
+That code is
+[`kafka_to_kafka_split.rs`](repo:crates/spate/examples/kafka_to_kafka_split.rs),
+which needs a broker on `KAFKA_BROKERS`:
+`cargo run --release -p spate --features kafka --example kafka_to_kafka_split`.
+
+## Configuration
+
+The `sink: { kafka: ... }` section deserializes into `KafkaSinkConfig`
+([`spate-kafka/src/sink/config.rs`](repo:crates/spate-kafka/src/sink/config.rs));
+unknown fields are rejected with the offending key. The framework's sink keys,
+such as `batch` and `queue`, sit beside `kafka:` in the
+[sink section](../../../07-reference/configuration.mdx#sink-section). The
+brokers, the TLS and SASL settings and the trust roots come from the
+[`kafka` store](../../sources/kafka/README.mdx#the-kafka-store) the section
+names with `store:` beside `kafka:`, which the source page documents.
+
+```yaml
+stores:
+  cluster:
+    kafka:
+      brokers: ${KAFKA_BROKERS:-localhost:9092}
+sink:
+  batch:
+    linger: 250ms
+  store: cluster
+  kafka:
+    topic: orders-enriched
+    delivery_timeout: 30s
+    max_message_bytes: 1MB
+    compression: lz4
+    rdkafka:
+      linger.ms: "20"
+```
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `topic` | string | `required` | The topic to produce to. A name Apache Kafka and Redpanda refuse fails at load: one of more than 249 characters, the names `.` and `..`, and one holding a character other than an ASCII letter, a digit, `.`, `_` or `-`. One topic per sink instance; multi-topic is the `split` terminal. |
+| `shards` | int | `1` | Framework worker parallelism. All shards share the single producer, so raising this adds contention on that one client, not parallelism — keep `shards = 1` and use batch size as the throughput lever. |
+| `delivery_timeout` | duration | `30s` | librdkafka `delivery.timeout.ms`, and the bound on how long a batch write awaits its delivery reports before failing. The failure is retryable unless a broker rejected the connection, as described under [Security](#security-tls-mtls-sasl). From `1ms` to about 24.8 days, and above `linger.ms` when either `rdkafka` map sets it. |
+| `max_message_bytes` | bytes | `1MB` | Per-message limit (key + payload + headers), enforced at **encode time** as a record-level error (Skip/Fail policy) and applied to the producer as `message.max.bytes`. `1MB` decodes to 1,000,000 bytes. Keep aligned with the topic/broker limit — a message passing this guard but rejected by the broker fails the batch fatally instead. |
+| `statistics_interval` | duration | `5s` | librdkafka statistics interval, feeding the `spate_kafka_sink_*` families; `0s` disables statistics and those families with it. A non-zero value under `1ms` or above `24h` is refused. |
+| `compression` | `none\|gzip\|snappy\|lz4\|zstd` | `none` | Producer compression (`compression.codec`). |
+| `rdkafka` | string map | `{}` | Raw librdkafka producer properties, applied after the store's `rdkafka` and verbatim after validation — see below. |
+
+## The `rdkafka` passthrough and the denylist
+
+The passthrough exists to reach anything librdkafka exposes (client-side
+batching via `linger.ms` / `batch.num.messages`, buffer sizing) without
+waiting for a typed field. It is two maps: the `rdkafka` of the
+[`kafka` store](../../sources/kafka/README.mdx#the-kafka-store), which every
+section naming the store shares, and the sink's own `rdkafka`, which only its
+producers read. The store's map is applied first, then the sink's.
+
+Connection properties go in the store's map: `security.protocol`, `ssl.*`,
+`sasl.*`, `enable.ssl.*`, `enable.sasl.*`, `https.ca.*` and
+`enable_sasl_queue`. The sink's own map refuses each of them, also under a
+`topic.` prefix.
+
+Any other property can go in either map. A property set in both maps fails at
+load, at the sink's key, including when the two maps spell it with two names
+librdkafka reads as one property.
+
+A property in the store that only consumers read, such as `fetch.min.bytes`, is
+ignored by the sink's producers. Each producer logs a librdkafka warning naming
+it, as [The `kafka` store](../../sources/kafka/README.mdx#the-kafka-store)
+describes.
+
+Properties the sink owns for correctness are
+**rejected at load time with an explanation** in either map, under their own
+name and under `topic.<name>`. A refusal in the store's map starts at the
+store's position, such as `stores.cluster.kafka`. librdkafka reads
+`topic.<name>` as `<name>` when `<name>` is a topic-level property, as `acks`
+and `message.timeout.ms` are. Every name librdkafka accepts for the same setting
+is denied (passthrough and framework values apply in unspecified order).
+
+| Denied property | Why |
+|---|---|
+| `bootstrap.servers`, `metadata.broker.list` | One librdkafka property, owned by the store's typed `brokers` field. |
+| `statistics.interval.ms` | Owned by the typed `statistics_interval` field. |
+| `delivery.timeout.ms`, `message.timeout.ms` | Owned by the typed `delivery_timeout` field, which also bounds the batch-write await. |
+| `message.max.bytes` | Owned by the typed `max_message_bytes` field, keeping the client limit aligned with the encode-time guard. |
+| `acks`, `request.required.acks` | **Forced to `all`.** The framework commits source offsets once a delivery report confirms; a report under weaker acks would turn at-least-once into at-most-once. |
+| `enable.idempotence` | **Forced on.** librdkafka's internal retries must not reorder or duplicate within a session. |
+| `transactional.id` | Transactions/exactly-once are not supported (documented non-goal); the ack model is per-batch delivery confirmation, not a two-phase commit. |
+| `delivery.report.only.error` | The sink counts every report to acknowledge a batch; suppressing success reports would hang every write. |
+| `enable.gapless.guarantee` | Raises librdkafka fatal errors on any gap, conflicting with the framework's retry-and-replay model. |
+| `allow.auto.create.topics` | **Forced off.** A write to a missing topic, or the readiness probe's read of one, fails, and never creates the topic with the broker's defaults. |
+| `ssl.ca.location`, `ssl.ca.pem`, `ssl.ca.certificate.stores`, `enable.ssl.certificate.verification` | Refused in the store's map only while the store's `tls.root_ca` is set, which then sets the CA. The sink's own map refuses them as connection properties. |
+
+The producer is created **at startup**, so a passthrough that conflicts
+with the forced durability settings (e.g. `max.in.flight` > 5 or
+`retries=0`, which idempotence rejects) fails as a config error before
+anything runs.
+
+## Security (TLS, mTLS, SASL)
+
+<SecuringKafka />
+
+<LoggingKafka />
+
+<ClientIdKafka />
+
+## How a batch becomes durable
+
+The framework hands the writer a sealed batch of framed messages; the
+writer produces all of them and returns only after every delivery report
+confirmed, and that return is the durable-ack point the checkpointer commits
+behind. Producer queue-full pushback is absorbed with a bounded async
+backoff inside the write (never blocking a worker unboundedly, never the
+poll loop). Report errors map onto the framework taxonomy:
+
+- **Retryable** (timed-out reports, broker transport failures, purges,
+  unknown codes): the framework retries the whole sealed batch with capped
+  exponential backoff. Messages already delivered in the failed attempt
+  are re-produced, which duplicates records but never loses them.
+- **Fatal** (unknown topic, a topic the broker refuses, authorization failures,
+  a message over the broker limit, the idempotent producer's fenced states, and
+  timed-out reports after a broker rejected the connection): the batch is
+  abandoned, its partition watermark stalls, and the pipeline fails once
+  `checkpoint.stalled_fail_after` elapses. On a
+  [seeded S3 run](../../sources/s3/README.mdx#a-run-on-a-seeded-feed) the source
+  fails each unit in the batch back to its feed. A batch whose reports time out
+  fails once `delivery_timeout` passes.
+
+Oversized records never reach the writer. The encoder's
+`max_message_bytes` guard fails them record-level, where the sink stage's
+Skip/Fail policy applies (default Skip: dropped and counted).
+
+## Delivery semantics
+
+At-least-once, with distinct duplicate windows, none of them loss:
+
+- **In-session producer retries** — covered by the forced
+  `enable.idempotence` (per-partition sequence numbers). No duplicates.
+- **Framework batch retries** — a batch that fails retryably after a
+  partial delivery re-produces the delivered prefix. Duplicates possible.
+  (`NotEnoughReplicasAfterAppend` is the sharpest case: the leader
+  appended, the ack failed, the retry writes again.)
+- **Crash replay** — after a restart the source replays from the committed
+  watermark and everything re-batches. Duplicates possible.
+
+The framework's `dedup_token` has no Kafka equivalent (there is no
+server-side dedup window to hand it to), so it is unused here. Downstream
+consumers must tolerate duplicates: idempotent handling keyed on a payload
+identity, or compacted topics keyed on the message key.
+
+:::danger
+Nothing in Spate is exactly-once, and no configuration makes it so. In
+particular, `enable.idempotence` does **not** mean exactly-once delivery
+of the stream; it only dedupes librdkafka's own in-session retries.
+:::
+
+## Keys, headers, tombstones
+
+A produce message is (key, headers, payload). Source message keys do **not**
+survive deserialization (a record carries only the key *hash* in its metadata),
+so a Kafka→Kafka pipeline that must preserve keys derives them again or carries
+them in its record type. `KafkaFormatEncoder` takes a key function over the
+record with `with_key_fn`, or over a record that is bytes with
+`with_bytes_key_fn`. A custom `MessageEncoder` can also set headers and mark
+tombstones (null payloads, distinct from empty), and can write the payload with
+any `PayloadEncoder` through `KafkaMessage::payload_mut`. Kafka partition
+placement follows librdkafka's partitioner on the message key; the framework's
+`shards` are producer-side worker parallelism, not Kafka partitions.
+
+`MessageEncoder` writes a header name as a string and has no form for a null
+value. A chain that copies a header from the
+[Kafka source](../../sources/kafka/README.mdx#headers-and-topic) to the sink
+therefore checks that the header's name is UTF-8 and that it has a value.
+
+## Backpressure and shutdown
+
+A slow or unreachable broker slows `write_batch`, which holds the shard's
+in-flight permits, fills its queue, and pauses the source, the standard
+sink backpressure path, surfaced as `spate_sink_shard_healthy == 0` when the
+breaker quarantines the endpoint. At shutdown the drain force-seals and
+writes the partial batch under `checkpoint.drain_timeout`; if the broker
+is down at the deadline, remaining batches are abandoned loudly
+(`spate_sink_abandoned_batches_total` + log) and replay after restart.
+Producer teardown is bounded by rdkafka's own drop, which purges queued and
+in-flight messages, flushes, and joins its poll thread, a bound that rdkafka
+owns
+(see [ADR-0022](../../../../adr/0022-kafka-producer-teardown-and-stats.md),
+which records the figure it was measured at).
+
+## Dependency note
+
+`spate-kafka` deliberately re-exports nothing from `rdkafka`, so its types stay
+out of public signatures so `rdkafka` major bumps are not breaking changes here
+(see
+[ADR-0011](../../../../adr/0011-msrv-and-dependency-policy.md)).
+
+## Metrics
+
+Registered through this sink's `Meter` (namespace `kafka`, role `sink`), so
+every family is prefixed `spate_kafka_sink_`. They translate the producer's
+librdkafka statistics snapshot, emitted every `statistics_interval` (default
+`5s`; `0s` disables the whole family) and published from the producer's poll
+thread, never on the record path.
+
+The conventions match the Kafka source's families. Each counter adds what a
+librdkafka total grew by between snapshots. A pipeline rebuilt in the same
+process gets a new producer whose totals start from zero, and its series carry
+on from their last values. A process restart reads as an ordinary counter reset
+to PromQL.
+
+The message and message byte counters follow the producer's own totals. When
+librdkafka reports the sink's topic as missing, it drops the topic's partitions
+from those totals. The snapshot in which they fall adds nothing, so the
+messages produced in that statistics interval can go uncounted.
+
+The request, byte, retry, timeout and per-broker error counters add each
+broker's growth between snapshots, so they keep counting when a broker leaves
+the statistics and returns.
+
+The `broker` label is bounded by
+cluster topology, and the latency gauges are per-broker rolling-window
+estimates over the last statistics interval that **cannot be aggregated**
+across brokers or processes (`max()` is the only defensible cross-series
+operator). Windows that sampled nothing are absent rather than `0`. A broker
+that leaves librdkafka's statistics keeps its series, with `broker_up` and its
+latency gauges at `0`.
+
+Batch-level write latency is framework-side
+(`spate_sink_write_duration_seconds`, the family comparable with the
+producer's own round-trip; `spate_sink_flush_duration_seconds` spans seal to
+settle and would fold this sink's queueing in on top); these families add
+the producer's internal view. Per-partition produce-queue detail is
+deferred, leaving aggregate only, so sink cardinality stays independent of topic
+partition count (see
+[ADR-0022](../../../../adr/0022-kafka-producer-teardown-and-stats.md)). The
+produce-queue gauges below show that the producer is backing up, not which
+partition is backing it up. `metrics.per_partition_detail` has no sink
+counterpart.
+
+Standard labels (`pipeline`, `component`, `component_type`) are on all of
+them; extras, `broker` among them, are noted per family.
+
+| Metric | Type | Extra labels | Description |
+|---|---|---|---|
+| `spate_kafka_sink_tx_requests_total` | counter | | Requests sent to brokers. |
+| `spate_kafka_sink_tx_bytes_total` | counter | | Bytes transmitted to brokers. |
+| `spate_kafka_sink_rx_responses_total` | counter | | Responses received from brokers. |
+| `spate_kafka_sink_rx_bytes_total` | counter | | Protocol bytes received. |
+| `spate_kafka_sink_tx_messages_total` | counter | | Messages produced (delivery-confirmed by librdkafka's accounting). |
+| `spate_kafka_sink_tx_message_bytes_total` | counter | | Message bytes produced (including framing). |
+| `spate_kafka_sink_produce_queue_messages` | gauge | | Messages waiting in the producer's client-side queue (queue-full pressure indicator). |
+| `spate_kafka_sink_produce_queue_bytes` | gauge | | Bytes waiting in the producer's client-side queue. |
+| `spate_kafka_sink_broker_tx_retries_total` | counter | | Request retries, summed across brokers. |
+| `spate_kafka_sink_broker_req_timeouts_total` | counter | | Requests timed out, summed across brokers. |
+| `spate_kafka_sink_broker_up` | gauge | `broker` | 1 while any connection to the broker (regular or a logical coordinator link) is up; `sum()` gives the brokers-up count. |
+| `spate_kafka_sink_broker_tx_errors_total` | counter | `broker` | Transmission errors, attributed per broker. |
+| `spate_kafka_sink_broker_rtt_avg_seconds` | gauge | `broker` | Mean broker round-trip time over the last statistics window. |
+| `spate_kafka_sink_broker_rtt_p99_seconds` | gauge | `broker` | p99 broker round-trip time over the last window (non-aggregatable). |
+| `spate_kafka_sink_broker_int_latency_avg_seconds` | gauge | `broker` | Mean time messages spent in the producer queue before transmission, last window. |
+| `spate_kafka_sink_broker_int_latency_p99_seconds` | gauge | `broker` | p99 producer-queue latency over the last window (non-aggregatable). |
+| `spate_kafka_sink_broker_outbuf_latency_avg_seconds` | gauge | `broker` | Mean time in the transmit buffer before the socket, last window. |
+| `spate_kafka_sink_broker_outbuf_latency_p99_seconds` | gauge | `broker` | p99 transmit-buffer latency over the last window (non-aggregatable). |
+
+### Alerting
+
+`spate_kafka_sink_produce_queue_messages` sustained near
+`queue.buffering.max.messages` (default 100k) means the producer cannot drain
+to the brokers. Batch writes are absorbing queue-full backoff, so
+`spate_sink_write_duration_seconds{outcome="ok"}` rises before the source
+pauses; the backoff happens inside the produce call, so it lands in the write
+histogram rather than in `spate_sink_retry_backoff_seconds`.
+
+See [Metrics](../../../07-reference/metrics.md) for the taxonomy, the reserved
+roots and the series-ownership rules.
+
+## Related
+
+- [Multi-sink pipelines](../../../02-concepts/06-multi-sink.mdx) — the `split`
+  terminal this sink fans out with; `kafka_to_kafka_split` is the worked
+  example.
+- [Delivery guarantees](../../../02-concepts/02-delivery-guarantees.mdx) — the
+  ack chain the delivery reports plug into.
+- [Monitoring](../../../05-deployment/monitoring.mdx) — the framework
+  `spate_sink_*` families and what to alert on across a whole pipeline.

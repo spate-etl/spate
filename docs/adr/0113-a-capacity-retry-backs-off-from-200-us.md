@@ -134,4 +134,4 @@ These runs do not show the cost on a bare-metal Linux host, or at more than
 - [ADR-0112](0112-a-pause-under-sink-pressure-ends-when-a-permit-frees.md)
   decides when a pause under sink pressure ends.
 - The behavior is described in
-  [Backpressure](../user-guide/02-concepts/03-backpressure.mdx#detecting-the-pressure-bounded-queues-and-the-byte-budget).
+  [Backpressure](../user/02-concepts/03-backpressure.mdx#detecting-the-pressure-bounded-queues-and-the-byte-budget).

@@ -126,4 +126,4 @@ would rise most.
 - [ADR-0107](0107-a-partition-held-at-the-pending-ceiling-is-paused-at-its-source.md)
   set the pending-ceiling wait to `min_pause`, which this record leaves alone.
 - The behavior is described in
-  [Backpressure](../user-guide/02-concepts/03-backpressure.mdx#acting-on-it-the-pause-controller).
+  [Backpressure](../user/02-concepts/03-backpressure.mdx#acting-on-it-the-pause-controller).

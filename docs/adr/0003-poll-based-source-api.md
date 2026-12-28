@@ -85,5 +85,5 @@ spike-measured and hand-recorded, with no committed rig.
 - Landed in `c8973e6`; the traits were frozen in `93229b3`.
 - [ADR-0013](0013-zero-copy-seam.md) — the erasure boundary that lets these
   borrowed types cross into a `dyn` object.
-- [Writing a source](../user-guide/06-extending/custom-source.mdx) — what
+- [Writing a source](../user/06-extending/custom-source.mdx) — what
   implementing the two traits involves.

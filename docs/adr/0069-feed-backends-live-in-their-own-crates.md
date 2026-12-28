@@ -73,5 +73,5 @@ nor `spate-kafka`, and no gate checks it.
 ## More information
 
 - Landed in the pull request that added `spate-sqs`, under #1090.
-- [The SQS feed](../user-guide/04-connectors/feeds/sqs/README.mdx) — the
+- [The SQS feed](../user/04-connectors/feeds/sqs/README.mdx) — the
   backend this record places in its own crate.

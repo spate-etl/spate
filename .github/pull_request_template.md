@@ -33,15 +33,15 @@ than a clause.
 Name the numbers this change touches and say how each property still holds.
 Touching one is not a problem. Answer "None." if it touches none.
 
-docs/INVARIANTS.md states each invariant in full and is the only place that
-does.
+docs/developer/invariants.md states each invariant in full and is the only
+place that does.
 -->
 
 ## Semver
 
 <!-- Delete all but one. Pre-1.0, a breaking change is fine if it is announced. -->
 
-- [ ] Additive — nothing `docs/user-guide/07-reference/compatibility.mdx` calls breaking
+- [ ] Additive — nothing `docs/user/07-reference/compatibility.mdx` calls breaking
 - [ ] Breaking — and a fragment under `changelog.d/` opens with `**Breaking:**`
 
 ## Checks

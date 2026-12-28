@@ -71,5 +71,5 @@ correctness.
 - Landed in `84e1583` (#49).
 - [ADR-0005](0005-refcounted-per-batch-acknowledgements.md) — the epoch model
   this extends.
-- [Writing a source](../user-guide/06-extending/custom-source.mdx) — which event
+- [Writing a source](../user/06-extending/custom-source.mdx) — which event
   to emit for a gain versus a reassignment.

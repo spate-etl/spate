@@ -16,9 +16,9 @@
 //! taxonomy as [Metrics]. Module documentation below cites the first two by
 //! identifier alone (`INV-2`, `ADR-0013`).
 //!
-//! [Invariants]: https://spate.kainth.dev/docs/INVARIANTS
+//! [Invariants]: https://spate.kainth.dev/docs/developer/invariants
 //! [Decisions]: https://spate.kainth.dev/docs/adr/
-//! [Metrics]: https://spate.kainth.dev/docs/METRICS
+//! [Metrics]: https://spate.kainth.dev/docs/user/reference/metrics
 
 // Counts only inside a `count` window on the thread that opened it, so tests
 // that open none run as under the system allocator.

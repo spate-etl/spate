@@ -99,7 +99,7 @@ no rig.
   primary assembly path.
 - [Manual assembly][manual-assembly]
   — what only the builder does.
-- [Docker](../user-guide/05-deployment/docker.mdx) — the probes and how to wire
+- [Docker](../user/05-deployment/docker.mdx) — the probes and how to wire
   them.
 
 [manual-assembly]: https://github.com/spate-etl/spate/blob/bed0b0c449e34f5c5be36a281c639451934425f9/docs/user-guide/03-guides/manual-assembly.mdx#what-only-the-builder-does

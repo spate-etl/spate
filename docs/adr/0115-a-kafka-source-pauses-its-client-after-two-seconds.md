@@ -119,4 +119,4 @@ ceiling still stops fetching aborted transactions once the wait has passed.
   Kafka partition holds no prefetch after `min_pause`, and each pause purges.
   Their decisions about when the runtime pauses and resumes stand.
 - The behavior is described in the Kafka source's
-  [Backpressure: pause and resume](../user-guide/04-connectors/sources/kafka/README.mdx#backpressure-pause-and-resume).
+  [Backpressure: pause and resume](../user/04-connectors/sources/kafka/README.mdx#backpressure-pause-and-resume).

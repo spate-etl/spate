@@ -5,7 +5,7 @@ delivery guarantee wrong: a report, or better a failing test, showing a source
 watermark advancing past unacknowledged data. At-least-once is the promise
 everything else is arranged around, so that goes ahead of any feature. After it
 come connectors, and anything measurably faster that does not weaken what the
-engine promises. The [extending guide](docs/user-guide/06-extending/README.mdx)
+engine promises. The [extending guide](docs/user/06-extending/README.mdx)
 covers writing a connector.
 
 ## Before you start
@@ -133,7 +133,7 @@ a review checks, so you can run the same checks first.
 ## The invariants
 
 The properties the engine is arranged around are numbered in
-[`docs/INVARIANTS.md`](docs/INVARIANTS.md). Most changes touch none of them. A
+[`docs/developer/invariants.md`](docs/developer/invariants.md). Most changes touch none of them. A
 change that touches one says how the property still holds, and cites the
 number: "this touches INV-5" is the reviewable form.
 
@@ -146,7 +146,7 @@ follow "Write plain sentences" in
 [Code and comments](docs/developer/08-code-and-comments.md), and
 `cargo xtask docs` is the gate. A pull request that adds a connector adds its
 page, built from
-[`_template.mdx`](docs/user-guide/04-connectors/_template.mdx).
+[`_template.mdx`](docs/user/04-connectors/_template.mdx).
 
 ## Security and legal
 

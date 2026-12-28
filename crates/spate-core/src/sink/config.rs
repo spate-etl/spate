@@ -34,7 +34,7 @@ use tokio::sync::Semaphore;
 /// queue has to fit under the budget's low watermark beside the pending
 /// writes. [The backpressure page][bp] carries the sizing rule.
 ///
-/// [bp]: https://spate.kainth.dev/docs/user-guide/concepts/backpressure
+/// [bp]: https://spate.kainth.dev/docs/user/concepts/backpressure
 ///
 /// ```
 /// use spate_core::sink::QueueSection;

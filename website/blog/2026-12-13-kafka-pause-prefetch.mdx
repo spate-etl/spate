@@ -46,7 +46,7 @@ than half of what its sink could take.
 ## Why the pipeline paused several times a second
 
 Spate pauses the lanes of a pipeline thread while a sink shard waits for a write
-permit, and the [Backpressure](/docs/user-guide/concepts/backpressure) page sets
+permit, and the [Backpressure](/docs/user/concepts/backpressure) page sets
 out when. A pause raised this way now ends once no shard waits for a permit
 ([#2408](https://github.com/spate-etl/spate/pull/2408)). Because each pause
 ended as soon as no shard waited, the slow tail produced 60 to 62 pauses in each
@@ -202,7 +202,7 @@ pipeline had stopped polling. With the call to `pause` removed, resident memory
 grew by 321,440 KiB, about 314 MiB. With the pause in place, it grew by under 1
 MiB. Each figure comes from one run against Apache Kafka in a container. The
 [transaction
-markers](/docs/user-guide/connectors/sources/kafka#transaction-markers) section
+markers](/docs/user/connectors/sources/kafka#transaction-markers) section
 of the Kafka source page covers how the source reads them.
 
 ## Why the Kafka source waits 2 seconds
@@ -341,7 +341,7 @@ figure under pauses that come and go several times a second.
 
 The change ships in Spate 0.6. If your Kafka source pauses often behind a slow
 sink, [Backpressure: pause and
-resume](/docs/user-guide/connectors/sources/kafka#backpressure-pause-and-resume)
+resume](/docs/user/connectors/sources/kafka#backpressure-pause-and-resume)
 on the Kafka source page shows when a pause reaches the consumer, and what the
 partition holds until it does.
 

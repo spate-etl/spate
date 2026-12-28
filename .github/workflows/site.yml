@@ -65,8 +65,7 @@ jobs:
         working-directory: website
         run: npm test
 
-      # `CI=true` registers client-redirects, so a redirect to a deleted page
-      # fails the build.
+      # A redirect to a deleted page fails the build.
       - name: Build Docusaurus site
         working-directory: website
         env:

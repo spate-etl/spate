@@ -67,5 +67,5 @@ connector is ever refactored.
 
 - Landed in `6af6861` (#24).
 - [ADR-0006](0006-per-shard-sink-workers.md) — the shard model this adapts to.
-- [Kafka sink](../user-guide/04-connectors/sinks/kafka/README.mdx) — including
+- [Kafka sink](../user/04-connectors/sinks/kafka/README.mdx) — including
   the guidance not to raise shard count.

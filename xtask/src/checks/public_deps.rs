@@ -4,7 +4,7 @@
 //! The API is read from rustdoc's JSON, walked from the crate root, so an item
 //! marked `#[doc(hidden)]` is left out. In `spate-core` every reference to
 //! another crate is judged. In the other crates only a trait bound is, and
-//! `impl Trait` and `dyn Trait` count as one. `docs/INVARIANTS.md` names the
+//! `impl Trait` and `dyn Trait` count as one. `docs/developer/invariants.md` names the
 //! exceptions, and nothing else lists them.
 //!
 //! Three things are out of reach: an item another target or `cfg` compiles, a
@@ -22,7 +22,7 @@ use crate::ci::graph::Graph;
 use crate::run::{self, Error, Outcome, Step};
 
 /// The page that states INV-6 and its exceptions.
-pub(crate) const INVARIANTS: &str = "docs/INVARIANTS.md";
+pub(crate) const INVARIANTS: &str = "docs/developer/invariants.md";
 
 /// The crate judged on its whole public API.
 const CORE: &str = "spate-core";

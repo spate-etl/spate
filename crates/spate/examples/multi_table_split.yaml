@@ -90,7 +90,7 @@ sinks:
     store: warehouse
     # A low-volume table: linger longer to build bigger parts. The cost is
     # checkpoint lag — a Kafka batch with even one refund in it holds its
-    # offsets until this fires (docs/user-guide/02-concepts/06-multi-sink.md).
+    # offsets until this fires (docs/user/02-concepts/06-multi-sink.md).
     batch:
       max_rows: 500000
       max_bytes: 128MiB

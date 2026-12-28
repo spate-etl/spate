@@ -153,5 +153,5 @@ not measured.
   over member keys, ETags and the packing version.
 - [ADR-0072](0072-missed-storage-notifications-are-not-reconciled-by-re-listing.md)
   — what Spate does about a notification the store never sends.
-- [S3 source](../user-guide/04-connectors/sources/s3/README.mdx#storage-notifications)
+- [S3 source](../user/04-connectors/sources/s3/README.mdx#storage-notifications)
   — the notification shapes read and the store settings each needs.

@@ -290,7 +290,7 @@ impl ChainCtx {
     /// `spate_custom_` prefix. [The metrics reference] carries the umbrella and
     /// the label set in full.
     ///
-    /// [the metrics reference]: https://spate.kainth.dev/docs/METRICS
+    /// [the metrics reference]: https://spate.kainth.dev/docs/user/reference/metrics
     #[must_use]
     pub fn meter(
         &self,

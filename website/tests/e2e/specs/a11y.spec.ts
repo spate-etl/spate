@@ -60,9 +60,9 @@ for (const colorMode of MODES) {
 
     // The Kafka source page carries the Metrics table #396 is about: at this
     // viewport it overflows its docs column. Anchored here rather than on
-    // docs/METRICS.md, whose wider table would let the check pass for the
-    // wrong reason: axe treats a scroll container as compliant once it has a
-    // focusable descendant, and 8 of METRICS.md's 99 rows hold a link. This
+    // the metrics reference, whose wider table would let the check pass for
+    // the wrong reason: axe treats a scroll container as compliant once it has
+    // a focusable descendant, and some rows there hold a link. This
     // table's cells hold only `<code>`, so nothing absorbs the check —
     // adding a link to a cell here would.
     test('kafka source page has no WCAG violations', async ({page}, testInfo) => {

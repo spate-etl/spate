@@ -31,7 +31,7 @@ guarantees SSE2 and nothing newer, and the aarch64 baseline is `armv8-a` with
 NEON.
 
 I had no figure for what that default costs, so the [tuning
-page](/docs/user-guide/deployment/tuning) could not recommend anything about the
+page](/docs/user/deployment/tuning) could not recommend anything about the
 build ([#1245](https://github.com/spate-etl/spate/issues/1245)). I expected the
 default to cost something, for two reasons. Without LTO across crates,
 `BytesMut::put_slice` in `bytes` 1.12.1 was an out-of-line call, so the
@@ -116,7 +116,7 @@ component benchmarks, mimalloc cut the median CPU time of the decode cases by
 19.7% and 20.6%.
 
 I picked mimalloc for the [tuning
-page](/docs/user-guide/deployment/tuning#replace-the-system-allocator) because
+page](/docs/user/deployment/tuning#replace-the-system-allocator) because
 its costs elsewhere were narrower and it bought more in decode. The jemalloc
 build slowed two encoder cases on `c7a`, `encode_native_metrics` by 6.0% and
 `encode_rowbinary_events` by 10.0%, and it slowed one more case on each host by
@@ -171,7 +171,7 @@ the `bytes` release.
 On `bytes` 1.12.2, fat LTO with one codegen unit still cut the CPU time of each
 encoder case by 5–68%, with a median of 43% on `c7a` and 30% on `c8g`. The
 [ClickHouse sink's tuning
-page](/docs/user-guide/connectors/sinks/clickhouse/performance-tuning#link-time-optimization)
+page](/docs/user/connectors/sinks/clickhouse/performance-tuning#link-time-optimization)
 has the figures for each encoder case. On the pipeline, fat LTO was 8.1% faster
 on the plain objects and 6.9% faster on the ZSTD objects on `c7a`, and 3.1% and
 1.6% faster on `c8g`. The pipeline gains much less than the encoders, because
@@ -188,7 +188,7 @@ codegen-units = 1
 ```
 
 The [tuning
-page](/docs/user-guide/deployment/tuning#set-lto-in-your-own-profile) has the
+page](/docs/user/deployment/tuning#set-lto-in-your-own-profile) has the
 same setting, and the cost section below gives its build time and peak memory.
 
 ## Why I leave `target-cpu` at its default
@@ -213,7 +213,7 @@ older one is undefined behavior.
 ## How `x86-64-v3` made `split` 45% slower
 
 The component benchmarks for `split`, the operator that [fans records out to
-more than one sink](/docs/user-guide/concepts/multi-sink), got much slower under
+more than one sink](/docs/user/concepts/multi-sink), got much slower under
 a raised target in the November 11 run. Under `x86-64-v3` the three `split`
 cases ran 22–45% slower than the default build on the x86 hosts, and under
 `x86-64-v4` they ran 19–46% slower
@@ -318,5 +318,5 @@ hosts of the November 11 run it changed the pipeline's speed by less than 2%.
   fans out through `split`.
 
 The tuning page's [Build the binary for
-throughput](/docs/user-guide/deployment/tuning#build-the-binary-for-throughput)
+throughput](/docs/user/deployment/tuning#build-the-binary-for-throughput)
 section has the settings to copy, with the figures behind each one.

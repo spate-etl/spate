@@ -140,9 +140,9 @@ the backoff default, none of them on the per-record path.
 ## More information
 
 - Landed with the pull request that closes #1651.
-- [Kafka source](../user-guide/04-connectors/sources/kafka/README.mdx) — the
+- [Kafka source](../user/04-connectors/sources/kafka/README.mdx) — the
   `consumers` key, `client.id` suffixes and changing the count.
-- [More consumers in one process](../user-guide/04-connectors/sources/kafka/performance-tuning.mdx#more-consumers-in-one-process)
+- [More consumers in one process](../user/04-connectors/sources/kafka/performance-tuning.mdx#more-consumers-in-one-process)
   — when to raise it and what each consumer costs.
 - ADR-0003 (the poll-based source API, whose one `poll_events` call now serves
   every consumer), ADR-0017 (the Kafka sink keeps one producer) and ADR-0088

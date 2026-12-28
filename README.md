@@ -15,7 +15,7 @@
 
 [Documentation](https://spate.kainth.dev/) ·
 [Benchmarks](https://spate.kainth.dev/benchmarks) ·
-[Quickstart](https://spate.kainth.dev/docs/user-guide/getting-started/quickstart)
+[Quickstart](https://spate.kainth.dev/docs/user/getting-started/quickstart)
 · [Examples](crates/spate/examples) ·
 [Changelog](CHANGELOG.md)
 
@@ -42,7 +42,7 @@ tested.
 ## How it works
 
 One process runs one pipeline, in four stages. The property each stage holds
-to is stated and numbered in [docs/INVARIANTS.md](docs/INVARIANTS.md).
+to is stated and numbered in [docs/developer/invariants.md](docs/developer/invariants.md).
 
 **Extract** — one consumer per process by default. Partitions fan out across pipeline
 threads as lanes. A Kafka lane hands each record to the chain straight from the
@@ -143,7 +143,7 @@ At-least-once. A batch's offsets commit only after every record derived
 from it is durably written (or intentionally dropped by `filter`/`Skip`
 policies). That holds across rebalances, shutdown, and failure, where the
 watermark stalls rather than ever committing past unacknowledged data, apart
-from the exceptions [INV-1](docs/INVARIANTS.md#inv-1) records.
+from the exceptions [INV-1](docs/developer/invariants.md#inv-1) records.
 Duplicates remain possible: in-session retries are idempotent where sinks
 support it (ClickHouse deduplication tokens), but **crash replay re-batches
 with new boundaries and will land rows twice**. Design target tables to
@@ -202,11 +202,11 @@ The user guide is published at **<https://spate.kainth.dev/>** (source in
 [`website/`](website), content in [`docs/`](docs)). The API reference is on
 [docs.rs](https://docs.rs/spate).
 
-- [docs/INVARIANTS.md](docs/INVARIANTS.md) — the numbered properties the
+- [docs/developer/invariants.md](docs/developer/invariants.md) — the numbered properties the
   engine is arranged around.
 - [docs/adr/](docs/adr/README.mdx) — one record per architectural decision,
   with the alternatives that were rejected and why.
-- [docs/METRICS.md](docs/METRICS.md) — every metric, its labels, and
+- [docs/user/07-reference/metrics.md](docs/user/07-reference/metrics.md) — every metric, its labels, and
   alerting starting points.
 - [examples/docker](examples/docker) — containers and Kubernetes.
 - [examples/lambda-s3](examples/lambda-s3) — AWS Lambda, one SQS batch of S3

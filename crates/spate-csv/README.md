@@ -36,7 +36,7 @@ deserializer:
     on_error: skip
 ```
 
-The [CSV and TSV page](https://spate.kainth.dev/docs/user-guide/connectors/formats/csv)
+The [CSV and TSV page](https://spate.kainth.dev/docs/user/connectors/formats/csv)
 lists every key with its default.
 
 ## Formats
@@ -106,7 +106,7 @@ not UTF-8 text, or different from `columns`.
 
 - [`spate`](https://crates.io/crates/spate) — the facade an application depends
   on, with the Cargo snippet.
-- [CSV and TSV page](https://spate.kainth.dev/docs/user-guide/connectors/formats/csv)
+- [CSV and TSV page](https://spate.kainth.dev/docs/user/connectors/formats/csv)
   — every key and the field rules.
-- [S3 source](https://spate.kainth.dev/docs/user-guide/connectors/sources/s3) —
+- [S3 source](https://spate.kainth.dev/docs/user/connectors/sources/s3) —
   takes this crate's framers to cut objects into records.

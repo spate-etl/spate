@@ -43,7 +43,7 @@ move to the end could pass records no sink had written.
 
 ## A partition with no commit restarted at its end
 
-Spate's [delivery guarantee](/docs/INVARIANTS#inv-1) says a source never commits
+Spate's [delivery guarantee](/docs/developer/invariants#inv-1) says a source never commits
 past a record the sink has not acknowledged. The Kafka source kept it by
 committing only offsets the sink had written. This meant that a partition with
 no acknowledged record had no commit, and under `latest` librdkafka started it
@@ -208,7 +208,7 @@ Under `error`, a detected truncation fails the source.
 ## What `latest` still skips
 
 Under `latest`, four starts still skip records, and
-[INV-1](/docs/INVARIANTS#inv-1) states each one. A group's first start begins at
+[INV-1](/docs/developer/invariants#inv-1) states each one. A group's first start begins at
 the end, as `latest` asks. A partition added to the topic starts at its end,
 past the records written before the group first assigned it. New partitions
 appear when librdkafka refreshes metadata, by default every five minutes. A
@@ -236,6 +236,6 @@ source:
 A new group then reads the topic's whole history before it reaches new records.
 
 [How offsets are
-committed](/docs/user-guide/connectors/sources/kafka#how-offsets-are-committed),
+committed](/docs/user/connectors/sources/kafka#how-offsets-are-committed),
 on the Kafka source page, has every start rule, including the `error` policy.
 

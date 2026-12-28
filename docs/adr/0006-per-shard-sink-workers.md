@@ -83,5 +83,5 @@ ever set it.
 - Landed in `c8973e6`; the readiness hook in `e062465`.
 - [ADR-0007](0007-clickhouse-insert-path.md) — what a sealed batch becomes on
   the wire for the first destination this served.
-- [Sink sharding](../user-guide/02-concepts/05-sink-sharding.mdx) — the routing
+- [Sink sharding](../user/02-concepts/05-sink-sharding.mdx) — the routing
   and worker model as it behaves in operation.

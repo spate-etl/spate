@@ -110,7 +110,7 @@ The other options were set aside for these reasons:
   section) through [#2687](https://github.com/spate-etl/spate/pull/2687), the
   last connector to read a store, under
   [#2586](https://github.com/spate-etl/spate/issues/2586).
-- [The configuration reference](../user-guide/07-reference/configuration.mdx#stores)
+- [The configuration reference](../user/07-reference/configuration.mdx#stores)
   states the section's rules.
 - [Adding a connector crate](../developer/06-connector-crate.md#take-the-connection-from-a-store-or-refuse-one)
   states how a connector reads its store.

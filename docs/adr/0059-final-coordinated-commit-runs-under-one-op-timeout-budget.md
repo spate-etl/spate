@@ -160,5 +160,5 @@ after the change.
   meets.
 - [ADR-0029](0029-framework-owned-coordination-driver.md) — the driver that
   owns the per-split commits.
-- [Graceful shutdown](../user-guide/03-guides/graceful-shutdown.mdx) — the
+- [Graceful shutdown](../user/03-guides/graceful-shutdown.mdx) — the
   shutdown steps and the sizing rule.

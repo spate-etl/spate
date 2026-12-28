@@ -36,7 +36,7 @@ These members set `publish = false`:
 
 ## Put shared code in `spate-core`, unless its API names a connector type
 
-When two crates need the same mechanism, it lives in `spate-core`, within the limits [INV-6](../INVARIANTS.md) sets on its public API.
+When two crates need the same mechanism, it lives in `spate-core`, within the limits [INV-6](invariants.md) sets on its public API.
 A mechanism whose API names a vendor client's types is shared through `#[doc(hidden)]` items, outside the semver promise.
 `spate-object-store` holds those items for `object_store` clients beside its object-storage sources.
 A helper that only this repository's tests and benches need goes in `test-support/`.
@@ -51,16 +51,16 @@ A change that would add a second copy moves the first one to `spate-core`, the h
 
 ## Where the engine's properties are written down
 
-- [`docs/INVARIANTS.md`](../INVARIANTS.md) numbers the properties the engine holds to, and is the only place they are stated in full.
+- [`docs/developer/invariants.md`](invariants.md) numbers the properties the engine holds to, and is the only place they are stated in full.
   Cite a property by its number, such as INV-6.
   The pull request template asks which numbers a change touches.
 - [`docs/adr/`](../adr/README.mdx) holds the architecture decision records, one file per decision.
   A record is revised in place until a release contains it.
   After that it is never rewritten: a later record supersedes it, and both stay.
   `cargo xtask adr new <slug>` starts a record from `docs/adr/_template.md`, which states when a decision needs one.
-- [Architecture](../user-guide/02-concepts/01-architecture.mdx) in the user guide describes how the engine is put together today.
-- [`docs/METRICS.md`](../METRICS.md) lists every metric family and its labels.
-- [Instrumenting connectors § Contracts](../user-guide/06-extending/instrumenting-connectors.mdx#contracts) states how a metric family or label key is named, in the framework and in every connector.
+- [Architecture](../user/02-concepts/01-architecture.mdx) in the user guide describes how the engine is put together today.
+- [`docs/user/07-reference/metrics.md`](../user/07-reference/metrics.md) lists every metric family and its labels.
+- [Instrumenting connectors § Contracts](../user/06-extending/instrumenting-connectors.mdx#contracts) states how a metric family or label key is named, in the framework and in every connector.
 
 ## Where the rest of the repository lives
 

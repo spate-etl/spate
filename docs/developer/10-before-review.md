@@ -10,7 +10,7 @@ The list also tells you what a review comment asks for.
 
 ## Cite the invariants by number
 
-When a change touches a property in [Spate invariants](../INVARIANTS.md), cite its number in the pull request body and say how the property still holds.
+When a change touches a property in [Spate invariants](invariants.md), cite its number in the pull request body and say how the property still holds.
 The pull request template asks for each number.
 
 Most changes touch none of the invariants, and "None" is then the answer.
@@ -89,7 +89,7 @@ A breaking change's fragment opens with `**Breaking:**`, and the pull request te
 ### Choose the breaking marker
 
 Mark a change when it breaks something that the last release documented.
-[Compatibility](../user-guide/07-reference/compatibility.mdx) states what a release keeps, and it decides each case.
+[Compatibility](../user/07-reference/compatibility.mdx) states what a release keeps, and it decides each case.
 
 1. Read what `cargo xtask semver-checks --against-registry` lists for the crates you changed.
    A break in a public item needs the marker.
@@ -109,7 +109,7 @@ The table gives the answer under this rule.
 
 | Change | Breaking | Reason |
 | --- | --- | --- |
-| Three engine metrics take new names (#2305) | Yes | `docs/METRICS.md` listed the old names. |
+| Three engine metrics take new names (#2305) | Yes | `docs/user/07-reference/metrics.md` listed the old names. |
 | `pipeline.pinning` takes `none` in place of `off` (#2385) | Yes | The configuration reference gave `off` as a value and as the default. |
 | A schema registry `url` with a query fails at load (#2713) | No | The docs asked for a base URL, and the client never sent the query. |
 | The Kafka source applies `topic.auto.offset.reset` (#1274) | No | The docs named only `auto.offset.reset`, and the source ignored the prefixed key. |

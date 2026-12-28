@@ -130,5 +130,5 @@ whether a host's pipeline threads or its I/O runtime are the limit.
   write the coded frames.
 - [ADR-0007](0007-clickhouse-insert-path.md) — frames encoded on pipeline
   threads, and identical bytes on retry.
-- [Custom sinks](../user-guide/06-extending/custom-sink.mdx) — attaching a
+- [Custom sinks](../user/06-extending/custom-sink.mdx) — attaching a
   codec to a sink's parts.

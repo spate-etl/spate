@@ -111,5 +111,5 @@ three cases on a real broker.
 Landed with the pull request that closes #1758.
 [ADR-0093](0093-a-kafka-feed-commits-past-offsets-with-no-record.md) is the
 rule for raising a partition's next offset on the consumer thread.
-[Kafka feed: When retention deletes a unit's message](../user-guide/04-connectors/feeds/kafka/README.mdx#when-retention-deletes-a-units-message)
+[Kafka feed: When retention deletes a unit's message](../user/04-connectors/feeds/kafka/README.mdx#when-retention-deletes-a-units-message)
 states the behavior.

@@ -53,7 +53,7 @@ stores:
   errors start at `kafka`, such as `kafka.brokers`.
 
 The
-[Kafka store section](https://spate.kainth.dev/docs/user-guide/connectors/sources/kafka#the-kafka-store)
+[Kafka store section](https://spate.kainth.dev/docs/user/connectors/sources/kafka#the-kafka-store)
 of the source page has the full key table.
 
 ## Source
@@ -94,9 +94,9 @@ map refuses each property the source owns, with the reason, and any cooperative
 assignment strategy.
 
 The
-[Kafka source page](https://spate.kainth.dev/docs/user-guide/connectors/sources/kafka#configuration)
+[Kafka source page](https://spate.kainth.dev/docs/user/connectors/sources/kafka#configuration)
 has the full key table, and its
-[passthrough section](https://spate.kainth.dev/docs/user-guide/connectors/sources/kafka#the-rdkafka-passthrough-and-the-denylist)
+[passthrough section](https://spate.kainth.dev/docs/user/connectors/sources/kafka#the-rdkafka-passthrough-and-the-denylist)
 lists every refused property.
 
 ### Delivery
@@ -114,9 +114,9 @@ lists every refused property.
   `latest` by default. Under `latest`, every later start resumes from a
   committed offset.
 
-[How offsets are committed](https://spate.kainth.dev/docs/user-guide/connectors/sources/kafka#how-offsets-are-committed)
+[How offsets are committed](https://spate.kainth.dev/docs/user/connectors/sources/kafka#how-offsets-are-committed)
 covers each case, and
-[Delivery guarantees](https://spate.kainth.dev/docs/user-guide/concepts/delivery-guarantees)
+[Delivery guarantees](https://spate.kainth.dev/docs/user/concepts/delivery-guarantees)
 covers the framework's side.
 
 ### Headers and topic
@@ -125,7 +125,7 @@ Each payload reports its topic as an attribute, and with `headers: true` its
 message's headers too. A chain reads them through `WithAttributes`. Parsed
 headers stay in memory until the batch is released, about 5 MB for a message at
 librdkafka's cap of 100,000 headers. The
-[Kafka source page](https://spate.kainth.dev/docs/user-guide/connectors/sources/kafka#headers-and-topic)
+[Kafka source page](https://spate.kainth.dev/docs/user/connectors/sources/kafka#headers-and-topic)
 lists how each header reads.
 
 ### Parallelism
@@ -134,7 +134,7 @@ Each partition the group assigns to the process becomes one lane, and the
 framework spreads the lanes across pipeline threads. A lane is polled only by
 the thread that owns it, so decode parallelism is
 `min(assigned partitions, pipeline.threads)`. The
-[architecture page](https://spate.kainth.dev/docs/user-guide/concepts/architecture#lane-count-is-read-concurrency-not-decode-parallelism)
+[architecture page](https://spate.kainth.dev/docs/user/concepts/architecture#lane-count-is-read-concurrency-not-decode-parallelism)
 explains why lanes beyond the thread count add no throughput.
 
 A process runs one consumer by default. `consumers` runs more members of the
@@ -142,7 +142,7 @@ group in the same process, each with its own share of the partitions. A
 consumer beyond the topic's partition count holds nothing, so the partition
 count bounds the consumers that do work across every process in the group. To
 scale out, run more processes in the group and give the topic more partitions.
-[More consumers in one process](https://spate.kainth.dev/docs/user-guide/connectors/sources/kafka/performance-tuning#more-consumers-in-one-process)
+[More consumers in one process](https://spate.kainth.dev/docs/user/connectors/sources/kafka/performance-tuning#more-consumers-in-one-process)
 says when a second consumer helps.
 
 ## Sink
@@ -178,9 +178,9 @@ throughput lever. The `rdkafka:` map refuses each property the sink owns, with
 the reason, and the properties the framework owns for every client.
 
 The
-[Kafka sink page](https://spate.kainth.dev/docs/user-guide/connectors/sinks/kafka#configuration)
+[Kafka sink page](https://spate.kainth.dev/docs/user/connectors/sinks/kafka#configuration)
 has the full key table, and the
-[sink section reference](https://spate.kainth.dev/docs/user-guide/reference/configuration#sink-section)
+[sink section reference](https://spate.kainth.dev/docs/user/reference/configuration#sink-section)
 lists the framework's keys.
 
 ### Writes and retries
@@ -203,9 +203,9 @@ lists the framework's keys.
 Consumers of the output topic have to tolerate duplicates, for example by
 keying idempotent handling on a payload identity, or by compacting the topic on
 the message key.
-[How a batch becomes durable](https://spate.kainth.dev/docs/user-guide/connectors/sinks/kafka#how-a-batch-becomes-durable)
+[How a batch becomes durable](https://spate.kainth.dev/docs/user/connectors/sinks/kafka#how-a-batch-becomes-durable)
 and
-[Delivery semantics](https://spate.kainth.dev/docs/user-guide/connectors/sinks/kafka#delivery-semantics)
+[Delivery semantics](https://spate.kainth.dev/docs/user/connectors/sinks/kafka#delivery-semantics)
 on the sink page cover each case.
 
 ### Keys and message size
@@ -216,7 +216,7 @@ on the sink page cover each case.
   `JsonFormat::encoder`, and `encoder_with` wraps any `MessageEncoder`. A
   custom encoder can set a key, headers or a tombstone, and can write the
   payload with a `PayloadEncoder` through `KafkaMessage::payload_mut`. The
-  [JSON format page](https://spate.kainth.dev/docs/user-guide/connectors/formats/json#writing-json)
+  [JSON format page](https://spate.kainth.dev/docs/user/connectors/formats/json#writing-json)
   covers writing JSON.
 - A record carries only a hash of its source message key. A Kafka-to-Kafka
   pipeline that keeps keys derives them again with `with_key_fn` or
@@ -267,9 +267,9 @@ days. The feed's `rdkafka:` map configures all seven of the feed's clients,
 after the store's, and it refuses each property any of them owns.
 
 The
-[Kafka feed page](https://spate.kainth.dev/docs/user-guide/connectors/feeds/kafka#configuration)
+[Kafka feed page](https://spate.kainth.dev/docs/user/connectors/feeds/kafka#configuration)
 has the full key table, and its
-[Topics section](https://spate.kainth.dev/docs/user-guide/connectors/feeds/kafka#topics)
+[Topics section](https://spate.kainth.dev/docs/user/connectors/feeds/kafka#topics)
 says how to create each topic.
 
 ### Unit lifecycle
@@ -298,9 +298,9 @@ A write that fails transiently is sent again after a backoff from 200 ms up to
 5 s while the worker still owns its partition, and only its own partition waits
 for it. Each wait is drawn at random between 80% and 100% of its step, so writes
 that fail together are sent again apart.
-[How a unit finishes](https://spate.kainth.dev/docs/user-guide/connectors/feeds/kafka#how-a-unit-finishes)
+[How a unit finishes](https://spate.kainth.dev/docs/user/connectors/feeds/kafka#how-a-unit-finishes)
 and
-[Counting deliveries](https://spate.kainth.dev/docs/user-guide/connectors/feeds/kafka#counting-deliveries)
+[Counting deliveries](https://spate.kainth.dev/docs/user/connectors/feeds/kafka#counting-deliveries)
 cover each case.
 
 ### Pairs with
@@ -318,9 +318,9 @@ cover each case.
 - A dead-letter topic an earlier job wrote fails a later job as stalled, so
   give each bounded job fresh work, retry, dead-letter and attempt topics.
 
-[Ending a bounded job](https://spate.kainth.dev/docs/user-guide/connectors/feeds/kafka#ending-a-bounded-job)
+[Ending a bounded job](https://spate.kainth.dev/docs/user/connectors/feeds/kafka#ending-a-bounded-job)
 covers the depth reads, and the
-[S3 source page](https://spate.kainth.dev/docs/user-guide/connectors/sources/s3#how-a-bounded-job-ends)
+[S3 source page](https://spate.kainth.dev/docs/user/connectors/sources/s3#how-a-bounded-job-ends)
 states when a worker ends the job.
 
 ## Sharp edges
@@ -329,28 +329,28 @@ states when a worker ends the job.
   committed offset starts at its end, and the source skips the records already
   on it. Set `auto.offset.reset: earliest` in the source's `rdkafka:` map to
   read them. See
-  [How offsets are committed](https://spate.kainth.dev/docs/user-guide/connectors/sources/kafka#how-offsets-are-committed).
+  [How offsets are committed](https://spate.kainth.dev/docs/user/connectors/sources/kafka#how-offsets-are-committed).
 - On the source, `statistics_interval: 0s` also removes consumer lag. The lag
   comes from librdkafka's statistics and has no other input. See the
-  [source's configuration](https://spate.kainth.dev/docs/user-guide/connectors/sources/kafka#configuration).
+  [source's configuration](https://spate.kainth.dev/docs/user/connectors/sources/kafka#configuration).
 - Without `kafka-tls`, a store refuses a TLS or SASL request in its `rdkafka:`
   map, and a `tls.root_ca`, at load. See
-  [Security](https://spate.kainth.dev/docs/user-guide/connectors/sources/kafka#security-tls-mtls-sasl).
+  [Security](https://spate.kainth.dev/docs/user/connectors/sources/kafka#security-tls-mtls-sasl).
 - A store with a non-empty `sasl.password` and
   `security.protocol: sasl_plaintext` loads. Each component that reads it logs
   one warning that the credential is sent without TLS, naming the store's
   position, such as `stores.cluster.kafka`. See
-  [Security](https://spate.kainth.dev/docs/user-guide/connectors/sources/kafka#security-tls-mtls-sasl).
+  [Security](https://spate.kainth.dev/docs/user/connectors/sources/kafka#security-tls-mtls-sasl).
 - The feed never creates a topic. Create all four before the first worker
   starts: the attempt topic compacted and nothing else, the other three not
   compacted, and the work topic with `message.timestamp.type=LogAppendTime`.
   See
-  [Startup checks](https://spate.kainth.dev/docs/user-guide/connectors/feeds/kafka#startup-checks).
+  [Startup checks](https://spate.kainth.dev/docs/user/connectors/feeds/kafka#startup-checks).
 - Each partition of the feed's work and retry topics is read by one worker at a
   time, so the larger of the two partition counts bounds how many workers read
   at once. If the counts differ and any worker sets a non-empty `client.rack`,
   the number can reach the sum of the two counts. See
-  [Topics](https://spate.kainth.dev/docs/user-guide/connectors/feeds/kafka#topics).
+  [Topics](https://spate.kainth.dev/docs/user/connectors/feeds/kafka#topics).
 
 ## Metrics
 
@@ -359,10 +359,10 @@ Each role registers families of its own, prefixed `spate_kafka_source_`,
 the feed's client statistics, translate librdkafka's statistics and are
 registered only when `statistics_interval` is above zero. The feed's write
 families do not depend on it. The Metrics section of the
-[source](https://spate.kainth.dev/docs/user-guide/connectors/sources/kafka#metrics),
-[sink](https://spate.kainth.dev/docs/user-guide/connectors/sinks/kafka#metrics)
+[source](https://spate.kainth.dev/docs/user/connectors/sources/kafka#metrics),
+[sink](https://spate.kainth.dev/docs/user/connectors/sinks/kafka#metrics)
 and
-[feed](https://spate.kainth.dev/docs/user-guide/connectors/feeds/kafka#metrics)
+[feed](https://spate.kainth.dev/docs/user/connectors/feeds/kafka#metrics)
 pages lists each family with its labels.
 
 ## Dependencies
@@ -371,7 +371,7 @@ pages lists each family with its labels.
 working C toolchain, and the first build takes a few minutes. `kafka-tls` also
 compiles OpenSSL from vendored sources and needs Perl 5. Windows is not
 supported. The
-[toolchain requirements](https://spate.kainth.dev/docs/user-guide/getting-started/installation#toolchain-requirements)
+[toolchain requirements](https://spate.kainth.dev/docs/user/getting-started/installation#toolchain-requirements)
 give the detail.
 
 No `rdkafka` type appears in this crate's public API, so an `rdkafka` major
@@ -381,14 +381,14 @@ release is not a breaking change here.
 
 - [`spate`](https://crates.io/crates/spate) — the facade an application depends
   on, with the Cargo snippet.
-- [Kafka source page](https://spate.kainth.dev/docs/user-guide/connectors/sources/kafka)
+- [Kafka source page](https://spate.kainth.dev/docs/user/connectors/sources/kafka)
   — every source key, the passthrough denylist, offset commits and the metric
   families.
-- [Kafka source performance tuning](https://spate.kainth.dev/docs/user-guide/connectors/sources/kafka/performance-tuning)
+- [Kafka source performance tuning](https://spate.kainth.dev/docs/user/connectors/sources/kafka/performance-tuning)
   — prefetch depth, thread sizing and scaling past one consumer.
-- [Kafka sink page](https://spate.kainth.dev/docs/user-guide/connectors/sinks/kafka)
+- [Kafka sink page](https://spate.kainth.dev/docs/user/connectors/sinks/kafka)
   — every sink key, error classes, keys and tombstones, and the metric families.
-- [Kafka feed page](https://spate.kainth.dev/docs/user-guide/connectors/feeds/kafka)
+- [Kafka feed page](https://spate.kainth.dev/docs/user/connectors/feeds/kafka)
   — topics, startup checks, attempt counting, stopping and the metric families.
 - [API documentation on docs.rs](https://docs.rs/spate-kafka) — the source, the
   sink and the feed, and their configuration types.

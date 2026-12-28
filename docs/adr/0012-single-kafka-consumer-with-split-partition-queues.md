@@ -101,5 +101,5 @@ couple of percent. Measured by a rig this repository no longer carries.
   `crates/spate-kafka/src/source.rs`, which is kept beside the code it
   describes; this record says why the topology was chosen, not how it currently
   works.
-- [Kafka source](../user-guide/04-connectors/sources/kafka/README.mdx) — the
+- [Kafka source](../user/04-connectors/sources/kafka/README.mdx) — the
   connector's configuration and the trade as an operator sees it.

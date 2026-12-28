@@ -67,5 +67,5 @@ zero.
 - [ADR-0040](0040-rebalance-delay.md) — the withholding this narrows.
 - [ADR-0027](0027-split-delivery-attempts-and-quarantine.md) — why a released
   split's move consumes no attempt.
-- [Scaling out](../user-guide/05-deployment/scaling-out.mdx) — the behavior on
+- [Scaling out](../user/05-deployment/scaling-out.mdx) — the behavior on
   a SIGTERM and on a crash.

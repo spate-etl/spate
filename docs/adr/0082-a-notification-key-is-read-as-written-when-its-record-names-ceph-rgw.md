@@ -85,5 +85,5 @@ key's read against Ceph RGW through the Kafka feed in the Docker job.
 - [ADR-0079](0079-the-feed-is-configured-in-a-top-level-section-and-provisioned-by-the-operator.md)
   — the operator provisions the notification target, so Spate reads the store
   only through what it sends.
-- [S3 source](../user-guide/04-connectors/sources/s3/README.mdx#storage-notifications)
+- [S3 source](../user/04-connectors/sources/s3/README.mdx#storage-notifications)
   — the key rule and each store's settings.

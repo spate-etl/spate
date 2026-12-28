@@ -93,5 +93,5 @@ three of five.
 ## More information
 
 - Landed in the pull request that closes #1765.
-- [Kafka feed](../user-guide/04-connectors/feeds/kafka/README.mdx) states the
+- [Kafka feed](../user/04-connectors/feeds/kafka/README.mdx) states the
   isolation level of each client.

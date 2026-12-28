@@ -83,5 +83,5 @@ that the token was ignored.
 - Landed in `c8973e6`; extended with the Native format and quorum notes later.
 - [ADR-0006](0006-per-shard-sink-workers.md) — the worker model that produces
   the sealed batches this encodes.
-- [ClickHouse sink](../user-guide/04-connectors/sinks/clickhouse/README.mdx) —
+- [ClickHouse sink](../user/04-connectors/sinks/clickhouse/README.mdx) —
   configuration, the deduplication window requirement, and the quorum trade.

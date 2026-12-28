@@ -150,7 +150,7 @@ invocation, and its README covers the build and the queue settings.
 
 ## Related
 
-- [User guide](https://spate.kainth.dev/docs/user-guide/) — the concepts these
+- [User guide](https://spate.kainth.dev/docs/user/) — the concepts these
   examples are worked instances of
 - [`spate` on docs.rs](https://docs.rs/spate) — every type and feature named here
 - [`spate-test`](https://docs.rs/spate-test) — the scripted source and sink the

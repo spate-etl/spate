@@ -104,9 +104,9 @@ AWS SDK's profile provider. Nothing checks a new connector against the rule.
   error text.
 - [ADR-0081](0081-a-rejected-credential-or-tls-handshake-is-fatal-unless-throttled.md)
   — the rule this extends to credential services.
-- [Securing connections](../user-guide/03-guides/securing-connections.mdx) —
+- [Securing connections](../user/03-guides/securing-connections.mdx) —
   what each class of failure does at runtime.
-- [SQS feed → Security](../user-guide/04-connectors/feeds/sqs/README.mdx#security-credentials-permissions-and-tls)
+- [SQS feed → Security](../user/04-connectors/feeds/sqs/README.mdx#security-credentials-permissions-and-tls)
   — the answers the SQS feed retries.
-- [S3 source → Security](../user-guide/04-connectors/sources/s3/README.mdx#security-credentials-and-region)
+- [S3 source → Security](../user/04-connectors/sources/s3/README.mdx#security-credentials-and-region)
   — the answers the S3 source stops on.

@@ -76,5 +76,5 @@ the checkpointer has not authorized.
 
 - Landed in `c8973e6`; the `yaml_serde` provenance was recorded in `2008877`
   after the library question was investigated.
-- [Configuration reference](../user-guide/07-reference/configuration.mdx) —
+- [Configuration reference](../user/07-reference/configuration.mdx) —
   every framework-owned key.

@@ -158,5 +158,5 @@ group. It never subscribes, so it never takes part in the feed's rebalances.
 - The backend can move to share groups once librdkafka's share consumer is
   production-ready. Cooperative assignment is the change to revisit when
   rebalance replay costs a deployment too much.
-- [Kafka feed](../user-guide/04-connectors/feeds/kafka/README.mdx) — the
+- [Kafka feed](../user/04-connectors/feeds/kafka/README.mdx) — the
   topics to create, the attempt record's format, and what counting costs.

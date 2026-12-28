@@ -150,5 +150,5 @@ outside the identifier or dotted `outer.inner` shape.
   configuration surface this record takes a field out of.
 - [ADR-0007](0007-clickhouse-insert-path.md) — the pre-encoded RowBinary
   frames whose field order is the wire contract.
-- [Schema validation](../user-guide/04-connectors/sinks/clickhouse/schema-validation.mdx)
+- [Schema validation](../user/04-connectors/sinks/clickhouse/schema-validation.mdx)
   — the two-moment check this record moves half of to startup.

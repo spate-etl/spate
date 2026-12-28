@@ -95,5 +95,5 @@ without an elector.
 - Landed in the pull request closing #895.
 - [ADR-0026](0026-coordination-fencing.md) — the plan record's revision as the
   leader fence.
-- [Scaling out](../user-guide/05-deployment/scaling-out.mdx) — the rule that
+- [Scaling out](../user/05-deployment/scaling-out.mdx) — the rule that
   every replica reads the records the others write.

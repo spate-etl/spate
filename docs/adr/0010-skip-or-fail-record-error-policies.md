@@ -58,5 +58,5 @@ than only logs.
 ## More information
 
 - Landed in `c8973e6`.
-- [Error handling](../user-guide/02-concepts/04-error-handling.mdx) — the
+- [Error handling](../user/02-concepts/04-error-handling.mdx) — the
   taxonomy, the defaults, and what each policy does in operation.

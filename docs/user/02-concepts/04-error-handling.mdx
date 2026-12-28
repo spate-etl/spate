@@ -1,0 +1,170 @@
+---
+description: "The error taxonomy of retryable, record-level, and fatal failures, and the Skip or Fail policies for each stage."
+---
+
+# Error handling
+
+Spate sorts every failure into one of three classes, gives you exactly two
+policies for the record-level class, and surfaces all of it through
+metrics. A record has no dead-letter queue, and nothing is dropped silently.
+
+## The taxonomy
+
+| Class | Examples | What happens |
+|---|---|---|
+| **Retryable** | Transient sink I/O: a timeout, a connection reset, one replica down | Handled by the sink layer: the same sealed batch retries on the next healthy replica with capped exponential backoff and circuit breakers. Not your problem unless it persists — watch `spate_sink_retries_total` and `spate_sink_replica_healthy`, with `spate_sink_replica_errors_total` to pin the failing endpoint and `spate_sink_shard_healthy` for the whole-shard escalation. The retry counter only moves on an *attempt*, so pair it with `spate_sink_retry_backoff_seconds` — the gauge that says whether the shard is asleep between attempts on an available replica right now, and for how long. |
+| **Record-level** | A payload that won't deserialize, a `try_map` closure returning `Err`, a user stage reporting an error | Subject to the per-stage policy: **Skip** or **Fail** (below). |
+| **Fatal** | Invariant violations, unusable configuration, a sink write that exhausts every option, a deserializer that can decode nothing further (a schema source that rejects its credentials, say) | The pipeline transitions to Failed and the process exits non-zero. Kubernetes restarts it; delivery resumes from the last committed watermark. A sink write reaches Failed through the stalled-watermark limit below. A sink check that finds its remote changed fails the run on the controller's next pass. |
+
+An error can carry the client error that caused it as its source. Spate logs
+the source with the error, and the failure reason ends with it. Decide in code
+by the error's class. The source is there for logging, and its type can change
+when Spate updates a client crate.
+
+## Record-level policy: Skip or Fail — nothing else
+
+- **Skip**: count the record on a metric, resolve its acknowledgment as
+  delivered (so the watermark advances past it; an intentional drop must
+  never stall commits), and continue.
+- **Fail**: stop the pipeline. The batch resolves as failed, the watermark
+  stalls, the process exits non-zero, and the data replays after restart. The
+  operator stage that tripped counts one
+  `spate_operator_errors_total{error_type="fatal"}` under its own `component`
+  label, so the exposition names it. A deserializer counts
+  `spate_deser_records_total{outcome="error"}` either way.
+
+A deserializer can also report that it can decode no further payload at all.
+That error is fatal under either policy. The payload counts as an error and
+never as a drop.
+
+Defaults follow the likely blast radius: **deserializers default to Skip**
+(one poison record shouldn't take the pipeline down),
+**operators default to Fail** (an error in your own transform is a bug you
+want to see immediately). Both are overridable per stage. The policy is the
+second argument. The stage below is an ordinary transform that happens to be
+able to reject its input, which is the common shape. It builds a row from a
+decoded record, and the two inputs it cannot build one from take the policy
+rather than stopping the pipeline.
+
+```rust file=crates/spate/examples/kafka_avro_to_clickhouse.rs region=validate
+```
+
+The stage comes from
+[`kafka_avro_to_clickhouse.rs`](repo:crates/spate/examples/kafka_avro_to_clickhouse.rs);
+[Your first pipeline](../01-getting-started/03-first-pipeline.mdx) runs that
+example end to end.
+
+There is deliberately no dead-letter queue for records: the target
+environments have no owned destination for one, and a half-owned one is worse
+than none. A work feed's dead-letter destination holds units, not records, and
+the [section below](#a-stalled-feed-job) covers it.
+If you need one, an `inspect`/`flat_map` stage that writes failures to your
+own side channel is the extension point. See
+[Custom operators](../06-extending/custom-operators.mdx).
+
+## A stalled feed job
+
+A [work feed](09-work-feed.mdx) moves a unit that keeps failing to its
+dead-letter destination, and stops delivering it. A bounded job reads that
+destination once its feed has stayed empty over the settling window. When it
+holds units the job is stalled: the pipeline fails with an error that includes
+`bounded feed job stalled:` and names the destination and its count, and the
+process exits non-zero. A stalled job never reports success over a unit it did
+not read. A restart does not help, since the units sit in the dead-letter
+destination; fix what made them fail, then re-run the job with them.
+
+On Apache Kafka, a job can end `Completed` over a dead-lettered unit while a
+broker is cut off from its cluster
+([Kafka feed: A broker cut off from its cluster](../04-connectors/feeds/kafka/README.mdx#a-broker-cut-off-from-its-cluster)).
+
+A run on an in-process feed that code
+[seeded](09-work-feed.mdx#how-a-bounded-job-ends) is not a bounded job. Its
+source can end it without failing over dead letters, because the code that
+seeded the feed reads them from it.
+
+A job that runs until a shutdown, with no job location, does not end over its
+dead-letter destination and keeps reading past it. The runtime publishes the
+destination's depth as `spate_feed_dead_letter_units`, and
+[Monitoring](../05-deployment/monitoring.mdx) gives the alert on it.
+
+:::note Connector specifics
+Re-running a stalled job:
+[S3](../04-connectors/sources/s3/README.mdx#how-a-bounded-job-ends).
+:::
+
+## Everything is surfaced through metrics
+
+Every drop has a `reason`; every error has an `error_type`. The pattern is
+`*_dropped_total{reason}` for intentional removals and
+`*_errors_total{error_type}` for failures:
+
+| Metric | Labels | Description |
+|---|---|---|
+| `spate_deser_records_dropped_total` | `reason` (`skip_policy`) | Payloads dropped by the deserializer's Skip policy. |
+| `spate_operator_records_dropped_total` | `reason` (`filtered`, `skip_policy` or `unrouted`) | Records removed by `filter`, dropped by a Skip policy, or matching no split-sink branch. Each keeps its own reason. |
+| `spate_operator_errors_total` | `error_type` (`record_level` or `fatal`) | Errors by what the stage did with them: `record_level` for a record a Skip policy dropped, `fatal` for a failure that stopped the pipeline. No error here is retryable, since an operator stage carries no error class to retry on. |
+| `spate_sink_errors_total` | `shard`, `error_type` | Write errors by taxonomy class. |
+| `spate_source_errors_total` | `op`, `error_type` | Errors the source returned, by the call and the class the source gave them. The runtime polls again after every class except `fatal`. |
+| `spate_feed_errors_total` | `op`, `error_type` | Feed calls answered with an error, by the call and the feed's error kind. |
+| `spate_deser_not_ready_replays_total` | — | Deserialization deferred because an upstream dependency was not yet available. |
+
+That last one is not an error. A deserializer can report that it is **not
+ready** rather than that it failed (waiting on a schema fetch, say). The
+framework retries it **without pausing the source**, because the source is
+not the problem and pausing it would slow a pipeline that is only waiting on
+a lookup. A rising count is
+normal during a cold start and suspicious in steady state: it means something
+upstream is repeatedly not answering in time.
+
+This is distinct from the sink being full, which *does* pause the source. Both
+report the push as blocked; only the reason differs. See
+[Backpressure](03-backpressure.mdx).
+
+A useful alert from [Metrics](../07-reference/metrics.md): a non-zero
+`rate(spate_deser_records_dropped_total[5m])` means schema drift or poison
+messages are being skipped. See
+[Monitoring](../05-deployment/monitoring.mdx) for the full set of alerts.
+
+## Fatal errors, panics, and stalled watermarks
+
+- **Panic policy**: panics in user code (operators, encoders) are caught
+  per batch. The batch resolves as Failed, its partition's watermark
+  stalls, the pipeline transitions to Failed, and the process exits
+  non-zero. There is no thread resurrection; the orchestrator restarts the
+  process and the data replays. A crash never commits past unwritten data
+  (see [Delivery guarantees](02-delivery-guarantees.mdx)).
+- **Stalled watermarks are bounded**: a fatal sink write abandons its batch
+  and permanently stalls that partition's watermark. If any partition stays
+  stalled behind a failed batch longer than
+  `checkpoint.stalled_fail_after` (default 120s), the controller fails the
+  whole pipeline, so it restarts and replays instead of running indefinitely
+  while committing nothing for that partition. The failure names each sink
+  that abandoned a batch, with the error that ended its latest one. Alert on
+  `spate_checkpoint_watermark_age_seconds` well before that deadline. On a
+  [seeded S3 run](../04-connectors/sources/s3/README.mdx#a-run-on-a-seeded-feed),
+  which has no restart, the source fails each unit with records in the batch
+  back to its feed instead. A batch abandoned because a sink check stopped
+  its sink fails no unit back: the run fails first.
+- **Exit codes are the contract with the orchestrator**: `run` returns an
+  exit report; `report.exit_code()` is non-zero for any failed state. Wire
+  it through `std::process::exit` as the examples do. A release keeps the codes
+  ([Compatibility](../07-reference/compatibility.mdx)).
+
+## Choosing policies
+
+- Data you don't control (an upstream source you don't own): Skip at the
+  deserializer, plus an alert on the drop rate.
+- Your own transforms: Fail. If a `try_map` starts erroring, you shipped a
+  bug or the upstream contract changed. Either way you want a loud stop,
+  not a quiet trickle of dropped records.
+- Skip is only safe where dropping is *semantically acceptable*. If every
+  record is money, Fail everywhere and treat the replay as the recovery
+  path.
+
+## Further reading
+
+- [ADR-0010](../../adr/0010-skip-or-fail-record-error-policies.md) —
+  the canonical policy statement.
+- [Metrics](../07-reference/metrics.md) — the full metric taxonomy.
+- [Graceful shutdown](../03-guides/graceful-shutdown.mdx) — what a
+  Fail-triggered stop does to in-flight data.

@@ -9,7 +9,7 @@
 //! The obligations an implementor takes on are spelled out in
 //! [the connector contracts][contracts].
 //!
-//! [contracts]: https://spate.kainth.dev/docs/user-guide/extending/contracts
+//! [contracts]: https://spate.kainth.dev/docs/user/extending/contracts
 
 mod barrier;
 

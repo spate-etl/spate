@@ -16,7 +16,7 @@ for (const colorMode of MODES) {
       await settleColorMode(page, colorMode);
 
       await expect(page.getByRole('heading', {level: 1})).toHaveText('No page at this address.');
-      await expect(page.getByRole('link', {name: 'Open documentation'})).toHaveAttribute('href', '/docs/user-guide');
+      await expect(page.getByRole('link', {name: 'Open documentation'})).toHaveAttribute('href', '/docs/user');
       await expect(page.getByRole('link', {name: 'Go to homepage'})).toHaveAttribute('href', '/');
       await expect(page.locator('.not-found__art')).toHaveAttribute('aria-hidden', 'true');
     });

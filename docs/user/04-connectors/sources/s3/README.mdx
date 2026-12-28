@@ -88,7 +88,7 @@ declares the same one.
 The record **format is not a config key**. The S3 source is a transport and
 owns no framing. The format's framer is wired into the source in code (see
 [Decoding records](#decoding-records)); the per-record size bound lives on the
-framer (e.g. `JsonFormat::framer_factory(max_record_bytes)`), not in this table.
+framer (e.g. `JsonFormat::framer_factory(max_record_bytes)`), not here.
 
 A stale config still carrying `lanes` (read parallelism is the feed's
 `units_held`, one data lane per held unit; see
@@ -853,7 +853,7 @@ runs a continuous job on an SQS queue. It declares the source's `s3` store and
 the feed's `sqs` store, and its `feed:` section names no `location`, so the job
 reads notifications until shutdown:
 
-```yaml file=crates/spate/examples/s3_sqs_notifications.rs region=feed title="s3_sqs_notifications.rs"
+```yaml file=crates/spate/examples/s3_sqs_notifications.rs region=feed
 ```
 
 Of the supported stores only AWS S3 sends notifications to SQS, so on a local
@@ -962,7 +962,7 @@ it names none. Every worker of a bounded job reads the job fingerprint at the
 reads a unit. A continuous job's workers read no job location. The in-process
 feed refuses a `location`.
 
-```yaml file=crates/spate/examples/s3_sqs_backfill.rs region=feed title="s3_sqs_backfill.rs"
+```yaml file=crates/spate/examples/s3_sqs_backfill.rs region=feed
 ```
 
 The block is rendered from

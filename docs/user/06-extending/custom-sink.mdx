@@ -276,7 +276,7 @@ builds the labels once from the endpoints' redacted URLs, and `probe_fn` passes
 the same labels to `endpoint_probe`, so a failed probe names a replica as its
 metrics do:
 
-```rust file=crates/spate-clickhouse/src/config.rs region=bundle title="config.rs"
+```rust file=crates/spate-clickhouse/src/config.rs region=bundle
 ```
 
 `Pipeline::sink` accepts anything implementing `SinkBundle`, and `SinkParts`

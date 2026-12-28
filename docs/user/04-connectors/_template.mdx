@@ -50,9 +50,8 @@ Construct it from the pipeline's opaque section:
   Rust is rendered from a compiled source instead. Leave the fence empty and put
   `file=crates/spate/examples/<example>.rs region=<name>` on the info string,
   with `// ANCHOR: <name>` and `// ANCHOR_END: <name>` around those lines in the
-  example. Say once in prose which example it is and how to run it; the fence
-  itself renders with no header, and `title="…"` on one fence is how a page
-  drawing on two sources marks which is which.
+  example. The build puts the example's file name above the fence. Say once in
+  prose how to run it, with a `repo:` link to the whole program.
 */}
 
 ```rust
@@ -78,7 +77,7 @@ SECTION:
 
 {/*
   Framework-owned sink-pool keys (batch/inflight/retry/breaker) do NOT belong
-  in this table. Link to the appendix instead:
+  here. Link to the appendix instead:
   ../../../07-reference/configuration.mdx#sink-pool
 */}
 

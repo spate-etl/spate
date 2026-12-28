@@ -31,6 +31,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+import {withSourceTitle} from './sourceTitle';
+
 // website/src/remark -> website/src -> website -> repository root.
 const REPO_ROOT = path.resolve(__dirname, '..', '..', '..');
 
@@ -356,11 +358,11 @@ export default function remarkTransclude() {
 
       // `file` and `region` are ours and mean nothing to @theme/CodeBlock,
       // which parses what is left (title, showLineNumbers, ...).
-      //
-      // No title is synthesised from the path. An author who wants one on a
-      // specific fence writes `title="…"`, and it survives untouched.
       node.meta = serializeMeta(
-        pairs.filter(([k]) => k !== 'file' && k !== 'region'),
+        withSourceTitle(
+          pairs.filter(([k]) => k !== 'file' && k !== 'region'),
+          fileAttr,
+        ),
       );
     });
   };

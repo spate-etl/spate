@@ -4,6 +4,7 @@ import type * as Preset from '@docusaurus/preset-classic';
 // `.ts`, and Docusaurus loads this config through jiti, which transpiles
 // nested TypeScript imports and resolves `.ts` itself.
 import transclude from './src/remark/transclude';
+import referenceLists from './src/remark/referenceLists';
 import repoLinks from './src/remark/repoLinks';
 import transcludeDeps from './src/plugins/transcludeDeps';
 import benchData from './src/plugins/benchData';
@@ -175,6 +176,7 @@ const config: Config = {
           beforeDefaultRemarkPlugins: [
             transclude,
             [repoLinks, {githubUrl, sourceRef: SOURCE_REF}],
+            referenceLists,
           ],
         },
         blog: {

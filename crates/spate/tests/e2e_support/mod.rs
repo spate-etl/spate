@@ -21,6 +21,8 @@
 // What a run sampled and how it drained go to the test log by design.
 #![allow(clippy::print_stdout)]
 
+pub mod example;
+
 use apache_avro::Schema;
 pub use rdkafka::Offset;
 use rdkafka::admin::{NewTopic, TopicReplication};
@@ -297,6 +299,20 @@ impl Harness {
 
     pub fn unpause_clickhouse(&self) {
         unpause_container(&self.ch).unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    /// Kill the ClickHouse server, so its port refuses connections, and start it
+    /// again with the data it had.
+    pub fn kill_clickhouse(&self) {
+        self.ch
+            .stop_with_timeout(Some(0))
+            .unwrap_or_else(|e| panic!("kill ClickHouse: {e}"));
+    }
+
+    pub fn restart_clickhouse(&self) {
+        self.ch
+            .start()
+            .unwrap_or_else(|e| panic!("restart ClickHouse: {e}"));
     }
 
     // ── Kafka ──────────────────────────────────────────────────────────

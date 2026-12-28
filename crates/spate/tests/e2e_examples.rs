@@ -41,47 +41,14 @@ use spate::clock::{Clock as _, SystemClock};
 use spate_test::{HANG, metric_sum, wait_for_value};
 use spate_test_kafka_read::{Take, read_kept};
 use spate_test_support::{
-    ACCESS_KEY, ElasticMq, REGION, S3Store, SECRET_KEY, admin_addr, avro_datum, docker_name,
-    from_start, producer, reported_executable, send, topic_partitions_once,
+    ACCESS_KEY, ElasticMq, REGION, S3Store, SECRET_KEY, avro_datum, docker_name, from_start,
+    producer, send, topic_partitions_once,
 };
-use std::collections::BTreeMap;
-use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
+use support::example::{
+    ORDER_SCHEMA, ORDER_SCHEMA_ID, ch_env, order, order_line, render_config, spawn, spawn_as,
+};
 use support::{Harness, ch_password, committed_total, http_get};
-
-/// Registry id the flagship example's payloads are framed under. The harness
-/// stub already serves its own `Event` schema; `OrderPlaced` gets one of its
-/// own.
-const ORDER_SCHEMA_ID: u32 = 77;
-
-const ORDER_SCHEMA: &str = r#"{"type":"record","name":"OrderPlaced","namespace":"spate.datagen","fields":[
-    {"name":"order_id","type":"long"},
-    {"name":"customer_id","type":"int"},
-    {"name":"region","type":"string"},
-    {"name":"placed_at","type":{"type":"long","logicalType":"timestamp-millis"}},
-    {"name":"lines","type":{"type":"array","items":
-      {"type":"record","name":"OrderLine","fields":[
-        {"name":"sku","type":"string"},
-        {"name":"qty","type":"int"},
-        {"name":"unit_cents","type":"int"}]}}}]}"#;
-
-/// Writer schema of `kafka_avro_flatmap_clickhouse.yaml`, restated here. It
-/// must stay identical to that file's `inline:` schema, or the example's
-/// decoder cannot read what this test produces. It is the same `order_placed`
-/// record [`ORDER_SCHEMA`] carries, in a second framing.
-const PLACED_SCHEMA: &str = r#"{"type":"record","name":"OrderPlaced","namespace":"spate.datagen","fields":[
-    {"name":"order_id","type":"long"},
-    {"name":"customer_id","type":"int"},
-    {"name":"region","type":"string"},
-    {"name":"placed_at","type":{"type":"long","logicalType":"timestamp-millis"}},
-    {"name":"lines","type":{"type":"array","items":
-      {"type":"record","name":"OrderLine","fields":[
-        {"name":"sku","type":"string"},
-        {"name":"qty","type":"int"},
-        {"name":"unit_cents","type":"int"}]}}}]}"#;
 
 /// Writer schema of `multi_table_split.yaml`: the storefront event union,
 /// taken from the crate that defines it rather than restated. The example
@@ -90,260 +57,12 @@ const PLACED_SCHEMA: &str = r#"{"type":"record","name":"OrderPlaced","namespace"
 /// silently disagreeing with it.
 const EVENT_UNION_SCHEMA: &str = spate_datagen::EVENT_SCHEMA_JSON;
 
-// ── Locating and running an example ────────────────────────────────────────
-
-/// Path to a built example binary, from cargo's build report.
-///
-/// Cargo keeps its build directory's layout internal, so the path cannot be
-/// derived from where this test binary sits. The build uses the documented
-/// command's features and profile, which makes it a no-op after that command.
-/// `env!("CARGO")` is the cargo that built this test, so the build runs on the
-/// same toolchain. The lock is not held across the build, so a failed build
-/// does not poison it.
-fn example_bin(name: &str) -> PathBuf {
-    static BUILT: Mutex<BTreeMap<String, PathBuf>> = Mutex::new(BTreeMap::new());
-    let cached = BUILT
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .get(name)
-        .cloned();
-    if let Some(bin) = cached {
-        return bin;
-    }
-    let mut cmd = Command::new(env!("CARGO"));
-    cmd.args(["build", "-p", "spate", "--example", name])
-        .args([
-            "--all-features",
-            "--profile",
-            "test",
-            "--locked",
-            "--offline",
-        ])
-        .arg("--message-format=json-render-diagnostics")
-        .current_dir(env!("CARGO_MANIFEST_DIR"));
-    // The test runner sets these for this crate. Cargo reruns a build script
-    // that watches one, as `ring`'s does, when the nested build inherits it.
-    for (key, _) in std::env::vars_os() {
-        let key = key.to_string_lossy();
-        if key.starts_with("CARGO_PKG_") || key.starts_with("CARGO_MANIFEST_") {
-            cmd.env_remove(&*key);
-        }
-    }
-    let out = cmd
-        .output()
-        .unwrap_or_else(|e| panic!("run cargo build --example {name}: {e}"));
-    assert!(
-        out.status.success(),
-        "cargo build --example {name} failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let bin = reported_executable(&String::from_utf8_lossy(&out.stdout), "example", name)
-        .unwrap_or_else(|| panic!("cargo built no executable for example `{name}`"));
-    BUILT
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .insert(name.to_owned(), bin.clone());
-    bin
-}
-
-/// Copy an example's shipped YAML into `CARGO_TARGET_TMPDIR`, with the admin
-/// server on a loopback port the kernel picks. [`Example::admin`] reads it.
-///
-/// The listen address is the only edit. Endpoints are left alone: they
-/// interpolate from the environment. Every shipped file states `admin.listen`
-/// as a literal, and the ones naming a port all name the same `0.0.0.0:9090`,
-/// so concurrent runs would contend for one host port. A file asking for no
-/// server needs no rebinding and gets none.
-fn render_config(name: &str) -> PathBuf {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("examples")
-        .join(format!("{name}.yaml"));
-    let shipped =
-        std::fs::read_to_string(&src).unwrap_or_else(|e| panic!("read {}: {e}", src.display()));
-    let rendered = shipped.replace("0.0.0.0:9090", "127.0.0.1:0");
-    // A file with neither line would take the shared default port.
-    assert!(
-        rendered.contains("listen: 127.0.0.1:0") || rendered.contains("listen: none"),
-        "{name}.yaml: could not rebind the admin server off the shared default port"
-    );
-    let dst = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.yaml"));
-    std::fs::write(&dst, rendered).expect("write rendered config");
-    dst
-}
-
-/// One example under test: the child process plus where its output went.
-struct Example {
-    name: &'static str,
-    child: Child,
-    log: PathBuf,
-}
-
-/// Spawn an example with `SPATE_CONFIG` pointing at its rendered config and
-/// `env` carrying the container endpoints. Output is redirected to a file
-/// rather than piped: these binaries log continuously, and an unread pipe
-/// buffer fills and blocks the example under test.
-///
-/// `log_name` names the capture file, so one example driven twice in a test
-/// keeps both runs.
-fn spawn_as(
-    name: &'static str,
-    log_name: &str,
-    config: Option<&Path>,
-    env: &[(&str, String)],
-) -> Example {
-    let log = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{log_name}.log"));
-    let out = std::fs::File::create(&log).expect("create example log");
-    let errs = out.try_clone().expect("clone example log handle");
-    let mut cmd = Command::new(example_bin(name));
-    if let Some(config) = config {
-        cmd.env("SPATE_CONFIG", config);
-    }
-    for (key, value) in env {
-        cmd.env(key, value);
-    }
-    let child = cmd
-        .stdin(Stdio::null())
-        .stdout(Stdio::from(out))
-        .stderr(Stdio::from(errs))
-        .spawn()
-        .unwrap_or_else(|e| panic!("spawn example `{name}`: {e}"));
-    Example { name, child, log }
-}
-
-/// Spawn an example, capturing its output under its own name.
-fn spawn(name: &'static str, config: Option<&Path>, env: &[(&str, String)]) -> Example {
-    spawn_as(name, name, config, env)
-}
-
-/// Kill any example still running when its handle goes away. `Child` does not
-/// reap on drop, so without this a panicking assertion leaves the example
-/// alive after testcontainers has removed the servers under it. A failing test
-/// also prints the example's log, which a wait's own panic does not carry.
-impl Drop for Example {
-    #[expect(
-        clippy::print_stderr,
-        reason = "a failing test shows the example's log in its output"
-    )]
-    fn drop(&mut self) {
-        if matches!(self.child.try_wait(), Ok(None)) {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
-        }
-        if std::thread::panicking() {
-            eprintln!("--- {} log ---\n{}", self.name, self.log());
-        }
-    }
-}
-
-impl Example {
-    /// The example's captured stdout and stderr so far.
-    fn log(&self) -> String {
-        std::fs::read_to_string(&self.log).unwrap_or_default()
-    }
-
-    /// Read until `done` holds for the value `read` returns, and return it,
-    /// failing early if the example exits first.
-    fn wait_for<T: std::fmt::Debug>(
-        &mut self,
-        what: &str,
-        mut read: impl FnMut() -> T,
-        done: impl Fn(&T) -> bool,
-    ) -> T {
-        let name = self.name;
-        let child = &mut self.child;
-        wait_for_value(
-            HANG,
-            what,
-            || {
-                let value = read();
-                if !done(&value)
-                    && let Some(status) = child.try_wait().expect("try_wait")
-                {
-                    panic!("{name}: exited {status} before {what}\n--- last read ---\n{value:#?}");
-                }
-                value
-            },
-            |value| done(value),
-        )
-    }
-
-    /// The address the example's admin server bound, read off its log.
-    fn admin(&mut self) -> SocketAddr {
-        let path = self.log.clone();
-        self.wait_for(
-            "the admin server's address",
-            || {
-                let log = std::fs::read_to_string(&path).unwrap_or_default();
-                // The last line can still be half written.
-                let whole = log.rfind('\n').map_or("", |end| &log[..end]);
-                let lines: Vec<String> = whole.lines().map(str::to_owned).collect();
-                admin_addr(&lines)
-            },
-            Option::is_some,
-        )
-        .expect("the wait ends on an address")
-    }
-
-    /// Wait for an example that stops on its own, and require a clean exit.
-    fn wait_exit(mut self, within: Duration) -> String {
-        self.reap("exit", within)
-    }
-
-    /// Stop an example the way production does, with `SIGTERM` and then a
-    /// drain, and require a clean exit.
-    ///
-    /// Exit status 0 is `ExitState::Completed`: the drain ran without a fatal
-    /// error. It does not on its own say the tail was acknowledged. The
-    /// unacknowledged-tail backstop fires only for a bounded source's drained
-    /// exit, and a signal-initiated drain that abandons batches at
-    /// `drain_timeout` still exits 0. Callers assert what landed, and where a
-    /// source keeps a watermark, what the drain committed.
-    fn terminate(mut self) -> String {
-        let pid = self.child.id().to_string();
-        let killed = Command::new("kill")
-            .args(["-TERM", &pid])
-            .status()
-            .expect("run kill");
-        assert!(killed.success(), "{}: SIGTERM to {pid} failed", self.name);
-        self.reap("drain after SIGTERM", HANG)
-    }
-
-    fn reap(&mut self, what: &str, within: Duration) -> String {
-        let child = &mut self.child;
-        let status = wait_for_value(
-            within,
-            what,
-            || child.try_wait().expect("try_wait"),
-            Option::is_some,
-        )
-        .expect("the wait ends on an exit");
-        let log = self.log();
-        assert!(
-            status.success(),
-            "{}: {what} exited {status}\n--- log ---\n{log}",
-            self.name
-        );
-        log
-    }
-}
-
 // ── Fixtures ───────────────────────────────────────────────────────────────
 
 /// Run a DDL statement against the harness's ClickHouse.
 fn ddl(h: &Harness, sql: &str) {
     h.rt.block_on(h.ch_client().query(sql).execute())
         .unwrap_or_else(|e| panic!("DDL failed: {e}\n{sql}"));
-}
-
-/// The endpoint environment every ClickHouse-bound example reads. The shipped
-/// configs default `CLICKHOUSE_PASSWORD` to empty; the harness image sets one.
-fn ch_env(h: &Harness) -> Vec<(&'static str, String)> {
-    vec![
-        ("KAFKA_BROKERS", h.brokers.clone()),
-        ("SCHEMA_REGISTRY_URL", h.registry_url.clone()),
-        ("CLICKHOUSE_URL", h.ch_url.clone()),
-        ("CLICKHOUSE_PASSWORD", ch_password().to_owned()),
-    ]
 }
 
 /// Produce keyed payloads to `topic`, letting the client's default partitioner
@@ -357,16 +76,6 @@ fn produce_raw(brokers: &str, topic: &str, payloads: &[(Vec<u8>, Vec<u8>)]) {
         send(&producer, record, deadline).unwrap_or_else(|e| panic!("{e}"));
     }
     producer.flush(HANG).expect("flush");
-}
-
-fn encode(schema: &Schema, fields: Vec<(&str, Value)>) -> Vec<u8> {
-    let record = Value::Record(
-        fields
-            .into_iter()
-            .map(|(k, v)| (k.to_string(), v))
-            .collect(),
-    );
-    avro_datum(schema, record)
 }
 
 /// Records on `topic`, summed over its partitions' high marks, read again
@@ -436,13 +145,6 @@ fn kafka_to_clickhouse_examples_deliver_and_drain() {
     // puts each one at a lower offset than every lined order on whichever
     // partition it lands, so the wait below covers them by construction.
     let unlined: i64 = 10;
-    let order_line = |sku: &str, qty: i32, unit_cents: i32| {
-        Value::Record(vec![
-            ("sku".into(), Value::String(sku.to_string())),
-            ("qty".into(), Value::Int(qty)),
-            ("unit_cents".into(), Value::Int(unit_cents)),
-        ])
-    };
     let payloads: Vec<(Vec<u8>, Vec<u8>)> = (0..orders + unlined)
         .map(|i| {
             let lines = if i < unlined {
@@ -453,26 +155,8 @@ fn kafka_to_clickhouse_examples_deliver_and_drain() {
                     order_line("MSE-01", 1, 3_500),
                 ]
             };
-            let datum = encode(
-                &order_schema,
-                vec![
-                    ("order_id", Value::Long(i)),
-                    (
-                        "customer_id",
-                        Value::Int(i32::try_from(i % 1024).expect("customer")),
-                    ),
-                    ("region", Value::String("eu-west".into())),
-                    ("placed_at", Value::Long(1_700_000_000_000 + i)),
-                    ("lines", Value::Array(lines)),
-                ],
-            );
-            // The order id is the key, as the generator sets it: a payment and
-            // a refund carry only that, so it is what colocates an order's
-            // events on a shard.
-            (
-                i.to_string().into_bytes(),
-                spate_test::confluent_frame(ORDER_SCHEMA_ID, &datum),
-            )
+            let (key, datum) = order(&order_schema, i, lines);
+            (key, spate_test::confluent_frame(ORDER_SCHEMA_ID, &datum))
         })
         .collect();
     produce_raw(&h.brokers, "orders", &payloads);
@@ -522,7 +206,6 @@ fn kafka_to_clickhouse_examples_deliver_and_drain() {
     );
 
     // ── kafka_avro_flatmap_clickhouse: raw Avro → flat_map → Native ────────
-    let placed_schema = Schema::parse_str(PLACED_SCHEMA).expect("placed schema");
     ddl(
         &h,
         // The deduplication window is what makes an exact row count assertable
@@ -548,30 +231,14 @@ fn kafka_to_clickhouse_examples_deliver_and_drain() {
         .map(|i| {
             let lines: Vec<Value> = (0..per_order)
                 .map(|l| {
-                    Value::Record(vec![
-                        ("sku".into(), Value::String(format!("KBD-{l:02}"))),
-                        // Every line orders at least one unit, so the
-                        // example's `qty > 0` filter drops none of them and
-                        // the row count below is exact.
-                        ("qty".into(), Value::Int(i32::try_from(l).expect("qty") + 1)),
-                        ("unit_cents".into(), Value::Int(7_900)),
-                    ])
+                    // Every line orders at least one unit, so the example's
+                    // `qty > 0` filter drops none of them and the row count
+                    // below is exact.
+                    let qty = i32::try_from(l).expect("qty") + 1;
+                    order_line(&format!("KBD-{l:02}"), qty, 7_900)
                 })
                 .collect();
-            let datum = encode(
-                &placed_schema,
-                vec![
-                    ("order_id", Value::Long(i)),
-                    (
-                        "customer_id",
-                        Value::Int(i32::try_from(i % 1024).expect("customer")),
-                    ),
-                    ("region", Value::String("eu-west".into())),
-                    ("placed_at", Value::Long(1_700_000_000_000 + i)),
-                    ("lines", Value::Array(lines)),
-                ],
-            );
-            (i.to_string().into_bytes(), datum)
+            order(&order_schema, i, lines)
         })
         .collect();
     produce_raw(&h.brokers, "order-placed", &payloads);
@@ -1393,7 +1060,7 @@ fn s3_sqs_notification_example_reads_every_object_until_sigterm() {
     // The queue reads empty before the example publishes, so the wait starts
     // from the publish line. A message is deleted only once the sink has
     // written every record of the object it announces.
-    let log_path = example.log.clone();
+    let log_path = example.log_path();
     example
         .wait_for(
             "every notification deleted",

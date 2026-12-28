@@ -1117,24 +1117,48 @@ pub(crate) fn listed_offset(elem: &TopicPartitionListElem<'_>) -> KafkaResult<i6
     }
 }
 
-/// The generation id `consumer` holds, or `-1` when it holds none: it has not
-/// joined, the group has told it its generation is gone, or it has no group. The
-/// call blocks on the client's main thread, as `assign` does.
-pub(crate) fn group_generation<C: ConsumerContext>(consumer: &BaseConsumer<C>) -> i32 {
+/// What the group last told a consumer about its membership.
+struct Membership {
+    generation: i32,
+    has_member_id: bool,
+}
+
+/// The membership `consumer` holds, or `None` when it has no group. The call
+/// blocks on the client's main thread, as `assign` does.
+fn membership<C: ConsumerContext>(consumer: &BaseConsumer<C>) -> Option<Membership> {
     // SAFETY: the client pointer is valid while `consumer` is borrowed. The
     // metadata is owned here, is checked for NULL before it is read, and is
-    // destroyed before the block ends.
+    // destroyed before the block ends. The member id is a NUL-terminated string
+    // the metadata owns, and only its first byte is read, before the destroy.
     unsafe {
         let metadata =
             rdkafka::bindings::rd_kafka_consumer_group_metadata(consumer.client().native_ptr());
         if metadata.is_null() {
-            return -1;
+            return None;
         }
-        let generation =
-            rdkafka::bindings::rd_kafka_consumer_group_metadata_generation_id(metadata);
+        let member_id = rdkafka::bindings::rd_kafka_consumer_group_metadata_member_id(metadata);
+        let membership = Membership {
+            generation: rdkafka::bindings::rd_kafka_consumer_group_metadata_generation_id(metadata),
+            has_member_id: !member_id.is_null() && *member_id != 0,
+        };
         rdkafka::bindings::rd_kafka_consumer_group_metadata_destroy(metadata);
-        generation
+        Some(membership)
     }
+}
+
+/// The generation id `consumer` holds, or `-1` when it holds none: it has not
+/// joined, the group has told it its generation is gone, or it has no group. The
+/// call blocks on the client's main thread, as `assign` does.
+pub(crate) fn group_generation<C: ConsumerContext>(consumer: &BaseConsumer<C>) -> i32 {
+    membership(consumer).map_or(-1, |m| m.generation)
+}
+
+/// Whether the group coordinator has given `consumer` a member id. A dynamic
+/// member gets one at once and then waits for the group's rebalance. A static
+/// member gets one only when its join completes. The call blocks on the client's
+/// main thread, as `assign` does.
+pub(crate) fn has_member_id<C: ConsumerContext>(consumer: &BaseConsumer<C>) -> bool {
+    membership(consumer).is_some_and(|m| m.has_member_id)
 }
 
 /// Log a librdkafka error event under the `librdkafka` target, with the
@@ -1496,14 +1520,15 @@ mod tests {
     }
 
     /// A consumer with no group holds no group metadata, and reads no
-    /// generation.
+    /// generation and no member id.
     #[test]
-    fn a_consumer_with_no_group_reads_no_generation() {
+    fn a_consumer_with_no_group_reads_no_membership() {
         let consumer: BaseConsumer<crate::context::SourceContext> = testing::raw(
             &[("bootstrap.servers", "127.0.0.1:1")],
             SourceHooks::default(),
         );
         assert_eq!(group_generation(&consumer), -1);
+        assert!(!has_member_id(&consumer));
     }
 
     /// `pairs` as a map, of `String` values for a component's `rdkafka` or

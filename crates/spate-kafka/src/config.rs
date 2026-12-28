@@ -171,15 +171,23 @@ pub struct KafkaSourceConfig {
     pub commit_interval: Duration,
     /// How long to wait for the first partition assignment before the
     /// source reports a fatal startup error, which names the last consumer
-    /// error and how long ago it arrived. Zero disables the deadline, and
-    /// the source waits for as long as the group takes.
+    /// error and how long ago it arrived. If the group has taken the join of
+    /// every consumer by then, the source keeps waiting under
+    /// [`assignment_timeout`](Self::assignment_timeout). The group takes a
+    /// static member's join (`group.instance.id`) only when it assigns
+    /// partitions, so this deadline bounds that member's whole wait. It also
+    /// ends a run that is retrying a start position when it passes. Zero
+    /// disables the deadline, and the source waits for as long as the group
+    /// takes.
     #[serde(with = "humantime_serde", default = "default_startup_timeout")]
     pub startup_timeout: Duration,
     /// How long the source may run with no assignment, after having had one,
     /// before it reports a fatal error, which names the last consumer error
     /// and how long ago it arrived. Measured from the moment ownership is
     /// released, cleared by the next accepted assignment, including an empty
-    /// one. Zero disables the deadline.
+    /// one. It also bounds a first assignment that outlasts
+    /// [`startup_timeout`](Self::startup_timeout) in a group that has taken the
+    /// join, and is then measured from the start. Zero disables the deadline.
     #[serde(with = "humantime_serde", default = "default_assignment_timeout")]
     pub assignment_timeout: Duration,
     /// How long an owned partition may be fetched from a broker other than

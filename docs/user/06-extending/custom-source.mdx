@@ -182,6 +182,9 @@ them wherever your source resumes from instead.
   `run` waits for them for a short grace. A `Drop` still running after it
   goes on in the background, and `run` returns
   ([Graceful shutdown](../03-guides/graceful-shutdown.mdx#the-drain-choreography)).
+  If `run` refuses the start with a `StartError`, it drops a source that was
+  never opened, under the same grace. After a `BuildError` the source drops on
+  the calling thread, with no limit.
 - **`pause`/`resume`** (default no-ops) stop and restart fetching for
   specific lanes. The runtime calls them under backpressure, and for a
   partition that has stayed at `checkpoint.max_pending_batches` for

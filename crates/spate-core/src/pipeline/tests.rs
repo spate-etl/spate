@@ -23,7 +23,7 @@ use crate::ops::{PushOutcome, RunnableChain, sealed::Sealed};
 use crate::pipeline::controller::{wait_barrier, wait_drivers};
 use crate::pipeline::driver::DriverExit;
 use crate::pipeline::runtime::{
-    PipelineRuntime, default_thread_count, join_drivers, metrics_settings,
+    PipelineRuntime, Spawn, default_thread_count, join_drivers, metrics_settings,
 };
 use crate::record::PartitionId;
 use crate::sink::{ChunkEncoder, EncodedChunk, shard_queues};
@@ -3255,7 +3255,7 @@ fn startup_error_after_driver_spawn_stops_drivers_and_returns_err() {
     let h = start_with(
         test_config(2),
         test_options(),
-        PipelineRuntime::failing_controller_spawn,
+        |runtime| runtime.refusing_spawn(Spawn::Controller),
         |shared, log| FakeChain {
             shared,
             log,
@@ -7551,7 +7551,7 @@ fn a_startup_error_ends_a_blocked_flush_at_the_grace_on_the_stop_clock() {
         move |runtime, _| {
             runtime
                 .with_stop_clock(stop_clock)
-                .failing_controller_spawn()
+                .refusing_spawn(Spawn::Controller)
         },
         blocked_flush_chain,
     );
@@ -8870,6 +8870,8 @@ struct HookedSource {
     /// Claim the gauge `depth` in `attach_metrics`, as a connector would.
     claim_gauge: bool,
     claimed: Option<crate::metrics::ClaimedGauge>,
+    /// Refuse the feed in `configure_feed`.
+    refuse_feed: bool,
 }
 
 impl HookedSource {
@@ -8880,6 +8882,7 @@ impl HookedSource {
             on_flush: None,
             claim_gauge: false,
             claimed: None,
+            refuse_feed: false,
         }
     }
 }
@@ -8916,6 +8919,11 @@ impl Source for HookedSource {
         _feed: Arc<dyn crate::feed::Feed>,
         _origin: crate::feed::FeedOrigin,
     ) -> Result<(), crate::config::ConfigError> {
+        if self.refuse_feed {
+            return Err(ConfigError::Validation(
+                "the source refuses the feed".into(),
+            ));
+        }
         Ok(())
     }
 }
@@ -9097,6 +9105,16 @@ fn run_held(
     source: HookedSource,
     feed: Option<Arc<dyn crate::feed::Feed>>,
 ) -> HeldRun {
+    run_held_with(cfg, source, feed, |runtime| runtime)
+}
+
+/// [`run_held`], with `customize` applied to the runtime before it runs.
+fn run_held_with(
+    cfg: PipelineConfig,
+    source: HookedSource,
+    feed: Option<Arc<dyn crate::feed::Feed>>,
+    customize: impl FnOnce(PipelineRuntime<HookedSource>) -> PipelineRuntime<HookedSource>,
+) -> HeldRun {
     let (_metrics, io, assembled) = super::builder::assemble(&cfg).expect("assemble");
     let (stopped_tx, io_stopped) = mpsc::channel();
     let guard = SendOnDrop(stopped_tx);
@@ -9158,6 +9176,7 @@ fn run_held(
     if let Some(feed) = feed {
         runtime = runtime.with_feed(feed);
     }
+    let runtime = customize(runtime);
     let shutdown = runtime.shutdown_handle();
     let logs = LogCapture::new();
     let run_logs = logs.clone();
@@ -9473,6 +9492,142 @@ fn the_io_tasks_stop_before_a_teardown_that_outlasts_run() {
     wait_until(HANG, "run to return", || run.join.is_finished());
     drop(release);
     run.wait_for_the_teardown();
+}
+
+/// Wait for a drop of the refused start `run` to block, and check that `run`
+/// returns 3 s later on the stop clock and no sooner. Returns the error and
+/// the line that names what `run` left closing.
+fn refused_past_its_grace(
+    run: HeldRun,
+    entered: &mpsc::Receiver<()>,
+    release: mpsc::Sender<()>,
+) -> (StartError, String) {
+    entered.recv_timeout(HANG).expect("the drop starts");
+    run.clock
+        .advance(Duration::from_secs(3) - Duration::from_millis(1));
+    run.clock.wait_for_reads();
+    assert!(
+        !run.join.is_finished(),
+        "run gave up before its grace ended"
+    );
+    run.clock.advance(Duration::from_millis(1));
+    wait_until(HANG, "run to return", || run.join.is_finished());
+    let line = run.gave_up_line().expect("run logs the close it left");
+    assert!(line.trim_start().starts_with("WARN"), "{line}");
+    drop(release);
+    run.wait_for_the_teardown();
+    let Err(err) = run.join.join().unwrap() else {
+        panic!("expected a refused start");
+    };
+    (err, line)
+}
+
+/// A start refused with a source `Drop` that never returns holds `run` for the
+/// 3 s grace, then `run` returns the refusal and logs the source.
+#[test]
+fn a_refused_start_gives_up_on_a_source_drop_at_its_grace() {
+    let mut source = HookedSource::new(FakeSource::new().0);
+    let (hook, entered, release) = blocking_hook();
+    source.on_drop = Some(hook);
+    let feed = HookedFeed::shared(Box::new(|| {}));
+    let run = run_held(test_config(1), source, Some(feed));
+    let (err, line) = refused_past_its_grace(run, &entered, release);
+    assert!(matches!(err, StartError::Config(_)), "{err:?}");
+    assert!(err.to_string().contains("no `feed:` section"), "{err}");
+    assert!(line.contains("source=hooked"), "{line}");
+}
+
+/// A start refused with a feed `Drop` that never returns holds `run` for the
+/// same grace, and the line names the feed.
+#[test]
+fn a_refused_start_gives_up_on_a_feed_drop_at_its_grace() {
+    let (hook, entered, release) = blocking_hook();
+    let source = HookedSource::new(FakeSource::new().0);
+    let run = run_held(test_config(1), source, Some(HookedFeed::shared(hook)));
+    let (err, line) = refused_past_its_grace(run, &entered, release);
+    assert!(matches!(err, StartError::Config(_)), "{err:?}");
+    assert!(line.contains("memory"), "{line}");
+}
+
+/// A source that refuses the feed `run` built from the section still has that
+/// feed closed under the grace, which the line shows by naming it.
+#[test]
+fn a_feed_the_source_refuses_closes_under_the_grace() {
+    let mut source = HookedSource::new(FakeSource::new().0);
+    source.refuse_feed = true;
+    let (hook, entered, release) = blocking_hook();
+    source.on_drop = Some(hook);
+    let mut cfg = test_config(1);
+    cfg.feed = feed_section("memory: {}");
+    let (err, line) = refused_past_its_grace(run_held(cfg, source, None), &entered, release);
+    assert!(err.to_string().contains("refuses the feed"), "{err}");
+    assert!(line.contains("memory"), "{line}");
+}
+
+/// A pipeline thread or controller thread the system refuses ends the start
+/// under the same grace when the source's `Drop` never returns.
+#[test]
+fn a_refused_spawn_gives_up_on_a_source_drop_at_its_grace() {
+    for spawn in [Spawn::Pipeline(1), Spawn::Controller] {
+        let mut source = HookedSource::new(FakeSource::new().0);
+        let (hook, entered, release) = blocking_hook();
+        source.on_drop = Some(hook);
+        let mut cfg = test_config(2);
+        cfg.feed = feed_section("memory: {}");
+        let run = run_held_with(cfg, source, None, |runtime| runtime.refusing_spawn(spawn));
+        let (err, line) = refused_past_its_grace(run, &entered, release);
+        assert!(matches!(err, StartError::Io(_)), "{spawn:?}: {err:?}");
+        assert!(line.contains("hooked"), "{spawn:?}: {line}");
+        assert!(line.contains("memory"), "{spawn:?}: {line}");
+    }
+}
+
+/// A refused start drops the feed while the I/O runtime still runs, and logs
+/// nothing about a close that ends in time.
+#[test]
+fn a_refused_start_drops_the_feed_before_the_io_runtime_stops() {
+    let source = HookedSource::new(FakeSource::new().0);
+    let (ran_tx, ran) = mpsc::channel();
+    let io_slot: Arc<Mutex<Option<tokio::runtime::Handle>>> = Arc::default();
+    let io_for_drop = Arc::clone(&io_slot);
+    let feed = HookedFeed::shared(move || {
+        let io = io_for_drop.lock().unwrap().take().expect("the handle");
+        let (done_tx, done) = mpsc::channel();
+        io.spawn(async move {
+            let _ = done_tx.send(());
+        });
+        let _ = ran_tx.send(done.recv_timeout(HANG).is_ok());
+    });
+    let run = run_held_with(test_config(1), source, Some(feed), move |runtime| {
+        *io_slot.lock().unwrap() = Some(runtime.io_handle());
+        let mut options = test_options();
+        options.max_records = 0;
+        runtime.with_options(options)
+    });
+    assert!(
+        ran.recv_timeout(HANG).expect("the feed drops"),
+        "work the feed's Drop spawned did not run"
+    );
+    run.wait_for_the_teardown();
+    wait_until(HANG, "run to return", || run.join.is_finished());
+    assert_eq!(run.gave_up_line(), None);
+    let err = run.join.join().unwrap().expect_err("a refused start");
+    assert!(err.to_string().contains("max_records"), "{err}");
+}
+
+/// The controller thread logs to the subscriber that is the default on the
+/// thread that calls `run`: its line for a failed final flush reaches the
+/// run's capture.
+#[test]
+fn the_controller_logs_to_the_subscriber_run_was_called_under() {
+    let h = start(ok_chain);
+    h.shared.lock().unwrap().fail_flushes = true;
+    h.shutdown.trigger();
+    let line = h
+        .logs
+        .wait_for_line(HANG, "final commit flush failed; offsets will replay");
+    assert!(line.trim_start().starts_with("ERROR"), "{line}");
+    joined(&h);
 }
 
 /// `StartError` and `BuildError` hand the wrapped error through whole: its

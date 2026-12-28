@@ -61,7 +61,16 @@ test('a metric that mirrors another says which', () => {
   const link = {type: 'link', url: 'x', children: [code('other')]};
   assert.equal(
     render(table('Metric|Type|Extra labels|As', row([code('m')], [text('counter')], [], [link]))),
-    entry('m', 'counter', 'As <link>`other`</link>'),
+    entry('m', 'counter', 'Same as <link>`other`</link>'),
+  );
+});
+
+test('a long name can wrap after an underscore', () => {
+  const link = {type: 'link', url: 'x', children: [code('b_total')]};
+  assert.equal(
+    render(table('Metric|Type|Extra labels|As', row([code('a__bytes_total')], [text('counter')], [], [link]))),
+    '<dl><div><dt><span><code>a__<wbr></wbr>bytes_<wbr></wbr>total</code></span> <span>counter</span></dt>' +
+      '<dd>Same as <link><code>b_<wbr></wbr>total</code></link></dd></div></dl>',
   );
 });
 

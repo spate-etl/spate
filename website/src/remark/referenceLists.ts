@@ -19,6 +19,7 @@ type Node = {
   name?: string;
   attributes?: {type: string; name: string; value: string}[];
   children?: Node[];
+  data?: {_mdxExplicitJsx: true};
   position?: {start?: {line?: number}};
 };
 
@@ -30,20 +31,36 @@ type Shape = {third: string; opening: string};
 const SHAPES = new Map<string, Shape>([
   ['Key|Type|Default|Description', {third: 'default', opening: ''}],
   ['Metric|Type|Extra labels|Description', {third: 'labels', opening: ''}],
-  ['Metric|Type|Extra labels|As', {third: 'labels', opening: 'As '}],
+  ['Metric|Type|Extra labels|As', {third: 'labels', opening: 'Same as '}],
 ]);
 
 const text = (value: string): Node => ({type: 'text', value});
 
 const plain = (node: Node): string => node.value ?? (node.children ?? []).map(plain).join('');
 
+/**
+ * An HTML element. The mark is the one MDX puts on a tag an author writes, and
+ * keeps the site's MDX components off it: the one for `code` renders any code
+ * with an element inside as a block.
+ */
 function element(name: string, children: Node[], className?: string): Node {
   return {
-    type: name === 'span' ? 'mdxJsxTextElement' : 'mdxJsxFlowElement',
+    type: ['span', 'code', 'wbr'].includes(name) ? 'mdxJsxTextElement' : 'mdxJsxFlowElement',
     name,
     attributes: className ? [{type: 'mdxJsxAttribute', name: 'className', value: className}] : [],
     children,
+    data: {_mdxExplicitJsx: true},
   };
+}
+
+/** Lets a long name wrap after an underscore, so a narrow screen does not split it inside a word. */
+function wrappable(nodes: Node[]): Node[] {
+  return nodes.map((node) => {
+    if (node.type !== 'inlineCode') return node.children ? {...node, children: wrappable(node.children)} : node;
+    const parts = node.value!.split(/(?<=_)(?=[^_])/);
+    if (parts.length === 1) return node;
+    return element('code', parts.flatMap((part, i) => (i === 0 ? [text(part)] : [element('wbr', []), text(part)])));
+  });
 }
 
 /** The type, then the default or the labels. A cell that is empty or holds a dash states nothing. */
@@ -70,10 +87,10 @@ function entry(row: Node, shape: Shape, file: VFileLike): Node {
   const stated = facts(type, third, shape.third);
   return element('div', [
     element('dt', [
-      element('span', name.children!, 'reference-list__name'),
+      element('span', wrappable(name.children!), 'reference-list__name'),
       ...(stated.length > 0 ? [text(' '), element('span', stated, 'reference-list__facts')] : []),
     ]),
-    element('dd', [...(shape.opening ? [text(shape.opening)] : []), ...description.children!]),
+    element('dd', [...(shape.opening ? [text(shape.opening)] : []), ...wrappable(description.children!)]),
   ]);
 }
 

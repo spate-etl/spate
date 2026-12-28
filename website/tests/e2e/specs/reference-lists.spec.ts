@@ -41,3 +41,23 @@ test('the copy button of a named code block shows without a hover, clear of the 
   const code = (await block.locator('pre code').boundingBox())!;
   expect(button.y + button.height).toBeLessThanOrEqual(code.y);
 });
+
+test('a long metric name on a phone stays inline and wraps only after an underscore', async ({page, colorMode}) => {
+  await page.setViewportSize(VIEWPORTS.phone);
+  await gotoRoute(page, 'kafkaFeed', colorMode);
+  const entry = page.locator('dl.reference-list > div', {hasText: 'spate_kafka_feed_rx_responses_total'}).first();
+  await expect(entry.locator('dd')).toHaveText('Same as spate_kafka_source_rx_responses_total');
+  await expect(page.locator('dl.reference-list pre')).toHaveCount(0);
+
+  // Each run of text between two break points sits on one line, and the name takes two.
+  const lines = await entry.locator('dt code').first().evaluate((name) => {
+    const runs = Array.from(name.childNodes).filter((node) => node.nodeType === Node.TEXT_NODE);
+    return runs.map((run) => {
+      const range = document.createRange();
+      range.selectNodeContents(run);
+      return Array.from(range.getClientRects()).map((rect) => Math.round(rect.top));
+    });
+  });
+  expect(lines.every((tops) => tops.length === 1)).toBe(true);
+  expect(new Set(lines.flat()).size).toBe(2);
+});

@@ -22,9 +22,9 @@ SVGs, names what it could not refresh, and exits non-zero.
 
 The logo is a salmon curled into an s, beside the word `spate`. [`mark.py`](mark.py)
 holds the salmon as path data on a 32-unit canvas, in two drawings. `full` is for
-the logo, the art and the avatar. `small` is for the icon, with a larger eye, no
-spots and fewer fins. To change the shape, edit those paths in a vector editor
-and paste them back.
+the logo, the art, the avatar and the touch icon. `small` is for the icon, with a
+larger eye, no spots and fewer fins. To change the shape, edit those paths in a
+vector editor and paste them back.
 
 `brandgen.py` sets the word beside the salmon and colors both for each ground.
 The logo's box has fixed proportions, `LOGO_W` by `LOGO_H`, because the site's

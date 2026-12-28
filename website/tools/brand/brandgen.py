@@ -77,8 +77,8 @@ LIGHT_EDGE = "#e65a0f"
 LIGHT_CORE = "#f16413"
 LIGHT_ACCENT = "#c04409"
 
-# The salmon's belly. On white it is under 3:1, so the body alone has to carry
-# the shape.
+# The salmon's belly. On white it is under 3:1, and it forms part of the right
+# edge. The head, the back, the fins and the tail take the body color.
 BELLY = {"light": "#e8925f", "dark": "#fff4ea"}
 
 TOKENS = {

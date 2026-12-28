@@ -246,22 +246,25 @@ theirs up. Two cases can take longer than the default `startup_timeout`:
 
 - A member was killed and never left the group. The group keeps its partitions
   until its `session.timeout.ms` lapses, 45 seconds by default.
-- A live member is still draining, for up to `checkpoint.drain_timeout`, before
-  it gives its partitions up.
+- A live member drains for up to `checkpoint.drain_timeout`, then commits for up
+  to 10 seconds, before it gives its partitions up.
 
 The source keeps waiting in both cases. When `startup_timeout` passes and the
 group has taken the join of every consumer, `assignment_timeout` bounds the
 wait, counted from the start. With `assignment_timeout: 0s` the wait has no
 bound. A source that cannot reach the brokers, or that names a missing topic,
-never joins, so it still fails at `startup_timeout`.
+never joins, so it still fails at `startup_timeout`. A source that was offered
+partitions and is still retrying a start position it could not read or commit
+also fails there.
 
 A static member that restarts with the same `group.instance.id` within the
 session timeout takes its partitions back without this wait.
 
 A static member that is new to the group still fails at `startup_timeout`. The
 group does not tell such a member that it took the join until it assigns
-partitions. If the group's other members can take longer than that to drain,
-raise `startup_timeout`.
+partitions. To start such a member while the group still holds a killed one, or
+beside members that drain slowly, set `startup_timeout` above both
+`session.timeout.ms` and the time a drain takes.
 
 ## Security (TLS, mTLS, SASL)
 

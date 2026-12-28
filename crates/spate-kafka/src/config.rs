@@ -175,7 +175,8 @@ pub struct KafkaSourceConfig {
     /// every consumer by then, the source keeps waiting under
     /// [`assignment_timeout`](Self::assignment_timeout). The group takes a
     /// static member's join (`group.instance.id`) only when it assigns
-    /// partitions, so this deadline bounds that member's whole wait. Zero
+    /// partitions, so this deadline bounds that member's whole wait. It also
+    /// ends a run that is retrying a start position when it passes. Zero
     /// disables the deadline, and the source waits for as long as the group
     /// takes.
     #[serde(with = "humantime_serde", default = "default_startup_timeout")]

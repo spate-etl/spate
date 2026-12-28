@@ -75,6 +75,7 @@ Connectors live under `docs/user/04-connectors/`, grouped by role:
 04-connectors/
   README.mdx            hub: the connector matrix + per-connector guarantee notes
   _template.mdx         the page scaffold for a new connector (not rendered)
+  _shared/              text that several connector pages import, one folder per system (not rendered)
   sources/              feed the pipeline        (README.mdx card index + one folder per source)
   sinks/                write records out        (README.mdx card index + one folder per sink)
   formats/              decode payloads          (README.mdx card index + one folder per format)

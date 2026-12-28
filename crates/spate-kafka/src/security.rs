@@ -20,7 +20,9 @@
 //!
 //! `OAUTHBEARER` passes the guard and has no token source: the OIDC method is
 //! not compiled in, and no client registers a token callback. Such a client
-//! never connects and raises no authentication error.
+//! never connects and raises no authentication error, unless
+//! `enable.sasl.oauthbearer.unsecure.jwt` turns on librdkafka's unsecured
+//! handler, which is for development and testing.
 
 use crate::client::Passthrough;
 use spate_core::config::{ConfigError, SectionPath};

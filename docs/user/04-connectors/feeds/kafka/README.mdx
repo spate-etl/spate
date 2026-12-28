@@ -177,6 +177,9 @@ unit again, from its start, in these cases:
 
 - The unit failed. The worker writes it to the retry topic, behind the units
   that are already there.
+- The brokers did not confirm a write to the retry topic before
+  `delivery_timeout`. The feed writes the unit again, and the topic can then
+  hold two copies. Each copy uses an attempt.
 - The worker stopped or crashed, or the group rebalanced. The next worker reads
   the units after the last commit.
 - The group's offsets expired, because the group was empty for longer than the
@@ -203,8 +206,8 @@ A unit is lost, and the pipeline continues, in these cases:
   attempt topic that counts them.
 - An unclean leader election removes messages that the group already read, and
   new units take their offsets. The next worker skips those units if the commit
-  has no leader epoch, or if the check against the broker fails. No metric
-  counts them.
+  has no leader epoch, if the worker cannot read the group's offsets, or if the
+  check against the broker fails. No metric counts them.
 
 To prevent the first three, keep the retention of each topic longer than a unit
 can stay in it. To prevent the last, keep `unclean.leader.election.enable=false`
@@ -226,6 +229,9 @@ In some cases, the count is not exact:
 - If a worker crashes or loses the partition just after it writes a unit to the
   dead-letter topic, the count can start again. The unit can then be read up to
   `attempt_cap` more times, and the dead-letter topic gets a second copy.
+- If the brokers do not confirm a write to the dead-letter topic before
+  `delivery_timeout`, the feed writes the unit again. The topic can then hold
+  two copies.
 - If a worker stops before the brokers confirm that a finished unit is done, the
   next worker reads the unit again. If that was its last attempt, the unit goes
   to the dead-letter topic although it succeeded.
@@ -362,12 +368,13 @@ the limit of the topic, is refused.
 A message with a key that is not UTF-8 is not a unit. The feed writes it to the
 dead-letter topic.
 
-The feed adds two headers to the copies on the retry and dead-letter topics:
+The feed adds two headers to each unit that it writes to the retry or
+dead-letter topic. A message that is not a unit keeps its own headers.
 
 | Header | Value |
 |---|---|
 | `spate.origin` | The position of the unit on the work topic, under which the feed counts its attempts |
-| `spate.deliveries` | The number of the attempt that failed |
+| `spate.deliveries` | The number of attempts recorded for the unit when the feed wrote the copy |
 
 ## Tuning
 

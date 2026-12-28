@@ -100,8 +100,9 @@ batch. The brokers confirm a message when all in-sync replicas have it.
 
 The sink can write a record twice in these cases:
 
-- The brokers confirm only part of a batch before it fails. The sink then writes
-  the whole batch again.
+- The brokers do not confirm every message in a batch before `delivery_timeout`,
+  or they refuse one. Some or all of the messages can already be on the topic,
+  and the sink writes the whole batch again.
 - The pipeline stops or crashes before the source commits. After the restart,
   the source reads the records again.
 
@@ -128,6 +129,11 @@ by default. These errors are:
 - A broker rejects the login or the TLS connection. The batch fails after
   `delivery_timeout`.
 - The broker ends the session of the producer.
+
+On a [seeded S3 run](../../sources/s3/README.mdx#a-run-on-a-seeded-feed), the
+pipeline does not fail. The source gives each unit in the batch back to its
+feed, and the run can end `Completed` without the records of a unit that reaches
+`attempt_cap`.
 
 ### Large records
 

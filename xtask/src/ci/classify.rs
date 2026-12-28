@@ -115,10 +115,17 @@ fn kind_of(path: &str) -> Kind {
         return Kind::Code;
     }
     // `.gitmodules` pins the benchmark data the site renders. `.node-version`
-    // pins the Node the site build runs on.
+    // pins the Node the site build runs on. The site takes the release date
+    // from `CHANGELOG.md` and does not build without one.
     if any_glob(
         path,
-        &["docs/*", "website/*", ".gitmodules", ".node-version"],
+        &[
+            "docs/*",
+            "website/*",
+            ".gitmodules",
+            ".node-version",
+            "CHANGELOG.md",
+        ],
     ) {
         return Kind::SiteOnly;
     }
@@ -625,6 +632,11 @@ mod tests {
         assert!(out.site);
         assert!(out.container_pkgs.is_empty());
         assert!(out.semver_pkgs.is_empty());
+    }
+
+    #[test]
+    fn the_changelog_rebuilds_the_site() {
+        assert!(run(&["CHANGELOG.md"]).site);
     }
 
     #[test]

@@ -207,7 +207,7 @@ Use it while you write or debug one crate's cases, and leave it off for the run 
 
 Name the file `benches/<name>_wall.rs`, and declare it as a `[[bench]]` with `harness = false`.
 Without the stanza, cargo builds the target under libtest, which rejects the harness's arguments.
-To check a new target, run `cargo xtask bench list --cases --package <crate>`.
+To check a new target, run `cargo xtask bench list --package <crate>`.
 That command builds the crate's targets and asks each one for its cases, so the driver names the stanza to add when it is missing.
 A `bench ab` run does not show the error for a target that only your tree declares, because it builds only the targets both trees declare.
 

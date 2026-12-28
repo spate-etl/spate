@@ -147,10 +147,11 @@ Content that would be identical on several pages lives once, and the other pages
   `03-guides/securing-connections.mdx` holds the generic model: secrets through `${VAR}`, what a security failure does at runtime, and the connector matrix.
   Each connector page holds its own specifics and links back.
   The hub holds pointers and leaves the settings to the connector pages.
-- **Identical prose on several pages is an MDX partial**, a file named `_name.mdx`.
-  Docusaurus does not render a file with that prefix as a page.
-  Import it with `import X from '…/_name.mdx'` and render it as `<X />`.
-  `04-connectors/_securing-kafka.mdx` is the worked case: the one Kafka Authentication text, imported by the Kafka source, sink and feed pages.
+- **Identical prose on several pages is an MDX partial.**
+  A partial that connector pages share lives in `04-connectors/_shared/<system>/`, and its file is named after the section it fills.
+  Docusaurus does not render a file in a directory that starts with `_` as a page.
+  Import it with `import X from '…/_shared/<system>/<section>.mdx'` and render it as `<X />`.
+  `04-connectors/_shared/kafka/authentication.mdx` is the worked case: the one Kafka Authentication text, imported by the Kafka source, sink and feed pages.
   A relative link inside a partial resolves from the partial's own location.
   A partial sits at the same position in every page that renders it.
 

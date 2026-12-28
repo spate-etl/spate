@@ -4,7 +4,7 @@ description: "The Kafka feed shares work units between workers through Kafka top
 
 # Kafka feed
 
-import SecuringKafka from '../../_securing-kafka.mdx';
+import KafkaAuthentication from '../../_shared/kafka/authentication.mdx';
 
 The Kafka feed gives each worker of a pipeline
 [work units](../../../07-reference/glossary.mdx#work-unit) from a Kafka topic,
@@ -150,7 +150,7 @@ job.
 
 ## Authentication
 
-<SecuringKafka />
+<KafkaAuthentication />
 
 ### Permissions
 

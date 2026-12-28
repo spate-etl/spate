@@ -4,7 +4,7 @@ description: "The Kafka sink writes records to one topic, with at-least-once del
 
 # Kafka sink
 
-import SecuringKafka from '../../_securing-kafka.mdx';
+import KafkaAuthentication from '../../_shared/kafka/authentication.mdx';
 
 The Kafka sink writes records to one Kafka topic.
 
@@ -91,7 +91,7 @@ The sink's clients send the `client.id` values `spate-sink-producer` and
 
 ## Authentication
 
-<SecuringKafka />
+<KafkaAuthentication />
 
 ## Delivery
 

@@ -7,7 +7,7 @@
 
 TLS and SASL need the `kafka-tls` feature. Without it, the pipeline refuses
 `tls.root_ca` and every security property at startup.
-[Toolchain requirements](../01-getting-started/01-installation.mdx#toolchain-requirements)
+[Toolchain requirements](../../../01-getting-started/01-installation.mdx#toolchain-requirements)
 lists what the build needs.
 
 This store uses SASL over TLS:
@@ -52,5 +52,5 @@ Without `tls.root_ca`, the client reads these CA files:
 To trust the CAs in a directory of hashed certificates, set `ssl.ca.location` to
 the directory and leave `tls.root_ca` unset.
 
-[Securing connections](../03-guides/securing-connections.mdx) shows how to keep
-passwords out of the file.
+[Securing connections](../../../03-guides/securing-connections.mdx) shows how to
+keep passwords out of the file.

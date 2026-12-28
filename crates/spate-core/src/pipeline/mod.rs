@@ -114,7 +114,7 @@ pub(crate) enum DriverEvent {
         lanes: Vec<LaneId>,
         cause: PauseCause,
     },
-    /// The chain failed or panicked; the pipeline must stop.
+    /// The chain failed, or the thread panicked; the pipeline must stop.
     Fatal { thread: usize, error: FatalError },
 }
 

@@ -127,11 +127,13 @@ messages are being skipped. See
 
 ## Fatal errors, panics, and stalled watermarks
 
-- **Panic policy**: panics in user code (operators, encoders) are caught
-  per batch. The batch resolves as Failed, its partition's watermark
-  stalls, the pipeline transitions to Failed, and the process exits
-  non-zero. There is no thread resurrection; the orchestrator restarts the
-  process and the data replays. A crash never commits past unwritten data
+- **Panic policy**: a panic in user code on a pipeline thread is caught,
+  whether a source lane, an operator or an encoder raised it. The pipeline
+  transitions to Failed, and the process exits non-zero. Batches still in
+  the operator chain resolve as Failed, and their partitions' watermarks
+  stall. There is no thread resurrection; the orchestrator restarts the
+  process and the data replays. A panic in an operator or an encoder never
+  commits past unwritten data
   (see [Delivery guarantees](02-delivery-guarantees.mdx)).
 - **Stalled watermarks are bounded**: a fatal sink write abandons its batch
   and permanently stalls that partition's watermark. If any partition stays

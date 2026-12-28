@@ -71,6 +71,10 @@ pub(crate) struct SourceLog {
     pub(crate) finishing: BTreeSet<LaneId>,
     /// Every lane poll, with the timeout the driver passed.
     pub(crate) lane_polls: Vec<(LaneId, Duration)>,
+    /// Lanes that panic in every poll, once a hold in `held_polls` ends.
+    pub(crate) panicking_polls: BTreeSet<LaneId>,
+    /// Lanes that panic when they drop, unless their thread already unwinds.
+    pub(crate) panicking_drops: BTreeSet<LaneId>,
     /// How many times the driver asked each lane whether it has finished.
     pub(crate) finished_calls: BTreeMap<LaneId, usize>,
     /// When set, blocks one `finished()` read; see [`FinishedHook`].
@@ -475,6 +479,14 @@ impl Drop for FakeLane {
         {
             log.log.push("lane-dropped".into());
         }
+        let panics = self
+            .log
+            .lock()
+            .is_ok_and(|log| log.panicking_drops.contains(&self.id));
+        assert!(
+            !panics || std::thread::panicking(),
+            "scripted panic in a lane's drop"
+        );
     }
 }
 
@@ -509,6 +521,8 @@ impl SourceLane for FakeLane {
             let _ = reached.send(());
             let _ = go.recv();
         }
+        let panics = self.log.lock().unwrap().panicking_polls.contains(&self.id);
+        assert!(!panics, "scripted panic in a lane's poll");
         match self.batches.pop_front() {
             Some(batch) => {
                 self.current = batch;
@@ -749,7 +763,7 @@ pub(crate) enum ChainMode {
     BlockEveryOtherFlush(AtomicBool),
     /// Take every batch, and run the hook in every flush, which then succeeds.
     OnFlush(Arc<dyn Fn() + Send + Sync>),
-    /// Panic in every flush, which runs outside the driver's batch guard.
+    /// Panic in every flush.
     PanicOnFlush,
 }
 

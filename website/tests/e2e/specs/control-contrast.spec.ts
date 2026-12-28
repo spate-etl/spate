@@ -1,39 +1,12 @@
 import type {Locator, Page} from '@playwright/test';
 
 import {expect, test} from '../fixtures';
+import {channels, ratio} from '../helpers/contrast';
 import {gotoRoute} from '../helpers/navigate';
 import {VIEWPORTS} from '../helpers/routes';
 
 /** WCAG 2.2 SC 1.4.11, non-text contrast. */
 const FLOOR = 3;
-
-/** Parses `rgb()`, `rgba()` or a three- or six-digit hex into 8-bit channels. Alpha is dropped. */
-function channels(colour: string): [number, number, number] {
-  const hex = colour.trim().match(/^#([\da-f]{3}|[\da-f]{6})$/i);
-  if (hex) {
-    const digits = hex[1].length === 3 ? [...hex[1]].map((d) => d + d) : hex[1].match(/../g)!;
-    return digits.map((d) => Number.parseInt(d, 16)) as [number, number, number];
-  }
-  const rgb = colour.match(/^rgba?\(([^)]+)\)$/);
-  if (!rgb) throw new Error(`unparseable colour: ${colour}`);
-  const parts = rgb[1].split(/[\s,/]+/).filter(Boolean).slice(0, 3);
-  if (parts.length !== 3) throw new Error(`unparseable colour: ${colour}`);
-  return parts.map(Number) as [number, number, number];
-}
-
-function luminance(colour: string): number {
-  const [r, g, b] = channels(colour).map((channel) => {
-    const srgb = channel / 255;
-    return srgb <= 0.03928 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
-  });
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-}
-
-/** WCAG 2 relative-luminance ratio, 1 to 21. */
-function ratio(a: string, b: string): number {
-  const [light, dark] = [luminance(a), luminance(b)].sort((x, y) => y - x);
-  return (light + 0.05) / (dark + 0.05);
-}
 
 /** Composites a colour over a ground at `alpha`, the way an element's own opacity paints. */
 function composite(colour: string, ground: string, alpha: number): string {
@@ -163,3 +136,16 @@ test.describe('control boundaries in dark mode', () => {
     await expectRevealedRing(page);
   });
 });
+
+/** axe skips text that lies over a drawing, which the homepage's chart labels do. */
+for (const colorMode of ['light', 'dark'] as const) {
+  test.describe(`the homepage field: ${colorMode}`, () => {
+    test.use({colorMode});
+    test('stands out from the page, and its text and rules from it', async ({page}) => {
+      await gotoRoute(page, 'home', colorMode);
+      const [field, ink, ground] = await Promise.all(['--spate-flood', '--spate-flood-ink', '--spate-bg'].map((n) => token(page, n)));
+      expect(ratio(ink, field)).toBeGreaterThanOrEqual(4.5);
+      expect(ratio(field, ground)).toBeGreaterThanOrEqual(3);
+    });
+  });
+}

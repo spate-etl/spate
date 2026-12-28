@@ -1,5 +1,5 @@
-/* The marketing shell: the site navbar and footer, the containers and the
- * motion primitives every marketing page shares. Colours come from brand.css. */
+/* The marketing shell: the site navbar and footer, and the containers and
+ * parts the marketing pages share. Colours come from brand.css. */
 
 :root {
   /* The frame every page sits in: the navbar's inner width and the docs
@@ -376,21 +376,6 @@ html.docs-wrapper .main-wrapper > div {
 .site-btn--ghost:hover {
   border-color: var(--spate-ink);
   color: var(--spate-ink);
-}
-
-/* Motion ------------------------------------------------------------------ */
-
-@media (prefers-reduced-motion: no-preference) {
-  html[data-motion] .reveal {
-    opacity: 0;
-    transform: translateY(14px);
-    transition: opacity 0.6s ease, transform 0.6s ease;
-  }
-
-  html[data-motion] .reveal.is-in {
-    opacity: 1;
-    transform: none;
-  }
 }
 
 /* Connectors page --------------------------------------------------------- */

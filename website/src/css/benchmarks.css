@@ -468,10 +468,6 @@
   color: var(--spate-muted);
 }
 
-.field--compact .field__lane {
-  padding: 0.45rem 0;
-}
-
 @media (max-width: 900px) {
   .bench-proof__tiles {
     grid-template-columns: repeat(2, minmax(0, 1fr));

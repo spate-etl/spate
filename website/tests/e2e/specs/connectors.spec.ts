@@ -81,9 +81,11 @@ test('the header marks the section the reader is in', async ({page, colorMode}) 
   await expect(current).toHaveCSS('text-decoration-line', 'underline');
 });
 
-test('the homepage has one card per ready connector, and one for your own', async ({page, colorMode}) => {
+test('the homepage links every ready connector to its documentation', async ({page, colorMode}) => {
   await gotoRoute(page, 'home', colorMode);
-  await expect(page.locator('#connectors .home-card')).toHaveCount(readyIn(version).length + 1);
+  const links = page.locator('#connectors td:nth-child(2) a');
+  const docs = await links.evaluateAll((all) => all.map((a) => a.getAttribute('href')));
+  expect(docs.sort()).toEqual(readyIn(version).map((c) => c.docs).sort());
 });
 
 test('open connectors stay hidden while the scripts load', async ({page}) => {

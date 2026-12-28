@@ -10,7 +10,6 @@ import clsx from 'clsx';
 import React from 'react';
 
 import SiteFooter from '../SiteFooter';
-import MotionRoot from '../motion/MotionRoot';
 
 type Props = {
   /** The page title. Formatted with the site name unless `exactTitle` is set. */
@@ -38,7 +37,6 @@ export default function SiteLayout({title, description, exactTitle, className, c
           <meta property="og:title" content={title} />
         </Head>
       )}
-      <MotionRoot />
       <SkipToContent />
       <AnnouncementBar />
       <Navbar />

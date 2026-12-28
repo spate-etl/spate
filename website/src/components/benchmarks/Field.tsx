@@ -13,8 +13,6 @@ type Props = {
   /** Metric id; the primary column by default. */
   metric: string;
   basePath: string;
-  /** Reduces the per-arm meta line to the version and any unranked reason. */
-  compact?: boolean;
 };
 
 /**
@@ -24,7 +22,7 @@ type Props = {
  * and its reason but gets no position, the capsule spans the repetitions with
  * the median as its notch, and the axis starts at zero and prints its end.
  */
-export default function Field({rows, entrants, metric, basePath, compact}: Props): React.JSX.Element {
+export default function Field({rows, entrants, metric, basePath}: Props): React.JSX.Element {
   const labelId = useId();
   const byId = new Map(entrants.map((e) => [e.entrant.id, e]));
   const {order, ranked} = laneRank(rows, byId);
@@ -49,7 +47,7 @@ export default function Field({rows, entrants, metric, basePath, compact}: Props
   ];
 
   return (
-    <div className={clsx('field', compact && 'field--compact')}>
+    <div className="field">
       <div className="field__axis">
         <span className="field__axis-zero" aria-hidden="true">0</span>
         <span className="field__axis-label" id={labelId}>
@@ -69,7 +67,6 @@ export default function Field({rows, entrants, metric, basePath, compact}: Props
           const ours = e?.entrant.vendor === 'self';
           const name = e?.display?.short ?? e?.entrant.name ?? row.entrant;
           const label = e?.variants?.find((v) => v.id === row.variant_id)?.label ?? row.variant_id;
-          const terse = [row.version ?? row.commit, positioned ? why : ''].filter(Boolean).join(' · ');
           return (
             <li
               key={row.key}
@@ -84,14 +81,11 @@ export default function Field({rows, entrants, metric, basePath, compact}: Props
                     </span>
                   )}
                 </Link>
-                {!compact && (
-                  <span className="field__meta">
-                    {label} · {row.wire_format ?? 'format not declared'} · {row.version ?? row.commit ?? 'version unknown'} ·{' '}
-                    {isoDate(row.ts_ms)}
-                    {why && positioned ? ` · ${why}` : ''}
-                  </span>
-                )}
-                {compact && terse && <span className="field__meta">{terse}</span>}
+                <span className="field__meta">
+                  {label} · {row.wire_format ?? 'format not declared'} · {row.version ?? row.commit ?? 'version unknown'} ·{' '}
+                  {isoDate(row.ts_ms)}
+                  {why && positioned ? ` · ${why}` : ''}
+                </span>
               </span>
               <span className="field__track" aria-hidden="true">
                 {positioned && (

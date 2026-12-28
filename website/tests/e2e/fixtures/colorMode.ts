@@ -13,13 +13,8 @@ type ColorModeFixtures = {
  * script reads before first paint, so the page renders in the requested mode
  * instead of flashing the default and swapping.
  *
- * Also sets `reducedMotion: 'reduce'`, so a scan does not land mid-transition
- * on the homepage's scroll-reveal fade (`site.css`'s `.reveal` rule, gated on
- * `prefers-reduced-motion: no-preference`) and report a false contrast
- * violation against a colour pair that was only ever passing through. That
- * setting also means this suite never observes a `.reveal` element stuck at
- * `opacity: 0` for a visitor who does not have reduced motion on — see
- * `specs/reveal.spec.ts`, which runs without it and checks that case.
+ * Also sets `reducedMotion: 'reduce'`, so a scan does not land part way
+ * through an animation and measure a colour pair that is only passing.
  */
 export const test = base.extend<ColorModeFixtures>({
   colorMode: ['dark', {option: true}],

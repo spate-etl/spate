@@ -13,3 +13,8 @@ export function useToolchain(): {msrv: string; edition: string} {
 export function useRelease(): string {
   return String(useDocusaurusContext().siteConfig.customFields?.version);
 }
+
+/** The day that release came out, as YYYY-MM-DD. */
+export function useReleased(): string {
+  return String(useDocusaurusContext().siteConfig.customFields?.released);
+}

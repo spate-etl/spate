@@ -55,10 +55,12 @@ const MADE: Omit<Recording, 'scenario' | 'events'> = {
   ],
 };
 
+const words = (r: Recording) => describe(r).replaceAll('\u00a0', ' ');
+
 test('the words follow a kill', () => {
   const events = [{at_ms: 10_000, what: 'killed'}, {at_ms: 12_000, what: 'restarted'}];
   assert.equal(
-    describe({...MADE, scenario: 'kill', events}),
+    words({...MADE, scenario: 'kill', events}),
     'A new process started 2.0 s after the kill. Its first batch landed 4.5 s after the kill. ' +
       '5,000 records were produced. No record was lost, and 1,234 were written twice.',
   );
@@ -67,7 +69,7 @@ test('the words follow a kill', () => {
 test('the words follow a stop, and a loss', () => {
   const events = [{at_ms: 10_000, what: 'asked to stop'}, {at_ms: 10_500, what: 'exited'}, {at_ms: 12_500, what: 'restarted'}];
   assert.equal(
-    describe({...MADE, scenario: 'stop', events, rows: 4_990, distinct: 4_990}),
+    words({...MADE, scenario: 'stop', events, rows: 4_990, distinct: 4_990}),
     'The process exited 0.5 s after the request, and a new one started 2.0 s later. ' +
       'Its first batch landed 4.5 s after the request. ' +
       '5,000 records were produced. 10 records were lost, and none was written twice.',
@@ -83,7 +85,7 @@ test('the words follow an outage', () => {
     waiting: [[9_000, 20, false], [11_000, 15, false], [13_000, 900, true], [71_000, 4_321, false], [72_000, 21, false], [73_500, 20, false]],
   };
   assert.equal(
-    describe(outage),
+    words(outage),
     'The destination was down for 60.0 s. The source paused 3.0 s after it went down, and up to 4,321 records waited at the source. ' +
       'The backlog was gone 3.5 s after the destination came back. ' +
       '5,000 records were produced. No record was lost, and none was written twice.',

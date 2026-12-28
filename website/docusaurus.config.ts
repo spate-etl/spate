@@ -8,6 +8,7 @@ import referenceLists from './src/remark/referenceLists';
 import repoLinks from './src/remark/repoLinks';
 import transcludeDeps from './src/plugins/transcludeDeps';
 import benchData from './src/plugins/benchData';
+import recentPosts from './src/plugins/recentPosts';
 import redirects from './src/plugins/redirects';
 import socialProof from './src/plugins/socialProof';
 import {BENCHMARK_REPO, BENCHMARKS_BASE, NAV_ITEMS} from './src/data/nav';
@@ -96,6 +97,8 @@ const config: Config = {
     // The newest published version, fetched at build time with a committed
     // fallback (src/data/social-proof.json).
     socialProof,
+    // The newest engineering posts, which the homepage lists.
+    recentPosts,
     [
       '@docusaurus/plugin-content-docs',
       {

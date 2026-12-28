@@ -15,6 +15,8 @@
   --spate-accent: #c04409;
   --spate-accent-ink: #ffffff;
   --spate-accent-soft: rgba(192, 68, 9, 0.08);
+  --spate-flood: #c04409;
+  --spate-flood-ink: #ffffff;
   --spate-diagram-node: #d1500b;
   --spate-diagram-edge: #e65a0f;
   --spate-diagram-core: #f16413;
@@ -39,6 +41,8 @@
   --spate-accent: #ff8c4a;
   --spate-accent-ink: #16181d;
   --spate-accent-soft: rgba(255, 140, 74, 0.10);
+  --spate-flood: #c04409;
+  --spate-flood-ink: #ffffff;
   --spate-diagram-node: #ff8c4a;
   --spate-diagram-edge: #ff8c4a;
   --spate-diagram-core: #ffc9a8;

@@ -36,7 +36,8 @@ The palette is the `TOKENS` table in `brandgen.py`, written to
 and mapped onto Infima by [`src/css/custom.css`](../../src/css/custom.css).
 A change to a colour is measured by hand against its floor, 4.5:1 for text and
 3:1 for graphics; the site's accessibility sweep covers the text pairs on the
-routes it visits and no graphic pair anywhere.
+routes it visits and no graphic pair anywhere. `control-contrast.spec.ts`
+measures the `flood` pair, because the sweep cannot read text over a drawing.
 
 ## Typeface
 

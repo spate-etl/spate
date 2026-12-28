@@ -61,7 +61,9 @@ anything interleave them.
 
 Targets live at `crates/<pkg>/benches/<name>_wall.rs`. A target that runs a pipeline
 through more than one connector crate belongs to none of them, and lives in
-`bench/pipeline/benches/`. `cargo xtask bench list` is
+`bench/pipeline/benches/`. The recorder behind `cargo xtask bench recovery` is
+the exception: it lives in `crates/spate/benches/`, beside the end-to-end harness
+it runs on. `cargo xtask bench list` is
 what says which exist — the case list comes from the compiled target rather than
 from a manifest, which is what stops the list and the run ever disagreeing.
 

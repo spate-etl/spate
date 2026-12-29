@@ -89,7 +89,6 @@
 
 .home-h2 {
   margin: 0;
-  overflow-wrap: break-word;
   font-size: clamp(2.125rem, 4.5cqi, 3.25rem);
   line-height: 1.08;
   letter-spacing: -0.02em;
@@ -652,7 +651,6 @@
 }
 
 .home-posts a {
-  overflow-wrap: break-word;
   font-size: 1.625rem;
   font-weight: 700;
   line-height: 1.25;

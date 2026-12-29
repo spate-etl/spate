@@ -134,6 +134,15 @@ html.docs-wrapper .main-wrapper > div {
   color: var(--spate-ink);
 }
 
+/* Links to a heading, the sidebar and the outline all keep clear of a header of
+ * this height. With large text the links take three rows here. At the default
+ * size 35rem is 560px, so this never matches. */
+@media (min-width: 997px) and (max-width: 35rem) {
+  :root {
+    --ifm-navbar-height: 7rem;
+  }
+}
+
 /* With large text the links wrap beside the wordmark, and the search box holds
  * to a share of the window. At the default size neither rule changes a width. */
 @media (min-width: 997px) {

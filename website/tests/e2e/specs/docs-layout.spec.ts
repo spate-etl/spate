@@ -287,6 +287,29 @@ for (const [text, width, column] of [[16, 997, true], [24, 1500, true], [24, 148
   });
 }
 
+/** From 997px to about 1100px the header takes three rows at this text size. */
+for (const width of [390, 997, 1095, 1280]) {
+  test(`a linked heading is clear of the header at 200% text and ${width}px`, async ({page, colorMode}) => {
+    await page.setViewportSize({width, height: 844});
+    await gotoRoute(page, 'kafkaSource', colorMode);
+    await setBrowserText(page, 32);
+    const heading = page.locator('.theme-doc-markdown > h2').nth(2);
+    await heading.evaluate((el) => {
+      location.hash = el.id;
+    });
+    await expect(heading).toBeInViewport();
+    const header = await box(page.locator('.navbar'));
+    await expect.poll(async () => (await box(heading)).y).toBeGreaterThanOrEqual(header.y + header.height);
+  });
+}
+
+test('the homepage at 200% text and 320px leaves no horizontal page scroll', async ({page, colorMode}) => {
+  await page.setViewportSize(REFLOW);
+  await gotoRoute(page, 'home', colorMode);
+  await setBrowserText(page, 32);
+  expect(await pageScroll(page)).toBeLessThanOrEqual(0);
+});
+
 test('the search box takes the typeface of the page', async ({page, colorMode}) => {
   await gotoRoute(page, 'deliveryGuarantees', colorMode);
   const family = await page.locator('body').evaluate((body) => getComputedStyle(body).fontFamily);

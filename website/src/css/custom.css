@@ -170,7 +170,6 @@ code {
  * that it follows the reader's setting. */
 .markdown {
   line-height: 1.65;
-  overflow-wrap: break-word;
 }
 
 /* Docs layout --------------------------------------------------------------- */

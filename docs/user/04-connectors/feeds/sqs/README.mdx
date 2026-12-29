@@ -272,7 +272,7 @@ with `bounded feed job stalled`.
 - Do not send storage notifications to the queue of a bounded job. They can keep
   the job from ending.
 
-:::warning
+:::danger
 A job can end as completed although a unit was not read. This occurs if the
 retention of the queue or of the dead-letter queue deletes a unit before the job
 ends. Make the job shorter than both, and set an alert on
@@ -428,7 +428,7 @@ Set an alert for each of these conditions:
 
 | Error or symptom | Cause | Solution |
 |---|---|---|
-| `is a FIFO queue` | The feed reads standard queues only. | Create a standard queue. |
+| `names a FIFO queue` | The feed reads standard queues only. | Create a standard queue. |
 | `has no redrive policy` | The queue has no dead-letter queue. | Set a redrive policy, as [Queues](#queues) shows. |
 | `cannot read the dead-letter queue` | The dead-letter queue does not exist, or the identity has no permission. | Examine the ARN in the redrive policy. Give the identity `sqs:GetQueueAttributes` on that queue. |
 | `keeps messages for … s, no longer than the queue` | The retention of the dead-letter queue is too short. | Make it longer than the retention of the queue. |
@@ -438,7 +438,7 @@ Set an alert for each of these conditions:
 | `loading AWS credentials failed` | A credentials service failed or refused the request. | See [Refused credentials](#refused-credentials). |
 | `AccessDenied` | The identity has no permission for the queue, the dead-letter queue or the role. | Give it the [permissions](#permissions) of its process. |
 | `QueueDoesNotExist` or `NonExistentQueue` | The queue does not exist at this endpoint. | Examine `queue_url`, `region` and `endpoint`. |
-| An error with `KMS.` in its code | The queue cannot use its KMS key. | Examine the state and the policy of the key. |
+| An error with `KMS.` in its code | The queue cannot use its KMS key. `KMS.ThrottlingException` is different: AWS limits the requests, and the feed tries again. | Examine the state and the policy of the key. For `KMS.ThrottlingException`, no change is necessary. |
 | `the system trust store has no certificates` | The container image has no CA certificates. | Install them, or set `tls.root_ca`. |
 | `add the issuing CA to the system trust store` | The feed does not trust the certificate of the server. | For a private CA, set `tls.root_ca`. |
 | `checkpoint.drain_timeout: must be more than 5s` | The feed keeps 5 seconds to return units at a stop. | Increase `checkpoint.drain_timeout`. |

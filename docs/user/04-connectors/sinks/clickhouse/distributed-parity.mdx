@@ -115,7 +115,8 @@ uses the new sharding key and weights. No record is lost: the source reads each
 uncommitted record again.
 
 :::danger
-Rows that are already in ClickHouse stay on their old shard. After a change to
+Rows that are already in ClickHouse stay on their old shard. So do the rows that
+the sink writes between the change and the stop. After a change to
 the sharding key, or to the weights, the number or the order of the shards,
 queries that skip shards miss the rows that now belong to a different shard. If
 such a row is written again, other queries return both copies.

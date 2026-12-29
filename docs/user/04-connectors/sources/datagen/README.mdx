@@ -59,6 +59,7 @@ because the source does not make up for the intervals that it missed.
   event, and the sink gets those events again.
 - **Each instance generates the whole stream.** Two instances with the same
   configuration send the same events, so run one instance.
+- **With `clock: wall`,** only `placed_at` is different in the repeated events.
 - **With `count`,** a run that reaches its end exits with `Completed`. Each
   event was then acknowledged and committed. Events that the pipeline dropped,
   with a filter or an error policy, also count as acknowledged. A run that you

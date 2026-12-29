@@ -4,30 +4,8 @@ description: "Every connector for Spate: Kafka, S3 and Datagen sources, Kafka an
 
 # Connectors
 
-A connector joins a pipeline to another system or to a data format. There are
-four roles:
-
-- **[Sources](sources/README.mdx)** read data into the pipeline.
-- **[Formats](formats/README.mdx)** decode payloads into records, and write
-  records as payloads for a sink.
-- **[Sinks](sinks/README.mdx)** write records to their destination.
-- **[Feeds](feeds/README.mdx)** tell a source which objects to read.
-
-Each connector is a Cargo feature of `spate`, and has one key in the pipeline
-file:
-
-| Connector | Role | Feature on `spate` | Configuration key |
-|---|---|---|---|
-| [Kafka](sources/kafka/README.mdx) | Source | `kafka` | `source.kafka` |
-| [S3](sources/s3/README.mdx) | Source | `s3` | `source.s3` |
-| [Datagen](sources/datagen/README.mdx) | Source, for demos and tests | `datagen` | `source.datagen` |
-| [Avro](formats/avro/README.mdx) | Format, reading only | `avro` | `deserializer.avro` |
-| [CSV and TSV](formats/csv/README.mdx) | Format | `csv` | `deserializer.csv`, `deserializer.tsv` |
-| [JSON](formats/json/README.mdx) | Format | `json` | `deserializer.json` |
-| [ClickHouse](sinks/clickhouse/README.mdx) | Sink | `clickhouse` | `sink.clickhouse` |
-| [Kafka](sinks/kafka/README.mdx) | Sink | `kafka` | `sink.kafka` |
-| [Amazon SQS](feeds/sqs/README.mdx) | Feed | `sqs` | `feed.sqs` |
-| [Kafka](feeds/kafka/README.mdx) | Feed | `kafka` | `feed.kafka` |
+A connector joins a pipeline to another system or to a data format. Each one is
+a Cargo feature of `spate`, and has one key in the pipeline file.
 
 The Delivery section of each page says what can lose or repeat a record.
 [Delivery guarantees](../02-concepts/02-delivery-guarantees.mdx) describes the
@@ -35,6 +13,45 @@ model behind all of them.
 
 To test a pipeline with no other system, use the source and the sink of
 `spate-test`. [Testing pipelines](../03-guides/testing-pipelines.mdx) shows how.
+
+## Sources
+
+A [source](sources/README.mdx) reads data into the pipeline.
+
+| Source | Feature on `spate` | Configuration key |
+|---|---|---|
+| [Kafka](sources/kafka/README.mdx) | `kafka` | `source.kafka` |
+| [S3](sources/s3/README.mdx) | `s3` | `source.s3` |
+| [Datagen](sources/datagen/README.mdx), for demos and tests | `datagen` | `source.datagen` |
+
+## Formats
+
+A [format](formats/README.mdx) decodes payloads into records. Some formats also
+write records as payloads for a sink.
+
+| Format | Feature on `spate` | Configuration key |
+|---|---|---|
+| [Avro](formats/avro/README.mdx), reading only | `avro` | `deserializer.avro` |
+| [CSV and TSV](formats/csv/README.mdx) | `csv` | `deserializer.csv`, `deserializer.tsv` |
+| [JSON](formats/json/README.mdx) | `json` | `deserializer.json` |
+
+## Sinks
+
+A [sink](sinks/README.mdx) writes records to their destination.
+
+| Sink | Feature on `spate` | Configuration key |
+|---|---|---|
+| [ClickHouse](sinks/clickhouse/README.mdx) | `clickhouse` | `sink.clickhouse` |
+| [Kafka](sinks/kafka/README.mdx) | `kafka` | `sink.kafka` |
+
+## Feeds
+
+A [feed](feeds/README.mdx) tells a source which objects to read.
+
+| Feed | Feature on `spate` | Configuration key |
+|---|---|---|
+| [Amazon SQS](feeds/sqs/README.mdx) | `sqs` | `feed.sqs` |
+| [Kafka](feeds/kafka/README.mdx) | `kafka` | `feed.kafka` |
 
 ## Related
 

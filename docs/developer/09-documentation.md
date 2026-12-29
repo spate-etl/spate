@@ -73,7 +73,7 @@ Connectors live under `docs/user/04-connectors/`, grouped by role:
 
 ```text
 04-connectors/
-  README.mdx            hub: the table of connectors
+  README.mdx            hub: a table of connectors for each role
   _template.mdx         the page scaffold for a new connector (not rendered)
   _shared/              text that several connector pages import, one folder per system (not rendered)
   sources/              feed the pipeline        (README.mdx card index + one folder per source)

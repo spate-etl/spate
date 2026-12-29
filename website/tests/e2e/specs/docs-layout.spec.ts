@@ -126,7 +126,7 @@ test.describe('header with the wordmark', () => {
       await gotoRoute(page, 'deliveryGuarantees', colorMode);
       const search = page.locator('.navbar__search-input');
       await search.focus();
-      // The box widens over a transition, from 46px to 144px.
+      // The box widens on focus, from 46px to 144px.
       await expect.poll(async () => (await box(search)).width).toBeGreaterThan(143);
 
       const wordmark = page.locator('.navbar .navbar__logo img:visible').first();

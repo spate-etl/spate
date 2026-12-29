@@ -676,6 +676,7 @@ mod tests {
             pub b: Option<Codec>,
         ";
         let rest = r#"
+            enum Other { A }
             #[derive(Clone, Deserialize)]
             #[serde(rename_all = "snake_case")]
             enum Codec {

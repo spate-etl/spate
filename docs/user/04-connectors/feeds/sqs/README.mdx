@@ -373,9 +373,9 @@ reads the notifications of a bucket from a queue.
 | Body | The message body, as text |
 | Delivery count | `ApproximateReceiveCount` |
 
-The feed refuses to publish a unit if its body is empty or is not UTF-8, or if
-it has a character that SQS does not accept. It also refuses a unit that is
-larger than 1 MiB with its attribute.
+The feed refuses to publish a unit if its body is empty or is not UTF-8. It also
+refuses a character that SQS does not accept, and a unit that is larger than
+1 MiB with its attribute.
 
 ## Tuning
 

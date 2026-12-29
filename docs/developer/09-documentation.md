@@ -392,7 +392,7 @@ The command `cargo xtask option-docs` finds the import and writes the file, whic
 The site build runs the command first.
 If you edit a field while `npm start` runs, run the command again to refresh the page.
 
-Each field gives one row:
+Each field gives one row, except a field that serde skips:
 
 - The key, the type and the default come from the field and its serde attributes.
 - The description is the field's rustdoc, which follows [Write the rustdoc of a rendered config field for the user](08-code-and-comments.md#write-the-rustdoc-of-a-rendered-config-field-for-the-user).

@@ -77,6 +77,7 @@ For each identifier, config key, default, metric name and error message you chan
 A connector page changes only when the user must act on the new behavior, or when it changes which records are lost or repeated.
 [Documentation](09-documentation.md#write-a-connector-page-for-the-person-who-configures-it) has the rule.
 Describe anything else in the rustdoc.
+If a page renders the rustdoc, as it does for some config fields, use an inline comment or the crate's README.
 
 The pages under `docs/` follow [Documentation](09-documentation.md), and `cargo xtask docs` builds them.
 Pages, rustdoc and comments all follow [Write plain sentences](08-code-and-comments.md#write-plain-sentences).

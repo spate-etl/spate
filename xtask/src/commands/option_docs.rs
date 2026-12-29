@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use pulldown_cmark::{Event, Parser, Tag};
+use pulldown_cmark::{Event, LinkType, Parser, Tag};
 use syn::{Attribute, Expr, Field, Item, ItemStruct, Lit, Meta, Type};
 
 use crate::checks::read;
@@ -416,6 +416,15 @@ fn description(attrs: &[Attribute]) -> Result<String, String> {
     for event in Parser::new(&text) {
         match event {
             Event::Start(Tag::Paragraph) => paragraphs += 1,
+            Event::Start(Tag::Link {
+                link_type: LinkType::Autolink | LinkType::Email,
+                dest_url,
+                ..
+            }) => {
+                return Err(format!(
+                    "links `<{dest_url}>`; write `[text](url)`, because MDX reads a `<` as code"
+                ));
+            }
             Event::Start(Tag::Link { dest_url, .. }) if !dest_url.starts_with("https://") => {
                 return Err(format!(
                     "links `{dest_url}`; write a full URL, because the site cannot resolve \
@@ -714,6 +723,19 @@ mod tests {
                 "",
                 "holds a `[` that starts no link with a full URL".to_owned(),
             ),
+            (
+                "/// See <https://example.com/x>.\na: String,",
+                "",
+                "links `<https://example.com/x>`; write `[text](url)`, because MDX reads a `<` \
+                 as code"
+                    .to_owned(),
+            ),
+            (
+                "/// Ask <a@example.com>.\na: String,",
+                "",
+                "links `<a@example.com>`; write `[text](url)`, because MDX reads a `<` as code"
+                    .to_owned(),
+            ),
             ("/// Set {a}.\na: String,", "", braces.to_owned()),
             ("/// At 1 < 2.\na: String,", "", braces.to_owned()),
             ("/// Set a <b>.\na: String,", "", blocks.to_owned()),
@@ -858,6 +880,28 @@ mod tests {
     fn the_committed_pages_import_structs_that_render() {
         let tables = tables(repository()).expect("every imported struct renders");
         assert!(tables.contains_key("KafkaSourceConfig"), "{tables:?}");
+    }
+
+    /// The generator writes `tls.root_ca` for a `TlsSection` without reading its
+    /// fields, so a second key there would be missing from every page.
+    #[test]
+    fn the_tls_section_holds_the_one_key_the_generator_writes() {
+        let path = repository().join("crates/spate-core/src/tls.rs");
+        let file = syn::parse_file(&std::fs::read_to_string(path).expect("reads")).expect("parses");
+        let section = file
+            .items
+            .iter()
+            .find_map(|item| match item {
+                syn::Item::Struct(s) if s.ident == "TlsSection" => Some(s),
+                _ => None,
+            })
+            .expect("declares TlsSection");
+        let keys: Vec<String> = section
+            .fields
+            .iter()
+            .filter_map(|field| field.ident.as_ref().map(ToString::to_string))
+            .collect();
+        assert_eq!(keys, ["root_ca"], "extend option_docs.rs to read each key");
     }
 
     /// The site builds from tables generated in the same command, so it never

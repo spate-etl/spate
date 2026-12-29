@@ -130,9 +130,9 @@ librdkafka's cap of 100,000 headers.
   appears each time.
 - A null value reads as `None`, and an empty value reads as `Some` of no bytes.
 - A name is bytes. A name that holds a NUL byte ends at that byte.
-- librdkafka refuses a header block that does not parse or that holds more than
-  100,000 headers. The message then has no headers, and its payload does not
-  change.
+- The client library refuses a header block that does not parse, or that holds
+  more than 100,000 headers. The message then has no headers, and its payload
+  does not change.
 
 ### Parallelism
 

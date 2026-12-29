@@ -52,8 +52,8 @@ impl Role for Consumer<'_> {
         //
         // The thresholds do not count the records of an aborted transaction. A
         // fetch response stays in memory until the lane polls its last record or
-        // transaction marker, so a partition that is polled slowly can hold more
-        // memory than the thresholds allow.
+        // transaction marker. A partition that is polled slowly can therefore
+        // hold more memory than the thresholds allow.
         &[("fetch.queue.backoff.ms", "10")]
     }
 

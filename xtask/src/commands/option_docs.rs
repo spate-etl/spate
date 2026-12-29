@@ -72,8 +72,7 @@ fn tables(root: &Path) -> Result<BTreeMap<String, String>, Error> {
     Ok(out)
 }
 
-/// Writes `tables` under `dir`, then removes every other file there. A running
-/// site server keeps the files that did not change.
+/// Writes `tables` under `dir`, then removes every other file there.
 fn write(dir: &Path, tables: &BTreeMap<String, String>) -> Outcome {
     let io = |path: &Path, e: std::io::Error| Error::msg(format!("{}: {e}", path.display()));
     std::fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
@@ -145,7 +144,7 @@ fn find<'a>(
 ) -> Result<(&'a Path, Result<String, String>), Error> {
     let mut found = Vec::new();
     for (path, text) in sources {
-        // Parsing every file of the workspace takes seconds.
+        // A file without the name needs no parse.
         if !text.contains(&format!("struct {name}")) {
             continue;
         }
@@ -238,7 +237,7 @@ fn row(field: &Field, key: &str, items: &[Item]) -> Result<Option<String>, Strin
             _ => return Err(unread(&format!("the default of the type {word}"))),
         },
         Some(Some(function)) => format!("`{}`", default_value(&function, items)?),
-        // serde reads a missing `Option` as `None`, except under `with`.
+        // A missing `Option` reads as `None`, except under `with`.
         None if optional && with.is_none() => "`none`".to_owned(),
         None => "`required`".to_owned(),
     };
@@ -540,7 +539,7 @@ mod tests {
         );
     }
 
-    /// serde reads a missing `Option` as `None`, and `with` turns that off.
+    /// A missing `Option` reads as `None`, and `with` turns that off.
     #[test]
     fn an_option_is_unset_unless_serde_requires_the_key() {
         let fields = r#"

@@ -401,7 +401,7 @@ The command fails on a type, a default or an attribute that it does not read.
 Add that form and its test to [`option_docs.rs`](repo:xtask/src/commands/option_docs.rs).
 
 Some pages still hold a table that is written by hand.
-Convert the whole table when you convert one, and never mix the two forms for one struct.
+When you convert a table, convert all of it, and never mix the two forms for one struct.
 
 **Why:** a table written by hand repeats the struct, and one of the two copies goes stale.
 

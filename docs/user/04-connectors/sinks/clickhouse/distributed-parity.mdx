@@ -5,11 +5,11 @@ description: "Place each row on the shard that a ClickHouse Distributed table ex
 # ClickHouse Distributed parity
 
 The sink writes directly to the local table of each shard. With a `distributed`
-block, it puts each row on the shard that a
+block and its [router](#example), it puts each row on the shard that a
 [`Distributed` table](https://clickhouse.com/docs/reference/engines/table-engines/special/distributed)
 expects. Queries through that table can then use `optimize_skip_unused_shards`.
 
-Without the block, such a query can miss rows, and ClickHouse gives no error.
+Without them, such a query can miss rows, and ClickHouse gives no error.
 
 ## Example
 
@@ -49,6 +49,8 @@ Give the router to the chain in the terminal stage:
 [`kafka_avro_flatmap_clickhouse.rs`](repo:crates/spate/examples/kafka_avro_flatmap_clickhouse.rs)
 is the complete program.
 
+If you use another router, the block does not change where the rows go.
+
 ## Configuration
 
 These keys go under `sink.clickhouse.distributed`:
@@ -70,7 +72,7 @@ the block.
 - Each column of the sharding key has the same type in the `Distributed` table
   and in the local table.
 
-The pipeline does not start if one of these is not correct, with one exception:
+If Spate finds that one of these is not correct, the pipeline does not start.
 
 :::danger
 Spate cannot always check the order of the shards, for example when the servers
@@ -104,11 +106,15 @@ The sink reads the `Distributed` table and the cluster again while it runs. The
 pipeline stops with an error if one of these changes:
 
 - The sharding key, or the type of one of its columns.
-- The weights, the number or the order of the shards.
+- The weights or the number of the shards.
+- The order of the shards, if Spate [can check it](#requirements).
 - The cluster or the local table that the `Distributed` table names.
 
 If a shard disappears from the cluster, the pipeline can continue for 5 minutes
 before it stops.
+
+If you change the order of shards that Spate cannot check, stop the pipeline
+first.
 
 Make `shards` in the store match the cluster, and restart the pipeline. It then
 uses the new sharding key and weights. No record is lost: the source reads each

@@ -45,7 +45,7 @@ sink:
     # built: it cannot write aggregate states directly.
     # The sink sends an insert_deduplication_token with each batch, and this
     # setting makes it cover the view's writes to the target. It is on by
-    # default, and set here because a retried batch counts twice without it.
+    # default. A retried batch counts twice if it is off.
     # The target needs a deduplication window too; see the DDL in the example.
     settings:
       deduplicate_blocks_in_dependent_materialized_views: "1"

@@ -375,6 +375,7 @@
 
 .home-swap code {
   color: inherit;
+  overflow-wrap: anywhere;
   font-size: 1.125rem;
 }
 

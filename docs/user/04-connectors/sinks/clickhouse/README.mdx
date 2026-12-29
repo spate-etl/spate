@@ -246,7 +246,7 @@ The table can receive a row twice in these cases:
   these rows.
 - You change the number of shards, their weights or the sharding key. New rows
   can then go to a different shard, and the old rows stay. See
-  [Weights](./distributed-parity.mdx#weights).
+  [Changes to the cluster](./distributed-parity.mdx#changes-to-the-cluster).
 
 Make the table tolerate duplicates. For example, use `ReplacingMergeTree` with a
 version column. It removes duplicates only in one shard.
@@ -284,6 +284,11 @@ ALTER TABLE orders MODIFY SETTING non_replicated_deduplication_window = 100;
 ```
 
 The value is the number of recent inserts that ClickHouse remembers.
+
+If a materialized view reads the table, the table that the view writes to needs
+a window too. Do not turn off
+`deduplicate_blocks_in_dependent_materialized_views`, which is on by default.
+Without either, the view counts the rows of a repeated batch twice.
 
 ### Replicas
 
@@ -488,7 +493,7 @@ have. These ones are the most useful for ClickHouse:
 | `spate_sink_replica_probe_failing` | 1 when a replica of a shard with no recent writes does not answer. |
 | `spate_sink_write_duration_seconds` | The time of each insert. |
 | `spate_sink_batch_rows` | The rows in each insert. |
-| `spate_sink_check_failing` | 1 when the sink cannot read its [`distributed`](./distributed-parity.mdx#while-the-sink-runs) table again. |
+| `spate_sink_check_failing` | 1 when the sink cannot read its [`distributed`](./distributed-parity.mdx#changes-to-the-cluster) table again. |
 
 Set an alert for each of these conditions:
 
@@ -506,7 +511,7 @@ Set an alert for each of these conditions:
 | `does not exist in the table` | The struct has a field with no column. | Correct the name, or add the column. |
 | `and cannot be inserted into` | The column is `MATERIALIZED` or `ALIAS`. | Remove the field from the struct. |
 | `which the Native format` | Native cannot write the type of this column. | Use `format: rowbinary`, or another [column type](./column-types.mdx). |
-| `cannot write aggregate states directly` | The column is an `AggregateFunction`. | Write to a [`Null` table with a materialized view](./aggregating-mergetree.mdx). |
+| `cannot write aggregate states directly` | The column is an `AggregateFunction`. | Write to a [`Null` table with a materialized view](./column-types.mdx#aggregate-states). |
 | `row struct does not match declared columns` | The type or the order of a field is not correct. | Read the lines after the message, which name the field. |
 | `failed the settings check` | A replica refuses a setting. With `deduplicate_insert` in the message, the server is older than 26.2 or has a constraint on this setting. | Correct `settings`, upgrade the server, or remove the constraint. |
 | `no answer within` | A replica did not answer at startup. | Examine the URL, the network and the replica. |
@@ -524,7 +529,7 @@ Set an alert for each of these conditions:
 - The sink does not write to a `Distributed` table. Write to the local tables,
   and use a [`distributed`](./distributed-parity.mdx) block to place the rows.
 - The sink does not write `AggregateFunction` columns. Use a
-  [`Null` table with a materialized view](./aggregating-mergetree.mdx).
+  [`Null` table with a materialized view](./column-types.mdx#aggregate-states).
 
 ## Related
 
@@ -532,7 +537,5 @@ Set an alert for each of these conditions:
   write.
 - [Distributed parity](./distributed-parity.mdx) — places rows so that queries
   can skip shards.
-- [AggregatingMergeTree](./aggregating-mergetree.mdx) — writes aggregates
-  through a materialized view.
 - [Tuning](../../../05-deployment/tuning.mdx) — settings that apply to every
   pipeline.

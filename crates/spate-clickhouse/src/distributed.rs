@@ -33,7 +33,9 @@
 //! A cluster that lists fewer shards than the store is a change only when
 //! every replica of the store lists that same count. Under cluster discovery
 //! a restarting node's shard is missing until the node registers again, and
-//! the node refuses requests, or may answer with no rows, until then. Such a
+//! the node refuses requests, or may answer with no rows, until then. A node
+//! that was killed stays listed until its Keeper session ends, so its shard can
+//! drop out after the node has started again. Such a
 //! re-read is [`Stop::Short`], which cannot tell. Once the endpoint has
 //! listed fewer shards for longer than [`SHORT_FOR`], the re-read fails the
 //! run.

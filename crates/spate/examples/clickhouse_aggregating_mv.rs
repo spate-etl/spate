@@ -15,8 +15,8 @@
 //! # Run it
 //!
 //! Needs only ClickHouse (`CLICKHOUSE_URL`, default `http://localhost:8123`).
-//! Create the three objects first. Target ClickHouse >= 26.1 so insert
-//! deduplication reaches the view (exactly-once under at-least-once retries):
+//! Create the three objects first. The target needs its own deduplication
+//! window, or a retried batch counts twice:
 //!
 //! ```sql
 //! -- 1. Target: the fixed-schema AggregatingMergeTree (already exists in prod).

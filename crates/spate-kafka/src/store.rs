@@ -31,27 +31,16 @@ use std::collections::BTreeMap;
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct KafkaStoreConfig {
-    /// Comma-separated bootstrap servers.
+    /// The bootstrap servers, separated by commas.
     pub brokers: String,
-    /// Raw librdkafka properties every client of the store sets, applied
-    /// before the reading component's own `rdkafka`. A property the framework
-    /// owns is refused: `bootstrap.servers`, `allow.auto.create.topics` and
-    /// `statistics.interval.ms` always, and any property the reading
-    /// component's clients own, such as a source's `group.id`. A property
-    /// scoped to one client role, such as a producer property read by a
-    /// source's consumer, is ignored by the other role, and librdkafka logs a
-    /// warning naming it once per client.
-    #[serde(default)]
-    pub rdkafka: BTreeMap<String, Secret>,
-    /// The roots the store's clients verify brokers against. Certificates in
-    /// `root_ca` are trusted in addition to the system trust store, which
-    /// `SSL_CERT_FILE` and `SSL_CERT_DIR` replace when set. `root_ca` needs
-    /// the `tls` feature and `rdkafka."security.protocol"` set to `ssl` or
-    /// `sasl_ssl`. While it is set, `rdkafka` may not name `ssl.ca.location`,
-    /// `ssl.ca.pem`, `ssl.ca.certificate.stores` or
-    /// `enable.ssl.certificate.verification`.
+    /// A PEM file of CA certificates to trust with the system certificates. It
+    /// needs `security.protocol` set to `ssl` or `sasl_ssl` in the `rdkafka`
+    /// map.
     #[serde(default)]
     pub tls: TlsSection,
+    /// Client properties for every component that uses the store.
+    #[serde(default)]
+    pub rdkafka: BTreeMap<String, Secret>,
 }
 
 impl KafkaStoreConfig {
@@ -61,8 +50,8 @@ impl KafkaStoreConfig {
     pub fn new(brokers: impl Into<String>) -> KafkaStoreConfig {
         KafkaStoreConfig {
             brokers: brokers.into(),
-            rdkafka: BTreeMap::new(),
             tls: TlsSection::default(),
+            rdkafka: BTreeMap::new(),
         }
     }
 

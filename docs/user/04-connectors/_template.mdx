@@ -16,8 +16,8 @@ description: "REPLACE-ME: the connector in one or two sentences of 50 to 160 cha
   The reader wants to configure the connector and run it:
 
     - A detail belongs here when the user must act on it, or when it says that a
-      record is lost or repeated. Any other detail goes in rustdoc or in a
-      decision record.
+      record is lost or repeated. Any other detail goes in the crate's README,
+      in a comment beside the code or in a decision record.
     - Assume that the reader knows the system. Say what Spate needs from it, what
       Spate does differently, and what can lose or repeat a record. For the
       rest, link to the vendor.
@@ -74,10 +74,14 @@ let x = NameThing::from_component_config(&pipeline.config().SECTION)?;
 ## Configuration
 
 {/*
-  One table for each place the keys go: the section, then the store. A
-  description says what the key does and when to change it, in one to three
-  sentences. Put every key here, and no key of the framework: link to
-  ../../../07-reference/configuration.mdx#sink-pool for the sink pool.
+  One table for each place the keys go: the section, then the store. Each table
+  is rendered from its config struct. Import it under the page's title:
+
+    import Options from '../../../../_options/NAMEConfig.mdx';
+
+  The rustdoc of a field is its description. It says what the key does and when
+  to change it, in one to three sentences. No key of the framework goes here:
+  link to ../../../07-reference/configuration.mdx#sink-pool for the sink pool.
 
   When the connector passes options to its client library, add a section that
   links the library's own list, says where the options go, and names the ones
@@ -86,10 +90,7 @@ let x = NameThing::from_component_config(&pipeline.config().SECTION)?;
 
 These keys go under `SECTION.NAME`:
 
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `key` | string | `required` | What it does. |
-| `other` | duration | `5s` | A default is `required`, a literal in backticks, or `none`. |
+<Options />
 
 ## Authentication
 

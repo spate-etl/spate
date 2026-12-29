@@ -49,6 +49,11 @@ impl Role for Consumer<'_> {
         // for `fetch.queue.backoff.ms`. A lane drains a full queue well inside
         // librdkafka's 1000 ms, and its pipeline thread then waits on an empty
         // queue for the rest of the backoff.
+        //
+        // The thresholds do not count the records of an aborted transaction. A
+        // fetch response stays in memory until the lane polls its last record or
+        // transaction marker. A partition that is polled slowly can therefore
+        // hold more memory than the thresholds allow.
         &[("fetch.queue.backoff.ms", "10")]
     }
 
@@ -141,148 +146,51 @@ fn default_statistics_interval() -> Duration {
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct KafkaSourceConfig {
-    /// The topic to consume. One topic per pipeline: the framework's
-    /// `PartitionId` is the Kafka partition number, which is only unique
-    /// within a single topic. [`validate`](Self::validate) refuses a name with
-    /// a leading `^`, which the client reads as a subscription pattern, and a
-    /// name Apache Kafka and Redpanda refuse: over 249 characters, `.` or `..`,
-    /// or holding anything but ASCII letters, digits, `.`, `_` and `-`.
+    /// The topic to read. A source reads one topic, and patterns are not
+    /// supported.
     pub topic: String,
-    /// Consumer group id.
+    /// The consumer group to join. Pipelines that share a group share the
+    /// partitions of the topic.
     pub group_id: String,
-    /// How many consumers this process runs, at least 1. Each is a separate
-    /// member of `group_id` that owns its own share of the topic's
-    /// partitions, and puts one more Fetch in flight on each broker that
-    /// leads one of them. Each also adds its own librdkafka threads, a
-    /// connection per broker, a group coordinator connection and, under SASL,
-    /// its own session. Consumers beyond the partition count hold nothing.
-    ///
-    /// Above 1, consumer `k` sends `client.id` with a `-<k>` suffix, so a
-    /// broker quota on the unsuffixed id does not apply to it, and its
-    /// statistics carry a `client="consumer-<k>"` label. Static membership
-    /// (`group.instance.id`) requires 1.
+    /// The number of consumers in this process, at least 1. Each one is a
+    /// member of the group. See
+    /// [Tuning](https://spate.kainth.dev/docs/user/connectors/sources/kafka#tuning).
     #[serde(default = "default_consumers")]
     pub consumers: usize,
-    /// How often stored offsets are auto-committed
-    /// (librdkafka `auto.commit.interval.ms`). librdkafka reads the value in
-    /// whole milliseconds up to 24h and turns interval commits off at 0, so
-    /// [`validate`](Self::validate) refuses a value under 1ms or above 24h.
+    /// The time between offset commits, from `1ms` to `24h`. A longer interval
+    /// repeats more records after a crash.
     #[serde(with = "humantime_serde", default = "default_commit_interval")]
     pub commit_interval: Duration,
-    /// How long to wait for the first partition assignment before the
-    /// source reports a fatal startup error, which names the last consumer
-    /// error and how long ago it arrived. If the group has taken the join of
-    /// every consumer by then, the source keeps waiting under
-    /// [`assignment_timeout`](Self::assignment_timeout). The group takes a
-    /// static member's join (`group.instance.id`) only when it assigns
-    /// partitions, so this deadline bounds that member's whole wait. It also
-    /// ends a run that is retrying a start position when it passes. Zero
-    /// disables the deadline, and the source waits for as long as the group
-    /// takes.
+    /// Makes message headers available to the pipeline. See
+    /// [Headers and topic](https://spate.kainth.dev/docs/user/connectors/sources/kafka#headers-and-topic).
+    #[serde(default)]
+    pub headers: bool,
+    /// How long the source waits to join the group before the pipeline fails.
+    /// `0s` waits forever. See
+    /// [Restarts](https://spate.kainth.dev/docs/user/connectors/sources/kafka#restarts).
     #[serde(with = "humantime_serde", default = "default_startup_timeout")]
     pub startup_timeout: Duration,
-    /// How long the source may run with no assignment, after having had one,
-    /// before it reports a fatal error, which names the last consumer error
-    /// and how long ago it arrived. Measured from the moment ownership is
-    /// released, cleared by the next accepted assignment, including an empty
-    /// one. It also bounds a first assignment that outlasts
-    /// [`startup_timeout`](Self::startup_timeout) in a group that has taken the
-    /// join, and is then measured from the start. Zero disables the deadline.
+    /// How long the source waits for new partitions after it loses its
+    /// partitions, before the pipeline fails. It also limits the first wait,
+    /// after the source joins the group. A consumer that the group gives no
+    /// partitions keeps running. `0s` waits forever.
     #[serde(with = "humantime_serde", default = "default_assignment_timeout")]
     pub assignment_timeout: Duration,
-    /// How long an owned partition may be fetched from a broker other than
-    /// its leader before the source reports a fatal error, which names the
-    /// partition and both brokers. Read from the statistics snapshots, so
-    /// it needs `statistics_interval` above zero, and the error also waits
-    /// for three consecutive snapshots that show it. The check is off when
-    /// the store's or the source's `rdkafka` sets a non-empty `client.rack`,
-    /// since fetching from a follower is then expected. Zero disables it.
+    /// How long a partition can be read from a broker that is not its leader
+    /// before the pipeline fails. `0s` turns off the check. If the brokers send
+    /// reads to followers, set `client.rack` or `0s`.
     #[serde(
         with = "humantime_serde",
         default = "default_misplaced_partition_timeout"
     )]
     pub misplaced_partition_timeout: Duration,
-    /// librdkafka statistics emission interval, feeding the lag metrics and
-    /// the connector's `spate_kafka_source_*` families (broker health,
-    /// latency, queue saturation, group stability), and the check behind
-    /// [`misplaced_partition_timeout`](Self::misplaced_partition_timeout).
-    /// Zero disables statistics, and those families and that check with it.
-    /// librdkafka reads the value in whole milliseconds up to 24h, so
-    /// [`validate`](Self::validate) refuses a non-zero value under 1ms or above
-    /// 24h. [The metrics reference] tabulates them under Kafka source.
-    ///
-    /// [the metrics reference]: https://spate.kainth.dev/docs/user/reference/metrics
+    /// The time between metric updates, from `1ms` to `24h`. `0s` turns off
+    /// consumer lag, the `spate_kafka_source_*` metrics and the
+    /// `misplaced_partition_timeout` check.
     #[serde(with = "humantime_serde", default = "default_statistics_interval")]
     pub statistics_interval: Duration,
-    /// Whether each payload reports its message's headers through its
-    /// attributes. Off by default, when the attributes carry the topic alone
-    /// and no header block is read.
-    ///
-    /// The client parses a message's headers on their first read and keeps
-    /// the parsed list until the lane's batch is released. Each parsed header
-    /// takes about 50 bytes beyond its name and value, so at librdkafka's cap
-    /// of 100,000 headers one message's list takes about 5 MB. A pipeline
-    /// thread holds one batch of up to `max_records` messages at a time. The
-    /// source's queued-bytes metric does not count this memory.
-    ///
-    /// Headers come in the order produced, repeated names included. A null
-    /// value is `None`, and an empty value is `Some` of no bytes. A name is
-    /// bytes, and one that holds a NUL byte reads up to it. A message with a
-    /// header block that librdkafka refuses reads as having no headers, and its
-    /// payload is delivered unchanged. librdkafka refuses a block of more than
-    /// 100,000 headers, and one that does not parse.
-    #[serde(default)]
-    pub headers: bool,
-    /// Raw librdkafka properties for the source's consumers, applied after
-    /// the store's `rdkafka` and verbatim after validation, except that the
-    /// consumer reads an `auto.offset.reset` of `latest` as `earliest`, since
-    /// the source settles each start under `latest` itself. Every rule below
-    /// reads this map and the store's as one. Framework-owned properties (see
-    /// crate docs) are rejected, and so are connection properties
-    /// (`security.protocol`, `ssl.*`, `sasl.*`, `enable.ssl.*`,
-    /// `enable.sasl.*`, `https.ca.*`), which go in the store, and any property
-    /// the store's `rdkafka` also sets. With the `tls` feature and vendored
-    /// OpenSSL, when neither map names `ssl.ca.location` or `ssl.ca.pem` and
-    /// the store sets no `tls.root_ca`, the consumers get
-    /// `ssl.ca.location: probe` unless `SSL_CERT_FILE` or `SSL_CERT_DIR` is
-    /// set; a build linked against the system OpenSSL keeps librdkafka's
-    /// native CA default.
-    ///
-    /// The framework sets no prefetch cap of its own, so
-    /// `queued.min.messages` (default 100000) and
-    /// `queued.max.messages.kbytes` (default 65536) sit at librdkafka's
-    /// defaults and bound memory *per assigned partition*, which is
-    /// per-partition because this source splits partition queues; on an
-    /// unsplit consumer the byte cap would apply once, to the whole client.
-    ///
-    /// librdkafka multiplies the kbytes figure by 1000, so the default is
-    /// 65.5 MB per partition and a 100-partition assignment can hold up to
-    /// ~6.6 GB of prefetched messages.
-    ///
-    /// Both thresholds count what will be delivered. A fetch response stays
-    /// in memory until its last record or transaction marker is polled, and
-    /// the records of an aborted transaction in it are not counted, so a
-    /// topic that carries aborted transactions can hold more than these
-    /// figures while its partition is polled slowly.
-    ///
-    /// Lowering them here caps that, at a throughput cost that is steep on a
-    /// backlogged consumer. Note also that librdkafka clamps `fetch.max.bytes`
-    /// to `queued.max.messages.kbytes * 1024` unless `fetch.max.bytes` is set
-    /// explicitly, so capping the queue silently shrinks the fetch size too.
-    ///
-    /// A partition whose queue reaches either threshold is not fetched again
-    /// for `fetch.queue.backoff.ms`, which the source sets to 10 ms unless
-    /// this map sets it.
-    ///
-    /// The source leaves `check.crcs` at librdkafka's default, which is off.
-    /// A batch with bytes that changed after its checksum was computed is then
-    /// delivered as read, and the committed offset moves past it. With
-    /// `check.crcs: "true"` such a batch is a fatal error, and the source stops
-    /// at it again after a restart. The checksum finds accidental damage only.
-    ///
-    /// The consumers send a `client.id` of `spate-source-consumer` unless
-    /// either map sets one. [`consumers`](Self::consumers) says how the id
-    /// changes above one consumer.
+    /// Client properties for this source. See
+    /// [Client properties](https://spate.kainth.dev/docs/user/connectors/sources/kafka#client-properties).
     #[serde(default)]
     pub rdkafka: BTreeMap<String, String>,
     /// The store's `rdkafka` with this one merged over it, which
@@ -300,11 +208,11 @@ impl std::fmt::Debug for KafkaSourceConfig {
             group_id,
             consumers,
             commit_interval,
+            headers,
             startup_timeout,
             assignment_timeout,
             misplaced_partition_timeout,
             statistics_interval,
-            headers,
             rdkafka,
             // The store's map and `rdkafka` again, which `Debug` shows above
             // and on the store.
@@ -315,11 +223,11 @@ impl std::fmt::Debug for KafkaSourceConfig {
             .field("group_id", group_id)
             .field("consumers", consumers)
             .field("commit_interval", commit_interval)
+            .field("headers", headers)
             .field("startup_timeout", startup_timeout)
             .field("assignment_timeout", assignment_timeout)
             .field("misplaced_partition_timeout", misplaced_partition_timeout)
             .field("statistics_interval", statistics_interval)
-            .field("headers", headers)
             .field("rdkafka", &redact::map(rdkafka.keys()))
             .finish()
     }
@@ -336,11 +244,11 @@ impl KafkaSourceConfig {
             group_id: group_id.into(),
             consumers: default_consumers(),
             commit_interval: default_commit_interval(),
+            headers: false,
             startup_timeout: default_startup_timeout(),
             assignment_timeout: default_assignment_timeout(),
             misplaced_partition_timeout: default_misplaced_partition_timeout(),
             statistics_interval: default_statistics_interval(),
-            headers: false,
             rdkafka: BTreeMap::new(),
             passthrough: None,
         }

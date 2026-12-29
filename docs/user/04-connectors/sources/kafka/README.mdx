@@ -4,6 +4,8 @@ description: "The Kafka source reads one topic as a consumer group member, with 
 
 # Kafka source
 
+import SourceOptions from '../../../../_options/KafkaSourceConfig.mdx';
+import StoreOptions from '../../../../_options/KafkaStoreConfig.mdx';
 import KafkaAuthentication from '../../_shared/kafka/authentication.mdx';
 
 The Kafka source reads records from one Kafka topic as a member of a consumer
@@ -45,18 +47,7 @@ is the complete program.
 
 These keys go under `source.kafka`:
 
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `topic` | string | `required` | The topic to read. A source reads one topic, and patterns are not supported. |
-| `group_id` | string | `required` | The consumer group to join. Pipelines that share a group share the partitions of the topic. |
-| `consumers` | int | `1` | The number of consumers in this process. Each one is a member of the group. See [Tuning](#tuning). |
-| `commit_interval` | duration | `5s` | The time between offset commits. A longer interval repeats more records after a crash. |
-| `headers` | bool | `false` | Makes message headers available to the pipeline. See [Headers and topic](#headers-and-topic). |
-| `startup_timeout` | duration | `30s` | How long the source waits to join the group before the pipeline fails. `0s` waits forever. See [Restarts](#restarts). |
-| `assignment_timeout` | duration | `5m` | How long the source waits for new partitions after it loses its partitions, before the pipeline fails. It also limits the first wait, after the source joins the group. A consumer that the group gives no partitions keeps running. `0s` waits forever. |
-| `misplaced_partition_timeout` | duration | `60s` | How long a partition can be read from a broker that is not its leader before the pipeline fails. `0s` turns off the check. If the brokers send reads to followers, set `client.rack` or `0s`. |
-| `statistics_interval` | duration | `5s` | The time between metric updates. `0s` turns off consumer lag, the `spate_kafka_source_*` metrics and the `misplaced_partition_timeout` check. |
-| `rdkafka` | string map | `{}` | Client properties for this source. See [Client properties](#client-properties). |
+<SourceOptions />
 
 ### Store settings
 
@@ -64,11 +55,7 @@ The connection is in a [store](../../../07-reference/configuration.mdx#stores),
 which other Kafka components can share. These keys go under
 `stores.<name>.kafka`:
 
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `brokers` | string | `required` | The bootstrap servers, separated by commas. |
-| `tls.root_ca` | path | `none` | A PEM file of CA certificates to trust with the system certificates. |
-| `rdkafka` | string map | `{}` | Client properties for every component that uses the store. |
+<StoreOptions />
 
 ### Client properties
 

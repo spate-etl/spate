@@ -21,6 +21,19 @@ The workspace lints warn on `missing_docs`, and `cargo xtask clippy` denies warn
 The workspace lints also warn on `clippy::missing_errors_doc`, so the gate fails on a public function that returns `Result` and has no `# Errors` section.
 The lint reads only a bare `Result` return type, so give a function that wraps its `Result` its section by hand, such as one that returns `Option<Result<…>>` or `impl Future<Output = Result<…>>`.
 
+### Write the rustdoc of a rendered config field for the user
+
+The site shows the rustdoc of a config field when a page [renders the option table of its struct](09-documentation.md#render-an-option-table-from-its-struct).
+Write the rustdoc of such a field for the person who sets the key:
+
+- Say what the key does and when to change it, in one paragraph.
+- State a limit that a user can plausibly reach, such as the range of an interval.
+- Give each link a full URL, because the site cannot resolve a rustdoc link.
+
+Put the reason for a limit or a default in an inline comment, beside the code that applies it.
+
+**Why:** the field then holds the only copy of the text, and a developer and a user read the same sentence.
+
 ## An inline comment states why
 
 Write an inline comment where the code cannot show its reason:

@@ -38,5 +38,7 @@ website/blob-report
 # Benchmark pages rendered from the submodule by website/scripts/sync-benchmark-docs.mjs
 website/.benchmarks
 website/.wrangler
+# Option tables that `cargo xtask option-docs` writes from the config structs
+docs/_options/
 npm-debug.log*
 yarn-error.log

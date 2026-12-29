@@ -124,8 +124,15 @@ covers the framework's side.
 Each payload reports its topic as an attribute, and with `headers: true` its
 message's headers too. A chain reads them through `WithAttributes`. Parsed
 headers stay in memory until the batch is released, about 5 MB for a message at
-librdkafka's cap of 100,000 headers. The
-rustdoc of `KafkaSourceConfig::headers` says how each header reads.
+librdkafka's cap of 100,000 headers.
+
+- Headers keep the order in which the producer wrote them, and a repeated name
+  appears each time.
+- A null value reads as `None`, and an empty value reads as `Some` of no bytes.
+- A name is bytes. A name that holds a NUL byte ends at that byte.
+- The client library refuses a header block that does not parse, or that holds
+  more than 100,000 headers. The message then has no headers, and its payload
+  does not change.
 
 ### Parallelism
 
@@ -139,8 +146,12 @@ explains why lanes beyond the thread count add no throughput.
 A process runs one consumer by default. `consumers` runs more members of the
 group in the same process, each with its own share of the partitions. A
 consumer beyond the topic's partition count holds nothing, so the partition
-count bounds the consumers that do work across every process in the group. To
-scale out, run more processes in the group and give the topic more partitions.
+count bounds the consumers that do work across every process in the group. If
+`consumers` is more than 1, each consumer adds its index to `client.id`, as in
+`spate-source-consumer-0`. A broker quota for the `client.id` without the index
+does not apply to them.
+
+To scale out, run more processes in the group and give the topic more partitions.
 [Tuning](https://spate.kainth.dev/docs/user/connectors/sources/kafka#tuning)
 says when a second consumer helps.
 

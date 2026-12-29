@@ -208,8 +208,7 @@ impl JsonFormat {
     /// number-heavy ones, by an amount that depends on the CPU. Its string
     /// escaping scans 16 or 32 bytes per step, so it encodes records carrying
     /// long text in fewer instructions than `serde_json`, and records of short
-    /// strings and numbers in more. The JSON connector guide's Backends section
-    /// gives the measured figures.
+    /// strings and numbers in more. The `decode_wall` bench measures decoding.
     ///
     /// It accepts the same documents as `serde_json` and decodes them to the
     /// same values, with these differences:

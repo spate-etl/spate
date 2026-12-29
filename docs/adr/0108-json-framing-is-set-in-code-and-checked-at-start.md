@@ -91,5 +91,5 @@ refusal.
   start check landed in the pull request before it.
 - [Framing vs deserialization](../user/04-connectors/formats/README.mdx#framing-vs-deserialization)
   and the
-  [JSON format](../user/04-connectors/formats/json/README.mdx#the-three-framings)
+  [JSON format](../user/04-connectors/formats/json/README.mdx#framing)
   page describe the behaviour.

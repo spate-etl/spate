@@ -98,7 +98,9 @@ fn run_once(yaml: &str) -> Result<Vec<String>, Box<dyn std::error::Error>> {
     // ANCHOR: source
     let pipeline = Pipeline::from_config(PipelineConfig::from_str(yaml)?)?;
     // ANCHOR: framer
+    // ANCHOR: format
     let json = JsonFormat::from_component_config(pipeline.config().deserializer_config()?)?;
+    // ANCHOR_END: format
     let source = S3Source::from_component_config(
         &pipeline.config().source,
         &pipeline.io_handle(),

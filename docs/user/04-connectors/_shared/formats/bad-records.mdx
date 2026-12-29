@@ -1,0 +1,21 @@
+{/*
+  Shared partial: what happens to a bad record, on the CSV and TSV page and on
+  the JSON page. State only what is true of both. Each page adds its own
+  exceptions after it. Relative links resolve from this file's own directory.
+*/}
+
+A bad record does not parse, or does not match your record type. Two settings
+decide what happens to it: `on_error` in the section, and the deserializer
+policy of the chain, which you set in code with `with_deser_error_policy`.
+
+| `on_error` | Policy of the chain | Result |
+|---|---|---|
+| `skip` (default) | any | The bad record is dropped and counted. The other records of the payload continue. |
+| `fail` | `Skip` (default) | The whole payload is dropped, with its good records. |
+| `fail` | `Fail` | The pipeline stops. After a restart, the source reads the payload again. |
+
+:::danger Setting `on_error: fail` alone does not stop the pipeline
+With the default policy of the chain, it drops more records than `skip` does. To
+stop at a bad record, also set the policy in code:
+`.with_deser_error_policy(ErrorPolicy::Fail)`.
+:::

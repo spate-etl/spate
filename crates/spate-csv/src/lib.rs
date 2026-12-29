@@ -6,7 +6,7 @@
 //! untyped [`CsvRow`] records ([`CsvRowDeserializer`]), a framer for a
 //! source that streams its bytes, and a [`CsvEncoder`] that writes serde
 //! types as payloads for a message sink. The CSV and TSV connector guide
-//! states the field rules for reading and writing.
+//! states the field rules for reading, and [`CsvEncoder`] those for writing.
 //!
 //! Two framings, set with [`CsvFormat::with_framing`] or
 //! [`TsvFormat::with_framing`], map onto the framework's

@@ -67,9 +67,8 @@
 //! deserializers and the encoder that hub hands out use `simd-json`
 //! (SIMD-accelerated parsing and string escaping) instead.
 //! The feature alone changes nothing: each hub chooses, because `simd-json` is faster on some payloads and slower
-//! on others, depending on the payload and the CPU. The JSON connector guide's
-//! Backends section gives the measured figures, and the method's
-//! documentation lists where the two backends differ. `from_reader` is never
+//! on others, depending on the payload and the CPU. The method's documentation
+//! lists where the two backends differ. `from_reader` is never
 //! used on the hot path, and decoding always operates on the in-memory payload
 //! slice.
 

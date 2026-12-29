@@ -22,6 +22,25 @@ use std::sync::Arc;
 /// `F` is the record family, such as `Owned<T>`, whose records implement
 /// `Serialize`. A struct, tuple or sequence is one field per element.
 ///
+/// # What is quoted or escaped
+///
+/// CSV quotes text that holds the delimiter, the quote, a CR or a line feed,
+/// that equals `null_marker`, or that starts or ends with a space or tab, and
+/// text in the first field that starts with a UTF-8 byte-order mark. Inside
+/// quotes, a quote and the `escape` character are doubled. Empty text is
+/// `""`.
+///
+/// TSV with `escapes` writes `\\`, `\t`, `\n`, `\r`, `\0`, `\b`, `\f` and
+/// `\'`, and a delimiter other than a tab as `\xHH`. Text that starts with a
+/// byte-order mark in the first field, or whose escaped form equals
+/// `null_marker`, has its first byte written as `\xHH`.
+///
+/// Floats are written in the shortest form that reads back to the same value,
+/// and a non-finite one as `NaN`, `inf` or `-inf`. Text that starts with `=`,
+/// `+`, `-` or `@` is written as given.
+///
+/// # Errors
+///
 /// A record whose shape has no columns to write (a map, which a
 /// `#[serde(flatten)]` struct also serializes as, a nested value, or an enum
 /// variant with data) stops the pipeline when it is the first record this

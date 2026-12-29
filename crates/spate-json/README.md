@@ -134,7 +134,7 @@ the chain's `Skip` policy drops, and never see these drops, because the decode
 call succeeds.
 
 The
-[Error handling section of the JSON format page](https://spate.kainth.dev/docs/user/connectors/formats/json#error-handling)
+[Delivery section of the JSON format page](https://spate.kainth.dev/docs/user/connectors/formats/json#delivery)
 and the
 [record-level policy](https://spate.kainth.dev/docs/user/concepts/error-handling#record-level-policy-skip-or-fail--nothing-else)
 cover both policies.
@@ -145,17 +145,17 @@ cover both policies.
   `Skip` policy, one bad record drops its whole payload. Set
   `with_deser_error_policy(ErrorPolicy::Fail)` for a bad record to stop the pipeline.
   See
-  [Error handling](https://spate.kainth.dev/docs/user/connectors/formats/json#error-handling).
+  [Delivery](https://spate.kainth.dev/docs/user/connectors/formats/json#delivery).
 - **`json-arbitrary-precision` is crate-wide.** Cargo unifies the `serde_json`
   feature across the dependency graph, and it interacts with
   `#[serde(flatten)]`, `#[serde(untagged)]` and `RawValue`. See
-  [Fidelity & features](https://spate.kainth.dev/docs/user/connectors/formats/json#fidelity--features).
+  [Numbers](https://spate.kainth.dev/docs/user/connectors/formats/json#numbers).
 - **`with_simd_json` is a different parser and serializer.** The three
   `serde_json` features do not apply to it, and the two parsers differ on some
   numbers and on nesting limits. The duplicate-key check always runs on
   `serde_json`. The encoder writes an `f32` as the `f64` it widens to, and
   writes a `RawValue` wrong with no error. See
-  [Backends](https://spate.kainth.dev/docs/user/connectors/formats/json#backends).
+  [Tuning](https://spate.kainth.dev/docs/user/connectors/formats/json#tuning).
 
 ## Metrics
 

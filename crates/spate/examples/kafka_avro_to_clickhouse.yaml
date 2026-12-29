@@ -38,9 +38,11 @@ stores:
         - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
       username: ${CLICKHOUSE_USER:-default}
       password: ${CLICKHOUSE_PASSWORD:-}
+  # ANCHOR: registry
   registry:
     schema_registry:
       url: ${SCHEMA_REGISTRY_URL:-http://localhost:8081}
+  # ANCHOR_END: registry
 
 source:
   store: cluster
@@ -53,11 +55,13 @@ source:
       # correctness (offset storage, auto-commit) are rejected here.
       auto.offset.reset: earliest
 
+# ANCHOR: deserializer
 deserializer:
   store: registry
   avro:
     mode: confluent
     prewarm_subjects: ["${KAFKA_TOPIC:-orders}-value"]
+# ANCHOR_END: deserializer
 
 sink:
   store: warehouse

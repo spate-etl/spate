@@ -13,7 +13,6 @@
 :root {
   --ifm-font-family-base: 'Atkinson Hyperlegible Next Variable', system-ui, -apple-system, 'Segoe UI', sans-serif;
   --ifm-font-family-monospace: 'Atkinson Hyperlegible Mono Variable', ui-monospace, 'SFMono-Regular', Menlo, monospace;
-  --ifm-font-size-base: 16px;
   --ifm-line-height-base: 1.6;
   --ifm-code-font-size: 92%;
   --ifm-heading-font-weight: 700;
@@ -89,14 +88,14 @@ h3 {
 }
 
 .markdown h1:first-child {
-  --ifm-h1-font-size: 2.5rem;
+  --ifm-h1-font-size: 2.25rem;
   letter-spacing: -0.03em;
   line-height: 1.1;
 }
 
 .markdown > h2 {
-  --ifm-h2-font-size: 1.75rem;
-  margin-top: 2.5rem;
+  --ifm-h2-font-size: 1.5rem;
+  margin-top: 2.25rem;
 }
 
 .markdown > h3 {
@@ -167,21 +166,19 @@ code {
 
 /* Reading size -------------------------------------------------------------- */
 
+/* The root takes its size from the browser. Give text a size in rem, em or %, so
+ * that it follows the reader's setting. */
 .markdown {
-  font-size: 1.125rem;
-  line-height: 1.55;
-}
-
-@media (min-width: 997px) {
-  .markdown {
-    font-size: 1.1875rem;
-  }
+  line-height: 1.65;
 }
 
 /* Docs layout --------------------------------------------------------------- */
 
 /* Doubled, because the theme's own `:root` rule loads later. */
 :root:root {
+  /* Infima's 1140px and 1320px in rem, so a blog page widens with its text. */
+  --ifm-container-width: 71.25rem;
+  --ifm-container-width-xl: 82.5rem;
   --doc-sidebar-width: calc(var(--spate-gutter) + clamp(12.5rem, 16vw, 14.5rem));
 }
 
@@ -220,8 +217,22 @@ code {
   }
 }
 
+/* With large text the outline would take the width the page needs, so the bar a
+ * phone gets replaces it. A `rem` here is the browser's own text size. At the
+ * default size 62rem is 992px, so this never matches. */
+@media screen and (min-width: 997px) and (max-width: 62rem) {
+  html.docs-doc-page main > .container > .row > .col--3 {
+    display: none;
+  }
+
+  /* Doubled, to outrank the theme's `display: none`. */
+  .theme-doc-toc-mobile.theme-doc-toc-mobile {
+    display: block;
+  }
+}
+
 .theme-doc-sidebar-menu {
-  font-size: 1.0625rem;
+  font-size: 0.9375rem;
 }
 
 @media (min-width: 997px) {
@@ -265,7 +276,7 @@ code {
 .docs-group {
   margin: 0 0 0.35rem 0.6rem;
   color: var(--spate-muted);
-  font-size: 1rem;
+  font-size: 0.875rem;
 }
 
 .theme-doc-sidebar-item-category ~ .docs-group,
@@ -277,7 +288,7 @@ code {
   padding: 0;
   background: transparent;
   color: var(--spate-muted);
-  font-size: 1rem;
+  font-size: 0.875rem;
 }
 
 a.breadcrumbs__link {
@@ -310,13 +321,13 @@ a.breadcrumbs__link {
   content: 'On this page';
   display: block;
   margin-bottom: 0.35rem;
-  font-size: 1rem;
+  font-size: 0.875rem;
   color: var(--spate-muted);
 }
 
 .table-of-contents {
   padding: 0;
-  font-size: 1rem;
+  font-size: 0.875rem;
 }
 
 .table-of-contents__left-border {
@@ -356,13 +367,14 @@ a.breadcrumbs__link {
 
 .theme-doc-toc-mobile button {
   padding: 0.75rem 0;
-  font-size: 1.125rem;
+  font-size: 1rem;
   font-weight: 700;
 }
 
-.theme-doc-toc-mobile ul {
+/* Doubled, to outrank the theme's own `15px`. */
+.theme-doc-toc-mobile.theme-doc-toc-mobile ul {
   border-top: 0;
-  font-size: 1.0625rem;
+  font-size: 0.9375rem;
 }
 
 .theme-doc-toc-mobile li {
@@ -370,6 +382,7 @@ a.breadcrumbs__link {
 }
 
 .pagination-nav__link {
+  min-width: 0;
   border-color: var(--spate-control);
 }
 
@@ -416,7 +429,7 @@ a.breadcrumbs__link {
 /* Tables -------------------------------------------------------------------- */
 
 table {
-  font-size: 1rem;
+  font-size: 0.9375rem;
   line-height: 1.45;
 }
 
@@ -478,7 +491,7 @@ table tr:nth-child(2n) {
 }
 
 .reference-list__facts {
-  font-size: 1rem;
+  font-size: 0.9375rem;
   color: var(--spate-muted);
 }
 
@@ -502,12 +515,12 @@ table tr:nth-child(2n) {
 .theme-code-block [class*='codeBlockTitle'] {
   display: flex;
   align-items: center;
-  min-height: 3.25rem;
+  min-height: 3rem;
   padding: 0.5rem 6.5rem 0 var(--ifm-pre-padding);
   border-bottom: 0;
   background: var(--prism-background-color);
   font-family: var(--ifm-font-family-monospace);
-  font-size: 1rem;
+  font-size: 0.875rem;
   color: #e8e9ec;
   overflow-wrap: anywhere;
 }

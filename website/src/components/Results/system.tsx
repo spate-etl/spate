@@ -15,6 +15,7 @@ import {
   type Entrant,
   type Row,
 } from './data';
+import MarkdownTable from '../MarkdownTable';
 import {CATALOGUE, specOf} from './columns';
 import {fmtReps, fmt} from './format';
 import {modeOf} from './model';
@@ -240,7 +241,7 @@ export default function SystemPage({profile}: Props): React.JSX.Element {
                   {c.group.env_id}
                   {mode && <> · {mode}</>}
                 </h3>
-                <table className="bench-profile__t">
+                <MarkdownTable className="bench-profile__t">
                   <thead>
                     <tr>
                       <th scope="col">Arm</th>
@@ -295,7 +296,7 @@ export default function SystemPage({profile}: Props): React.JSX.Element {
                       );
                     })}
                   </tbody>
-                </table>
+                </MarkdownTable>
               </div>
             );
           })

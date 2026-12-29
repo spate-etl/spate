@@ -2,8 +2,8 @@ import type {Locator, Page} from '@playwright/test';
 
 import {expect, test} from '../fixtures';
 import {gotoRoute, settleColorMode} from '../helpers/navigate';
-import {MISSING_ROUTE, REFLOW, VIEWPORTS} from '../helpers/routes';
-import {doubleText} from '../helpers/text';
+import {MISSING_ROUTE, REFLOW, type RouteName, VIEWPORTS} from '../helpers/routes';
+import {setBrowserText} from '../helpers/text';
 
 test.use({colorMode: 'light'});
 
@@ -17,13 +17,19 @@ test.describe('reading column', () => {
     const {width} = (await text.boundingBox())!;
     expect(width).toBeGreaterThanOrEqual(680);
     expect(width).toBeLessThanOrEqual(720);
-    await expect(text).toHaveCSS('font-size', '19px');
+    await expect(text).toHaveCSS('font-size', '16px');
   });
 
-  test('sets 18px text on a phone', async ({page, colorMode}) => {
+  test('sets 16px text on a phone', async ({page, colorMode}) => {
     await page.setViewportSize(VIEWPORTS.phone);
     await gotoRoute(page, 'deliveryGuarantees', colorMode);
-    await expect(page.locator('.theme-doc-markdown > p').first()).toHaveCSS('font-size', '18px');
+    await expect(page.locator('.theme-doc-markdown > p').first()).toHaveCSS('font-size', '16px');
+  });
+
+  test('a post takes the docs text size', async ({page, colorMode}) => {
+    await page.setViewportSize(VIEWPORTS.desktop);
+    await gotoRoute(page, 'compressionPost', colorMode);
+    await expect(page.locator('.markdown > p').first()).toHaveCSS('font-size', '16px');
   });
 
   // The computed `font-family` is the declared list whether or not a face
@@ -168,21 +174,176 @@ test.describe('header with the wordmark', () => {
   });
 });
 
-/** WCAG 2.2 SC 1.4.4, with the root size doubled the way a browser's text size setting does. */
-for (const route of ['deliveryGuarantees', 'kafkaSource', 'metrics', 'sqsFeed', 'kafkaFeed', 'shutdown', 'home', 'connectors'] as const) {
-  test(`${route} at 200% text leaves no horizontal page scroll`, async ({page, colorMode}) => {
-    await page.setViewportSize({width: 1280, height: 900});
-    await gotoRoute(page, route, colorMode);
-    await doubleText(page);
-    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+/** Each part of a docs page that has a size of its own, with its size in px at the browser's default. */
+const PARTS: Record<'desktop' | 'phone', Record<string, number>> = {
+  desktop: {
+    '.theme-doc-markdown > p': 16,
+    '.theme-doc-markdown > p code': 14.72,
+    '.theme-code-block pre code': 14.72,
+    '.theme-code-block [class*="codeBlockTitle"]': 14,
+    '.theme-doc-markdown h1': 36,
+    '.theme-doc-markdown > h2': 24,
+    '.theme-doc-markdown > h3': 20,
+    '.theme-doc-markdown table': 15,
+    '.reference-list__facts': 15,
+    '.theme-doc-sidebar-container .theme-doc-sidebar-menu': 15,
+    '.docs-group': 14,
+    '.breadcrumbs__link': 14,
+    '.table-of-contents': 14,
+    '.theme-doc-toc-desktop::before': 14,
+    '.site-nav__link': 16,
+    '.navbar__search-input': 16,
+    '.site-footer': 16,
+  },
+  phone: {'.site-nav__menu': 16, '.theme-doc-toc-mobile button': 16, '.theme-doc-toc-mobile ul': 15},
+};
+
+const sizes = (page: Page, parts: string[]) =>
+  page.evaluate(
+    (selectors) =>
+      Object.fromEntries(
+        selectors.map((selector) => {
+          const [element, pseudo] = selector.split('::');
+          const found = document.querySelector(element);
+          return [selector, found ? Number(parseFloat(getComputedStyle(found, pseudo && `::${pseudo}`).fontSize).toFixed(2)) : null];
+        }),
+      ),
+    parts,
+  );
+
+for (const device of ['desktop', 'phone'] as const) {
+  test(`every part of a docs page on a ${device} follows the browser's text size`, async ({page, colorMode}) => {
+    const parts = PARTS[device];
+    await page.setViewportSize(VIEWPORTS[device]);
+    await gotoRoute(page, 'kafkaSource', colorMode);
+    if (device === 'phone') await page.locator('.theme-doc-toc-mobile button').click();
+    expect(await sizes(page, Object.keys(parts))).toEqual(parts);
+    await setBrowserText(page, 24);
+    const larger = Object.fromEntries(Object.entries(parts).map(([part, px]) => [part, Number((px * 1.5).toFixed(2))]));
+    expect(await sizes(page, Object.keys(parts))).toEqual(larger);
   });
 }
+
+const pageScroll = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+
+/** WCAG 2.2 SC 1.4.4, with the browser's text size at twice its default. 360px is a narrow phone. */
+for (const width of [360, 1280]) {
+  for (const route of [
+    'deliveryGuarantees',
+    'kafkaSource',
+    'metrics',
+    'sqsFeed',
+    'kafkaFeed',
+    'shutdown',
+    'architecture',
+    'compressionPost',
+    'blog',
+    'home',
+    'connectors',
+    'benchmarks',
+    'benchmarkSystem',
+  ] as const) {
+    test(`${route} at 200% text and ${width}px leaves no horizontal page scroll`, async ({page, colorMode}) => {
+      await page.setViewportSize({width, height: 900});
+      await gotoRoute(page, route, colorMode);
+      await setBrowserText(page, 32);
+      expect(await pageScroll(page)).toBeLessThanOrEqual(0);
+    });
+  }
+}
+
+test("a system page's tables scroll in their own frames on a phone", async ({page, colorMode}) => {
+  await page.setViewportSize(VIEWPORTS.phone);
+  await gotoRoute(page, 'benchmarkSystem', colorMode);
+  const tables = await page.locator('.bench-profile__t').count();
+  expect(tables).toBeGreaterThan(0);
+  await expect(page.locator('[data-table-overflow="true"]:has(> .bench-profile__t)')).toHaveCount(tables);
+  expect(await pageScroll(page)).toBeLessThanOrEqual(0);
+});
+
+/** At 24px text each frame is half as wide again, so the page inside it is wider than the default frame allows. */
+for (const [route, selector, width, least] of [
+  ['deliveryGuarantees', '.theme-doc-markdown > p', 1920, 1000],
+  ['compressionPost', '.markdown > p', 1920, 1000],
+  ['compressionPost', '.markdown > p', 1280, 640],
+  ['benchmarks', '.site-container', 1440, 1181],
+] as const satisfies readonly (readonly [RouteName, string, number, number])[]) {
+  test(`${route} widens with its text at ${width}px`, async ({page, colorMode}) => {
+    await page.setViewportSize({width, height: 900});
+    await gotoRoute(page, route, colorMode);
+    await setBrowserText(page, 24);
+    expect((await box(page.locator(selector).first())).width).toBeGreaterThanOrEqual(least);
+  });
+}
+
+/** 62rem, where the outline column gives way to the bar, is 1488px at 24px text and 992px at the default. */
+for (const [text, width, column] of [[16, 997, true], [24, 1500, true], [24, 1480, false]] as const) {
+  test(`the outline is a ${column ? 'column' : 'bar'} at ${text}px text and ${width}px`, async ({page, colorMode}) => {
+    await page.setViewportSize({width, height: 900});
+    await gotoRoute(page, 'deliveryGuarantees', colorMode);
+    if (text !== 16) await setBrowserText(page, text);
+    await expect(page.locator('.theme-doc-toc-desktop')).toBeVisible({visible: column});
+    await expect(page.locator('.theme-doc-toc-mobile')).toBeVisible({visible: !column});
+  });
+}
+
+/** From 997px to about 1100px the header takes three rows at this text size. */
+for (const width of [390, 997, 1095, 1280]) {
+  test(`a linked heading is clear of the header at 200% text and ${width}px`, async ({page, colorMode}) => {
+    await page.setViewportSize({width, height: 844});
+    await gotoRoute(page, 'kafkaSource', colorMode);
+    await setBrowserText(page, 32);
+    const heading = page.locator('.theme-doc-markdown > h2').nth(2);
+    await heading.evaluate((el) => {
+      location.hash = el.id;
+    });
+    await expect(heading).toBeInViewport();
+    const header = await box(page.locator('.navbar'));
+    await expect.poll(async () => (await box(heading)).y).toBeGreaterThanOrEqual(header.y + header.height);
+  });
+}
+
+test('the homepage at 200% text and 320px leaves no horizontal page scroll', async ({page, colorMode}) => {
+  await page.setViewportSize(REFLOW);
+  await gotoRoute(page, 'home', colorMode);
+  await setBrowserText(page, 32);
+  expect(await pageScroll(page)).toBeLessThanOrEqual(0);
+});
+
+test('the search box takes the typeface of the page', async ({page, colorMode}) => {
+  await gotoRoute(page, 'deliveryGuarantees', colorMode);
+  const family = await page.locator('body').evaluate((body) => getComputedStyle(body).fontFamily);
+  await expect(page.locator('.navbar__search-input')).toHaveCSS('font-family', family);
+});
+
+test("the header's parts stay apart at 200% text on a phone, with Menu at the right edge", async ({page, colorMode}) => {
+  await page.setViewportSize(VIEWPORTS.phone);
+  await gotoRoute(page, 'deliveryGuarantees', colorMode);
+  await setBrowserText(page, 32);
+  const header = page.locator('.navbar__inner');
+  const parts = [
+    await box(header.locator('.navbar__logo')),
+    await box(header.locator('.navbar__search-input')),
+    await box(header.locator('.site-nav__menu')),
+  ];
+  for (const [i, a] of parts.entries()) {
+    for (const b of parts.slice(i + 1)) {
+      const apart = a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y;
+      expect(apart, JSON.stringify([a, b])).toBe(true);
+    }
+  }
+  const menu = parts[2];
+  const inner = await header.evaluate((el) => el.getBoundingClientRect().right - parseFloat(getComputedStyle(el).paddingRight));
+  expect(menu.x + menu.width).toBeCloseTo(inner, 0);
+  const bar = await box(page.locator('.navbar'));
+  for (const part of parts) expect(part.y + part.height).toBeLessThanOrEqual(bar.y + bar.height);
+});
 
 for (const width of [997, 1280]) {
   test(`the header's parts stay apart at 200% text and ${width}px`, async ({page, colorMode}) => {
     await page.setViewportSize({width, height: 900});
     await gotoRoute(page, 'connectors', colorMode);
-    await doubleText(page);
+    await setBrowserText(page, 32);
     const header = page.locator('.navbar__inner');
     const parts = [
       await box(header.locator('.navbar__logo')),

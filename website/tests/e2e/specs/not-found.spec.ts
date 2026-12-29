@@ -3,7 +3,7 @@ import type {ColorMode} from '../fixtures';
 import {expectNoAxeViolations} from '../helpers/axe';
 import {settleColorMode} from '../helpers/navigate';
 import {MISSING_ROUTE as MISSING, VIEWPORTS} from '../helpers/routes';
-import {doubleText} from '../helpers/text';
+import {setBrowserText} from '../helpers/text';
 
 const MODES: ColorMode[] = ['light', 'dark'];
 
@@ -70,7 +70,7 @@ for (const colorMode of MODES) {
         await page.setViewportSize({width, height: 800});
         await page.goto(MISSING);
         await settleColorMode(page, colorMode);
-        if (textSize > 1) await doubleText(page);
+        if (textSize > 1) await setBrowserText(page, 16 * textSize);
 
         const art = (await page.locator('.not-found__art img:visible').boundingBox())!;
         expect(art.x, 'the left end').toBeLessThanOrEqual(0);

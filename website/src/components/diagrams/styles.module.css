@@ -250,14 +250,13 @@
   color: var(--spate-muted);
 }
 
-/* An item never breaks, so a swatch always stays with its label. The figure prefix outranks the
-   docs theme's spacing between list items. */
+/* An item wraps only when it is wider than its row, and its swatch stays beside it. The figure
+   prefix outranks the docs theme's spacing between list items. */
 .figure .legend li {
   display: flex;
   align-items: center;
   gap: 0.5rem;
   margin: 0;
-  white-space: nowrap;
 }
 
 .swatch {

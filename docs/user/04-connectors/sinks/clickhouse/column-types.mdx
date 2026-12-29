@@ -46,7 +46,7 @@ is in the row types section of the
 | `Date` | yes | yes | |
 | `Date32` | yes | yes | |
 | `DateTime` | yes | yes | |
-| `DateTime64(P)` | yes | yes | Native emits the raw `Int64` without rescaling; see the scale warning on [Native format](./native-format.mdx) |
+| `DateTime64(P)` | yes | yes | Native emits the raw `Int64` without rescaling; see the scale warning in [Native format](./README.mdx#native-format) |
 | `Time` | yes | no | Needs ClickHouse 25.6 or later. Where required, set `enable_time_time64_type=1` for `CREATE TABLE`; inserts need no such setting |
 | `Time64(P)` | yes | no | Needs ClickHouse 25.6 or later. Where required, set `enable_time_time64_type=1` for `CREATE TABLE`; inserts need no such setting |
 | `Decimal(P, S)`, `P` of 38 or below | yes | yes | `Decimal32(S)`, `Decimal64(S)` and `Decimal128(S)` are the sugar for `P` of 9, 18 and 38. The row check holds the wrapper's declared scale against `S` |
@@ -59,7 +59,7 @@ is in the row types section of the
 | `IPv6` | yes | yes | `Ipv6Addr`'s own impl is correct |
 | `Nullable(T)` | yes | yes | Native accepts any inner it accepts on its own |
 | `Array(T)` | yes | yes | Native accepts any inner it accepts on its own |
-| `Tuple(…)` | yes | yes | Native accepts any element it accepts on its own. A struct that fills the column declares its fields with the names and order of the elements; see [Nested structs](./schema-validation.mdx#nested-structs) |
+| `Tuple(…)` | yes | yes | Native accepts any element it accepts on its own. A struct that fills the column declares its fields with the names and order of the elements; see [Nested structs](./README.mdx#nested-structs) |
 | `Map(K, V)` | yes | yes | Native accepts any key and value it accepts on its own |
 | `LowCardinality(String)` | yes | yes | |
 | `LowCardinality(Nullable(String))` | yes | yes | |
@@ -95,7 +95,6 @@ format is configured.
 
 - [ClickHouse sink](./README.mdx) — the full sink configuration, including the
   `format` key.
-- [Native format](./native-format.mdx) — what the columnar encoder buys, and
-  the wrapper scale rule.
-- [Schema validation](./schema-validation.mdx) — the checks above, and when
-  each one runs.
+- [Native format](./README.mdx#native-format) — when to use it, and the rule
+  for scales.
+- [Checks](./README.mdx#checks) — the checks above, and when each one runs.

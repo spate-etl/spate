@@ -13,16 +13,26 @@ const moved = [
   {from: '/docs/user-guide/connectors/clickhouse', to: clickhouse},
   {from: '/docs/user-guide/connectors/clickhouse/aggregating-mergetree', to: `${clickhouse}/aggregating-mergetree`},
   {from: '/docs/user-guide/connectors/clickhouse/distributed-parity', to: `${clickhouse}/distributed-parity`},
-  {from: '/docs/user-guide/connectors/clickhouse/multi-table', to: `${clickhouse}/multi-table`},
-  {from: '/docs/user-guide/connectors/clickhouse/native-format', to: `${clickhouse}/native-format`},
-  {from: '/docs/user-guide/connectors/clickhouse/performance-tuning', to: `${clickhouse}/performance-tuning`},
-  {from: '/docs/user-guide/connectors/clickhouse/permissions', to: `${clickhouse}/permissions`},
+  {from: '/docs/user-guide/connectors/clickhouse/multi-table', to: clickhouse},
+  {from: '/docs/user-guide/connectors/clickhouse/native-format', to: clickhouse},
+  {from: '/docs/user-guide/connectors/clickhouse/performance-tuning', to: clickhouse},
+  {from: '/docs/user-guide/connectors/clickhouse/permissions', to: clickhouse},
   {from: '/docs/user-guide/connectors/avro', to: `${connectors}/formats/avro`},
-  // Each connector has one page, and tuning is a section of it.
+  // Each connector has one page, and its other topics are sections of it.
   {from: '/docs/user/connectors/sources/kafka/performance-tuning', to: `${connectors}/sources/kafka`},
   {from: '/docs/user-guide/connectors/sources/kafka/performance-tuning', to: `${connectors}/sources/kafka`},
+  {from: '/docs/user/connectors/sinks/clickhouse/multi-table', to: clickhouse},
+  {from: '/docs/user/connectors/sinks/clickhouse/native-format', to: clickhouse},
+  {from: '/docs/user/connectors/sinks/clickhouse/performance-tuning', to: clickhouse},
+  {from: '/docs/user/connectors/sinks/clickhouse/permissions', to: clickhouse},
+  {from: '/docs/user/connectors/sinks/clickhouse/schema-validation', to: clickhouse},
+  {from: '/docs/user-guide/connectors/sinks/clickhouse/multi-table', to: clickhouse},
+  {from: '/docs/user-guide/connectors/sinks/clickhouse/native-format', to: clickhouse},
+  {from: '/docs/user-guide/connectors/sinks/clickhouse/performance-tuning', to: clickhouse},
+  {from: '/docs/user-guide/connectors/sinks/clickhouse/permissions', to: clickhouse},
+  {from: '/docs/user-guide/connectors/sinks/clickhouse/schema-validation', to: clickhouse},
   // The page covered ClickHouse alone.
-  {from: '/docs/user-guide/guides/schema-validation', to: `${clickhouse}/schema-validation`},
+  {from: '/docs/user-guide/guides/schema-validation', to: clickhouse},
   // The builder is the one public way to assemble a pipeline (ADR-0119).
   {from: '/docs/user-guide/guides/manual-assembly', to: '/docs/user/guides/assembling-a-pipeline'},
   // Both features were removed. The work feed does their job.

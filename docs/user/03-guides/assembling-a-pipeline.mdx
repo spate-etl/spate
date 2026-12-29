@@ -130,7 +130,7 @@ I/O runtime is already alive, so:
 - `pipeline.block_on(future)` — run an async pre-flight step to completion on
   the I/O runtime, blocking the current thread. The canonical use is a sink that
   reads the destination's schema before the chain exists (see
-  [Schema validation](../04-connectors/sinks/clickhouse/schema-validation.mdx)):
+  [the checks of the ClickHouse sink](../04-connectors/sinks/clickhouse/README.mdx#checks)):
 
 ```rust file=crates/spate/examples/kafka_avro_to_clickhouse.rs region=sink
 ```

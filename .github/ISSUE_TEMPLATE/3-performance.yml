@@ -10,8 +10,9 @@ body:
         The most common cause is not the framework. Sink egress concurrency,
         partition count, and the chunk-sealing cadence each bound throughput
         independently, and a pipeline can sit at a fraction of one core while
-        none of them is the framework's doing. The connector tuning pages walk
-        through which is which.
+        none of them is the framework's doing. The
+        [monitoring page](https://spate.kainth.dev/docs/user/deployment/monitoring#which-side-binds)
+        says how to tell which one it is.
 
         **Numbers are re-measured before they are acted on**, on reference
         hardware under the published protocol. A number from a busy laptop is

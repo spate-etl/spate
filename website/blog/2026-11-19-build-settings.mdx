@@ -171,7 +171,7 @@ the `bytes` release.
 On `bytes` 1.12.2, fat LTO with one codegen unit still cut the CPU time of each
 encoder case by 5–68%, with a median of 43% on `c7a` and 30% on `c8g`. The
 [ClickHouse sink's tuning
-page](/docs/user/connectors/sinks/clickhouse/performance-tuning#link-time-optimization)
+page](https://github.com/spate-etl/spate/blob/724439ff426354e629d28de560197f116bd7b9d7/docs/user/04-connectors/sinks/clickhouse/performance-tuning.mdx#link-time-optimization)
 has the figures for each encoder case. On the pipeline, fat LTO was 8.1% faster
 on the plain objects and 6.9% faster on the ZSTD objects on `c7a`, and 3.1% and
 1.6% faster on `c8g`. The pipeline gains much less than the encoders, because

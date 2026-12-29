@@ -110,7 +110,6 @@ struct RefundRow {
     reason: String,
 }
 
-// ANCHOR: assembly
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config_path = std::env::var("SPATE_CONFIG")
         .unwrap_or_else(|_| "crates/spate/examples/multi_table_split.yaml".to_string());
@@ -191,4 +190,3 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     report.log();
     std::process::exit(report.exit_code());
 }
-// ANCHOR_END: assembly

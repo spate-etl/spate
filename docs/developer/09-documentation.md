@@ -119,6 +119,7 @@ A pull request that takes a page past its size says why.
 ### Give each connector one page
 
 Add a second page only for a task that needs setup outside Spate, such as the tables of a ClickHouse cluster or the notifications of a bucket.
+A long lookup table, such as the column types of ClickHouse, may have its own page too.
 Tuning, metrics and permissions are sections of the one page.
 
 A source link on a connector page goes to an example that the reader can run.

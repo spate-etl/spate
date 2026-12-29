@@ -80,6 +80,9 @@ pub struct ClickHouseSinkConfig {
     /// Extra per-insert ClickHouse settings (beyond the deduplication
     /// settings this sink always sets). `user` and `password` are refused
     /// in any case: the store's `username` and `password` are the login.
+    ///
+    /// `insert_quorum` works with deduplication: a retry that the server
+    /// drops as a duplicate still waits for the quorum on the first insert.
     #[serde(default)]
     pub settings: BTreeMap<String, Secret>,
     /// How long one frame of an insert may take to reach the socket. `0s`

@@ -87,7 +87,7 @@ dedup token that stays the same across retries of that batch, so a destination
 with insert deduplication can drop a retried batch. A restart replays records in
 new batches with new tokens, and those rows land twice. Design target tables to
 tolerate duplicates. The
-[ClickHouse sink page](https://spate.kainth.dev/docs/user/connectors/sinks/clickhouse#deduplication-tokens-and-the-window-warning)
+[ClickHouse sink page](https://spate.kainth.dev/docs/user/connectors/sinks/clickhouse#deduplication-window)
 covers the deduplication window and `ReplacingMergeTree`.
 
 A record that fails is skipped or stops the pipeline. No policy drops a record

@@ -154,7 +154,9 @@ code {
 
   /* Infima's duration tokens are 0s here, so this names the transitions that
    * do not read them. A duration on `*` makes every element transition each
-   * value it inherits, so a change moves down the page one level at a time. */
+   * value it inherits, so a change moves down the page one level at a time.
+   * Docusaurus's collapsible list sets 1ms inline. Leave it out of this rule,
+   * because the list needs the `transitionend` that 0s never sends. */
   .site-btn,
   .field__bar,
   #nprogress,

@@ -39,9 +39,7 @@ fn config(group: &str) -> KafkaSourceConfig {
     cfg.statistics_interval = Duration::ZERO;
     cfg.rdkafka = BTreeMap::from([
         // These tests produce BEFORE the consumer joins. librdkafka's
-        // default (`latest`) would legitimately deliver nothing. Any past
-        // "green" run of that shape was a pause-race leaking a message to
-        // the main queue, whose rewind seek overrode the reset policy.
+        // default (`latest`) would legitimately deliver nothing.
         ("auto.offset.reset".to_string(), "earliest".to_string()),
         // The mock broker paces a rebalance of an *established* group at
         // `session.timeout.ms - 1000` (rdkafka_mock_cgrp.c: the JOINING
@@ -197,9 +195,8 @@ fn pause_stops_delivery_and_resume_recovers_gapless() {
 
     source.pause(&[lanes[paused].id()]).expect("pause");
 
-    // A failure from here on carries the source's warnings: a main-queue
-    // rewind, librdkafka's errors, and a held partition that is not fetching,
-    // with its fetch state.
+    // A failure from here on carries the source's warnings: librdkafka's
+    // errors, and a held partition that is not fetching, with its fetch state.
     spate_test::show_logs(tracing::Level::WARN, || {
         let mut errors = Vec::new();
         // One Fetch is in flight per broker, and its reply is queued before
@@ -704,7 +701,7 @@ fn statistics_populate_kafka_source_metrics() {
         source.attach_metrics(SourceMetricsCtx::new(Some(meter)).with_partition_detail(true));
         source.open(SourceCtx::new(cp.handle())).expect("open");
         // A failure carries the source's warnings: a partition that is not
-        // fetching, with its fetch state, and any main-queue rewind.
+        // fetching, with its fetch state.
         spate_test::show_logs(tracing::Level::WARN, || {
             let _lanes = await_assignment(&mut source, HANG);
 

@@ -208,7 +208,7 @@ Under `error`, a detected truncation fails the source.
 ## What `latest` still skips
 
 Under `latest`, four starts still skip records, and
-[INV-1](/docs/developer/invariants#inv-1) states each one. A group's first start begins at
+[INV-1](https://github.com/spate-etl/spate/blob/b073ab043d6e41b80b6b6e68a19f161360921ba9/docs/developer/invariants.md) states each one. A group's first start begins at
 the end, as `latest` asks. A partition added to the topic starts at its end,
 past the records written before the group first assigned it. New partitions
 appear when librdkafka refreshes metadata, by default every five minutes. A

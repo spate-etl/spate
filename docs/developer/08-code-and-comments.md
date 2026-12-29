@@ -35,6 +35,31 @@ The workspace lints warn on the clippy lint `undocumented_unsafe_blocks`, so `ca
 Leave self-evident code without a comment.
 When a change removes what a comment defended, remove the comment too.
 
+## Mark an exemption from an invariant
+
+When code departs from a property in [Spate invariants](invariants.md), write an `INV-N exemption` comment on the statement that departs.
+The comment says three things:
+
+- What departs from the property.
+- Why the code cannot hold it there.
+- Which metric counts it, or that nothing counts it.
+
+```rust
+} else if re_enqueues >= self.parts.re_enqueue_cap {
+    // INV-1 exemption: the unit is acknowledged and the object's new
+    // content is not read. Without a cap, an object overwritten faster
+    // than it is read is published again without end.
+    // Counted in `spate_s3_source_overwrites_dropped_total`.
+```
+
+A public item that departs says so in its rustdoc, in the same words.
+An API type has nothing to count, so its exemption leaves the third part out.
+
+If the exemption can lose or repeat a record, say so on the connector's page too.
+
+**Why:** the reason sits beside the code it excuses, so a change to that code meets it.
+The page of invariants then states the properties alone.
+
 ## What never goes in a comment
 
 Keep these out of every comment:

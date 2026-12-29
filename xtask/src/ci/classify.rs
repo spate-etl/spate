@@ -8,7 +8,6 @@ use std::collections::BTreeSet;
 
 use super::graph::Graph;
 use super::outputs::{BrokerLane, Lane, Outputs, Shard, StoreLane};
-use crate::checks::public_deps::INVARIANTS;
 
 /// The webhook event a run was started from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,10 +60,8 @@ fn any_glob(path: &str, patterns: &[&str]) -> bool {
 }
 
 /// Pages a Rust gate reads, each with the crate it reads them for. `spate`
-/// compiles the root README as a doctest, and `cargo xtask public-deps` holds
-/// `spate-core` to the exceptions INV-6 names.
-pub(super) const GATED_PAGES: [(&str, &str); 2] =
-    [("README.md", "spate"), (INVARIANTS, "spate-core")];
+/// compiles the root README as a doctest.
+pub(super) const GATED_PAGES: [(&str, &str); 1] = [("README.md", "spate")];
 
 /// The crate a `crates/<name>/...` path belongs to.
 pub(super) fn crate_of(path: &str) -> Option<&str> {
@@ -619,17 +616,6 @@ mod tests {
         let out = run(&["README.md"]);
         assert!(out.rust);
         assert!(!out.site);
-        assert!(out.container_pkgs.is_empty());
-        assert!(out.semver_pkgs.is_empty());
-    }
-
-    /// `cargo xtask public-deps` reads INV-6's exceptions, so an edit there
-    /// selects the Rust jobs and nothing tied to a crate.
-    #[test]
-    fn the_invariants_select_the_rust_jobs() {
-        let out = run(&["docs/developer/invariants.md"]);
-        assert!(out.rust);
-        assert!(out.site);
         assert!(out.container_pkgs.is_empty());
         assert!(out.semver_pkgs.is_empty());
     }

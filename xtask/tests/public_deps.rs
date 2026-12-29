@@ -65,7 +65,7 @@ fn api(functions: &[(&str, u32)]) -> String {
 struct Shim(support::Scratch);
 
 impl Shim {
-    /// A tree where the core uses each exception the committed INV-6 names.
+    /// A tree where the core uses each exemption the check lists.
     fn new(name: &str) -> Self {
         let dir = support::Scratch::new(&format!("spate-xtask-public-deps-{name}")).unwrap();
         std::fs::create_dir(dir.join("bin")).unwrap();

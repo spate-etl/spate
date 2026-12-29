@@ -4,8 +4,8 @@
 //! The API is read from rustdoc's JSON, walked from the crate root, so an item
 //! marked `#[doc(hidden)]` is left out. In `spate-core` every reference to
 //! another crate is judged. In the other crates only a trait bound is, and
-//! `impl Trait` and `dyn Trait` count as one. `docs/developer/invariants.md` names the
-//! exceptions, and nothing else lists them.
+//! `impl Trait` and `dyn Trait` count as one. [`EXEMPT`] lists the names the
+//! check allows.
 //!
 //! Three things are out of reach: an item another target or `cfg` compiles, a
 //! type that only the body of a `macro_rules!` macro names, and an `impl` of a
@@ -21,8 +21,13 @@ use crate::checks::{alloc_snapshot, semver_checks};
 use crate::ci::graph::Graph;
 use crate::run::{self, Error, Outcome, Step};
 
-/// The page that states INV-6 and its exceptions.
-pub(crate) const INVARIANTS: &str = "docs/developer/invariants.md";
+/// The 0.x names INV-6 exempts. The comment on each use in `spate-core` says
+/// why.
+const EXEMPT: [Exemption; 3] = [
+    Exemption::krate("metrics"),
+    Exemption::item("yaml_serde", "Value"),
+    Exemption::item("yaml_serde", "Error"),
+];
 
 /// The crate judged on its whole public API.
 const CORE: &str = "spate-core";
@@ -36,7 +41,6 @@ pub(crate) fn run(root: &Path, explain: bool) -> Outcome {
         std::fs::read_to_string(root.join(path)).map_err(|e| Error::msg(format!("{path}: {e}")))
     };
     let pin = alloc_snapshot::channel(&read(alloc_snapshot::PIN)?)?;
-    let exceptions = exceptions(&read(INVARIANTS)?)?;
     let crates = libraries(root)?;
     let target = target_dir(std::env::var("CARGO_TARGET_DIR").ok().as_deref());
 
@@ -64,7 +68,7 @@ pub(crate) fn run(root: &Path, explain: bool) -> Outcome {
         references.insert(name.clone(), found);
     }
 
-    let problems = judge(&references, &exceptions);
+    let problems = judge(&references, &EXEMPT);
     for problem in &problems {
         println!("::error::{problem}");
     }
@@ -115,78 +119,40 @@ fn doc_step(pin: &str, target: &Path, crates: &[String]) -> Step<'static> {
         .env("RUSTDOCFLAGS", "-Z unstable-options --output-format json")
 }
 
-/// One name INV-6 excuses: a whole crate, or one item of it.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-struct Exception {
-    krate: String,
-    item: Option<String>,
+/// One name INV-6 exempts: a whole crate, or one item of it.
+#[derive(Debug, Clone, Copy)]
+struct Exemption {
+    krate: &'static str,
+    item: Option<&'static str>,
 }
 
-impl Exception {
+impl Exemption {
+    const fn krate(krate: &'static str) -> Self {
+        Self { krate, item: None }
+    }
+
+    const fn item(krate: &'static str, item: &'static str) -> Self {
+        Self {
+            krate,
+            item: Some(item),
+        }
+    }
+
     /// Matches the item on its last path segment, because rustdoc gives the
     /// path of the module that defines an item and not the one it is used by.
     fn covers(&self, reference: &Reference) -> bool {
         self.krate == reference.krate
             && self
                 .item
-                .as_deref()
                 .is_none_or(|item| reference.foreign.rsplit("::").next() == Some(item))
     }
 
     fn name(&self) -> String {
-        match &self.item {
+        match self.item {
             Some(item) => format!("{}::{item}", self.krate),
-            None => self.krate.clone(),
+            None => self.krate.to_owned(),
         }
     }
-}
-
-/// The marker that opens the sentence listing the exceptions.
-const MARKER: &str = "Exceptions:";
-
-/// The code spans of the `Exceptions:` sentence in INV-6.
-fn exceptions(page: &str) -> Result<BTreeSet<Exception>, String> {
-    let bullet = page
-        .split("- <Anchor id=\"")
-        .find(|b| b.starts_with("inv-6\""))
-        .ok_or_else(|| format!("{INVARIANTS} has no INV-6"))?;
-    let [_, rest] = bullet.split(MARKER).collect::<Vec<_>>()[..] else {
-        return Err(format!(
-            "INV-6 in {INVARIANTS} needs one `{MARKER}` sentence, which lists the excused names"
-        ));
-    };
-    let sentence = rest.split_once('.').map_or(rest, |(s, _)| s);
-    let found = sentence
-        .split('`')
-        .skip(1)
-        .step_by(2)
-        .map(exception)
-        .collect::<Result<BTreeSet<_>, _>>()?;
-    if found.is_empty() {
-        return Err(format!(
-            "the `{MARKER}` sentence of INV-6 in {INVARIANTS} names nothing in backticks"
-        ));
-    }
-    Ok(found)
-}
-
-/// Reads `crate` or `crate::Item`.
-fn exception(name: &str) -> Result<Exception, String> {
-    let word = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_');
-    let parts: Vec<&str> = name.split("::").collect();
-    let (krate, item) = match parts[..] {
-        [krate] if word(krate) => (krate, None),
-        [krate, item] if word(krate) && word(item) => (krate, Some(item.to_owned())),
-        _ => {
-            return Err(format!(
-                "INV-6 excuses `{name}`, which is neither `crate` nor `crate::Item`"
-            ));
-        }
-    };
-    Ok(Exception {
-        krate: krate.to_owned(),
-        item,
-    })
 }
 
 /// What built a crate that the API names.
@@ -511,13 +477,10 @@ fn children(body: &Value) -> Vec<u32> {
     .collect()
 }
 
-/// What breaks INV-6, and each exception `spate-core` no longer needs.
-fn judge(
-    references: &BTreeMap<String, BTreeSet<Reference>>,
-    exceptions: &BTreeSet<Exception>,
-) -> Vec<String> {
+/// What breaks INV-6, and each exemption `spate-core` no longer needs.
+fn judge(references: &BTreeMap<String, BTreeSet<Reference>>, exempt: &[Exemption]) -> Vec<String> {
     let mut problems = Vec::new();
-    let mut unused = exceptions.clone();
+    let mut unused = exempt.to_vec();
     for (name, found) in references {
         for reference in found.iter().filter(|r| r.version.starts_with("0.")) {
             if name == CORE {
@@ -525,7 +488,7 @@ fn judge(
             } else if !reference.bound {
                 continue;
             }
-            if exceptions.iter().any(|e| e.covers(reference)) {
+            if exempt.iter().any(|e| e.covers(reference)) {
                 continue;
             }
             problems.push(format!(
@@ -544,7 +507,7 @@ fn judge(
     }
     problems.extend(unused.iter().map(|e| {
         format!(
-            "INV-6 excuses `{}`, and {CORE}'s public API names no such 0.x item",
+            "INV-6 exempts `{}`, and {CORE}'s public API names no such 0.x item",
             e.name()
         )
     }));

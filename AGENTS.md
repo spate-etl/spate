@@ -17,7 +17,7 @@ on a failing test, not on reasoning that reads well.
 
 [`docs/developer/invariants.md`](docs/developer/invariants.md) numbers and states the engine's
 invariants in full, and is the only place they are stated. **Read it before
-changing engine behavior.** It records any exception to a property.
+changing engine behavior.** An exemption is a comment on the code that departs.
 
 Most changes touch none of them. Touching one is not automatically wrong; the
 change then has to say how the property still holds. Cite the number rather than

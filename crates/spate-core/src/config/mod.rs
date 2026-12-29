@@ -110,9 +110,9 @@ pub use url_rule::{UrlRule, UrlRuleError};
 /// Re-export of `yaml_serde`'s `Value`, the opaque body a [`ComponentConfig`]
 /// carries.
 ///
-/// `yaml_serde` is a 0.x dependency. This type and the source of
-/// [`ConfigError::Parse`] are an INV-6 exception, so a breaking `yaml_serde`
-/// release is a breaking release of this crate.
+/// INV-6 exemption: `yaml_serde` is a 0.x crate, and a component body is a
+/// YAML document. This type and the source of [`ConfigError::Parse`] come from
+/// it, so a breaking `yaml_serde` release is a breaking release of this crate.
 pub use serde_yaml::Value as YamlValue;
 
 use crate::feed::memory;

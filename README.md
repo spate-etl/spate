@@ -148,8 +148,9 @@ invocation.
 At-least-once. A batch's offsets commit only after every record derived
 from it is durably written (or intentionally dropped by `filter`/`Skip`
 policies). That holds across rebalances, shutdown, and failure, where the
-watermark stalls rather than ever committing past unacknowledged data, apart
-from the exceptions [INV-1](docs/developer/invariants.md#inv-1) records.
+watermark stalls rather than ever committing past unacknowledged data.
+[Delivery guarantees](docs/user/02-concepts/02-delivery-guarantees.mdx) links
+the cases where a source or a feed can lose a record.
 Duplicates remain possible: in-session retries are idempotent where sinks
 support it (ClickHouse deduplication tokens), but **crash replay re-batches
 with new boundaries and will land rows twice**. Design target tables to

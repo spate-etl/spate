@@ -136,6 +136,14 @@ watermark and replays everything after it. At-least-once holds; duplicates
 happen. A source with no committed position starts where its connector is
 configured to start. Records before that position are not read.
 
+:::note Connector specifics
+When a source or a feed can lose a record:
+[Kafka source](../04-connectors/sources/kafka/README.mdx#where-the-source-starts)
+· [S3 source](../04-connectors/sources/s3/README.mdx#records-that-are-not-read)
+· [Kafka feed](../04-connectors/feeds/kafka/README.mdx#delivery) ·
+[SQS feed](../04-connectors/feeds/sqs/README.mdx#delivery).
+:::
+
 The records written since the last commit are written again:
 
 <RecordedRun scenario="kill" />

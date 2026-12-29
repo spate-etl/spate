@@ -751,6 +751,10 @@ impl UnitReader {
             );
             ReEnqueue::Done
         } else if re_enqueues >= self.parts.re_enqueue_cap {
+            // INV-1 exemption: the unit is acknowledged and the object's new
+            // content is not read. Without a cap, an object overwritten faster
+            // than it is read is published again without end.
+            // Counted in `spate_s3_source_overwrites_dropped_total`.
             if let Some(m) = &self.parts.metrics {
                 m.overwrite_dropped();
             }

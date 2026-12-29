@@ -79,8 +79,9 @@ walks through the same program step by step.
 Delivery is at-least-once. A source commits its position only after every record
 derived from it is durably written to the sink or deliberately dropped. This
 holds across rebalances, graceful shutdown and crashes. [INV-1 in Spate
-invariants](https://spate.kainth.dev/docs/developer/invariants#inv-1) states the property
-and its exceptions.
+invariants](https://spate.kainth.dev/docs/developer/invariants#inv-1) states the property.
+[Delivery guarantees](https://spate.kainth.dev/docs/user/concepts/delivery-guarantees)
+links the cases where a source or a feed can lose a record.
 
 Records can arrive more than once after a crash. Each sealed batch carries a
 dedup token that stays the same across retries of that batch, so a destination

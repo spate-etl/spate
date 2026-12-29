@@ -127,7 +127,8 @@ If an unclean leader election removes records that the group already read, new
 records take their offsets. The source detects this from the leader epoch in the
 commit, and reads the new records. With `error`, the pipeline fails instead. The
 source skips the new records without an error if the commit has no epoch, or if
-the check against the broker fails.
+the check against the broker fails. With `earliest` or `error`, it also skips
+them if it cannot read the committed offsets.
 
 If the committed offset is after the end of the partition, the source starts at
 the oldest record. The sink then receives every record in the partition again.

@@ -79,7 +79,7 @@ wires it into a whole pipeline.
 The
 [Configuration section of the Avro format page](https://spate.kainth.dev/docs/user/connectors/formats/avro#configuration)
 has the full key table, and
-[Security](https://spate.kainth.dev/docs/user/connectors/formats/avro#security-tls-and-registry-credentials)
+[Authentication](https://spate.kainth.dev/docs/user/connectors/formats/avro#authentication)
 covers the trust store and the registry credentials.
 
 ## Framings
@@ -143,8 +143,8 @@ payload.
 - A fetch by id asks for soft-deleted schemas too, so records written under a
   schema that was later soft-deleted still decode.
 
-[Schema fetching never blocks a pipeline thread](https://spate.kainth.dev/docs/user/connectors/formats/avro#schema-fetching-never-blocks-a-pipeline-thread)
-covers the mechanism.
+[Delivery](https://spate.kainth.dev/docs/user/connectors/formats/avro#delivery)
+on the Avro format page says what an operator sees in each case.
 
 ## Records and schema evolution
 
@@ -191,7 +191,7 @@ level of its own. Under a reader schema that makes each nested record optional,
 past them is refused with a reason that names the limit. A small datum under
 such a reader meets the limit above first.
 
-[Schema evolution](https://spate.kainth.dev/docs/user/connectors/formats/avro#schema-evolution)
+[Schema changes](https://spate.kainth.dev/docs/user/connectors/formats/avro#schema-changes)
 lists what resolves and what does not, and
 [`avro_schema_evolution.rs`](https://github.com/spate-etl/spate/blob/main/crates/spate/examples/avro_schema_evolution.rs)
 asserts the rules in one program.
@@ -224,8 +224,8 @@ takes no policy.
 The framework's deserializer metrics count a skipped payload, and the skip shows
 in the rate-limited `WARN` log. This crate keeps no counter of its own.
 
-[Error handling](https://spate.kainth.dev/docs/user/connectors/formats/avro#error-handling)
-on the Avro format page covers each case.
+[Delivery](https://spate.kainth.dev/docs/user/connectors/formats/avro#delivery)
+on the Avro format page shows the two policies.
 
 ## Sharp edges
 
@@ -233,12 +233,11 @@ on the Avro format page covers each case.
   lists the old name in `aliases` fails every payload, so the default Skip
   policy drops the whole stream. Rename with `#[serde(alias)]` on the record
   type. See
-  [Schema evolution](https://spate.kainth.dev/docs/user/connectors/formats/avro#schema-evolution).
+  [Schema changes](https://spate.kainth.dev/docs/user/connectors/formats/avro#schema-changes).
 - **Registry outages.** While the registry cannot be reached, every batch that
   carries an uncached schema id stays held until the outage ends, the pipeline
-  stops, or a revocation takes the batch's partition. See
-  [Security](https://spate.kainth.dev/docs/user/connectors/formats/avro#security-tls-and-registry-credentials)
-  for which failures are transient.
+  stops, or a revocation takes the batch's partition. [Schema registry](#schema-registry)
+  lists the transient failures.
 - **`AvroValue` stability.** `AvroValue` is `apache-avro`'s `Value` type,
   re-exported, so a pipeline on the dynamic path follows that 0.x crate's
   releases. The two typed paths do not expose it. See

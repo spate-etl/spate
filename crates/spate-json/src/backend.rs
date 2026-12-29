@@ -25,8 +25,8 @@
 //! has a recursion limit of 128; `simd-json` limits nesting to 1024. With
 //! `reject_duplicate_keys`, the `serde_json` guard applies its limit first.
 //! `simd-json` does not honor serde_json's `arbitrary_precision` / `raw_value` /
-//! `float_roundtrip` cargo features. See the JSON connector guide's Backends
-//! section.
+//! `float_roundtrip` cargo features. `JsonFormat::with_simd_json` lists every
+//! difference.
 //!
 //! [`Buffers`]: https://docs.rs/simd-json
 

@@ -64,11 +64,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let sink = sink.with_pool_config(pool_cfg);
 
-    // ANCHOR: deserializer
     let mut config = JsonFormatConfig::default();
     config.on_error = ErrorPolicyWire::Skip;
     let json = JsonFormat::new(config)?.with_framing(JsonFraming::Lines);
-    // ANCHOR_END: deserializer
 
     // NDJSON in → typed `Event` → filter → project to a row → capturing sink.
     let runtime = pipeline

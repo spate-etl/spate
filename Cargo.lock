@@ -4681,6 +4681,7 @@ dependencies = [
  "pulldown-cmark",
  "serde",
  "serde_json",
+ "syn 3.0.10",
  "toml",
  "yaml_serde",
 ]

@@ -12,6 +12,7 @@ pulldown-cmark = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["raw_value"] }
 serde_yaml = { workspace = true }
+syn = { workspace = true }
 toml = { workspace = true }
 
 [lints]

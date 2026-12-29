@@ -11,6 +11,7 @@ mod issue_form;
 mod lint;
 mod miri;
 mod mutants;
+mod option_docs;
 mod powerset;
 mod step_summary;
 
@@ -184,6 +185,9 @@ pub(crate) enum Command {
 
     /// Assert the built site is complete and each sitemap page is described
     SiteCheck,
+
+    /// Write the option tables the site imports, from the config structs
+    OptionDocs,
 
     /// The documentation site
     Docs {
@@ -385,6 +389,7 @@ pub(crate) fn dispatch(root: &Path, explain: bool, cmd: Command) -> Outcome {
             budget.map(std::time::Duration::from_mins),
         ),
         Command::SiteCheck => site_check::check(root, explain),
+        Command::OptionDocs => option_docs::run(root, explain),
         Command::Docs { serve } => docs::dispatch(root, explain, serve),
         Command::Release { cmd } => crate::release::dispatch(root, explain, cmd),
         Command::CiChanges { classify_paths } => {

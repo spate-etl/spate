@@ -106,6 +106,8 @@ Put a detail on a connector page when one of these is true:
 - It says when a record is lost or repeated.
 
 Put any other detail in the rustdoc of the item, or in a decision record.
+The rustdoc of a config field that a page renders is an exception, because the user reads it.
+Put a detail about such a field in an inline comment or in the crate's README.
 
 Assume that the reader knows the system.
 Say what Spate needs from it, what Spate does differently, and what can lose or repeat a record.
@@ -374,6 +376,34 @@ A key whose default is an empty map or list takes the backticked literal (`` `{}
 
 **Why:** both readings are defensible.
 The literal says what the deserializer produces, and `none` cannot distinguish an absent section from an empty one.
+
+### Render an option table from its struct
+
+A page renders an option table from the config struct that holds the keys.
+Import the table by the name of the struct, and render it where the table goes:
+
+```markdown
+import SourceOptions from '../../../../_options/KafkaSourceConfig.mdx';
+
+<SourceOptions />
+```
+
+The command `cargo xtask option-docs` finds the import and writes the file, which git ignores.
+The site build runs the command first.
+If you edit a field while `npm start` runs, run the command again to refresh the page.
+
+Each field gives one row:
+
+- The key, the type and the default come from the field and its serde attributes.
+- The description is the field's rustdoc, which follows [Write the rustdoc of a rendered config field for the user](08-code-and-comments.md#write-the-rustdoc-of-a-rendered-config-field-for-the-user).
+
+The command fails on a type, a default or an attribute that it does not read.
+Add that form and its test to [`option_docs.rs`](repo:xtask/src/commands/option_docs.rs).
+
+Some pages still hold a table that is written by hand.
+Convert the whole table when you convert one, and never mix the two forms for one struct.
+
+**Why:** a table written by hand repeats the struct, and one of the two copies goes stale.
 
 ## Add a code example
 

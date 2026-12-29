@@ -90,13 +90,16 @@ before it moves the unit to the dead-letter queue. See
 [Counting deliveries](#counting-deliveries).
 
 These commands create the queues. Replace the region and the account ID in the
-ARN:
+first line:
 
 ```sh
+DLQ_ARN=arn:aws:sqs:eu-west-2:111122223333:jobs-dlq
 aws sqs create-queue --queue-name jobs-dlq \
   --attributes MessageRetentionPeriod=1209600
-aws sqs create-queue --queue-name jobs --attributes \
-  '{"MessageRetentionPeriod":"345600","RedrivePolicy":"{\"deadLetterTargetArn\":\"arn:aws:sqs:eu-west-2:111122223333:jobs-dlq\",\"maxReceiveCount\":\"5\"}"}'
+aws sqs create-queue --queue-name jobs --attributes '{
+  "MessageRetentionPeriod": "345600",
+  "RedrivePolicy": "{\"deadLetterTargetArn\":\"'$DLQ_ARN'\",\"maxReceiveCount\":\"5\"}"
+}'
 ```
 
 The feed checks both queues when it connects, and refuses queues with the wrong

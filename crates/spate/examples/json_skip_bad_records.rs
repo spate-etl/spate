@@ -121,12 +121,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("final watermarks: {:?}", report.final_watermarks);
     println!("rows written ({}): {rows:?}", rows.len());
     assert_eq!(
-        rows.len(),
-        2,
+        rows,
+        ["alpha=10", "gamma=30"],
         "4 NDJSON lines: 1 malformed skipped, 1 negative filtered"
     );
-    assert!(rows.contains(&"alpha=10".to_string()));
-    assert!(rows.contains(&"gamma=30".to_string()));
     Ok(())
 }
 

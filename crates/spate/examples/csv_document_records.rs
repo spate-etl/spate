@@ -122,9 +122,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     println!("\npipeline exit: {:?}", report.state);
     println!("rows written ({}): {rows:?}", rows.len());
-    assert_eq!(rows.len(), 2, "3 rows: 1 with a bad amount skipped");
-    assert!(rows.contains(&"o-1=12.5".to_string()));
-    assert!(rows.contains(&"o-3=7.25".to_string()));
+    assert_eq!(
+        rows,
+        ["o-1=12.5", "o-3=7.25"],
+        "3 rows: 1 with a bad amount skipped"
+    );
     Ok(())
 }
 

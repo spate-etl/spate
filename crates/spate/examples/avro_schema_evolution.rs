@@ -289,28 +289,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .wait_exit(spate_test::HANG)
         .expect("the pipeline drains after shutdown")?;
 
-    let rows: Vec<String> = script
+    let mut rows: Vec<String> = script
         .writes()
         .iter()
         .flat_map(|w| spate_test::decode_rows(&w.payload))
         .map(|r| String::from_utf8_lossy(&r).into_owned())
         .collect();
+    // Two batches can be written at once, so their order is not fixed.
+    rows.sort();
 
     // Every payload here predates `currency`, predates the record's new name,
     // and wrote `quantity` four bytes narrower than it is read. All three
     // decode, carrying the values resolution yields.
-    assert_eq!(rows.len(), 3, "every old-format payload must decode");
-    assert!(
-        rows.contains(&"ord-1001|SKU-COFFEE|2|USD|direct".to_string()),
-        "{rows:?}"
-    );
-    assert!(
-        rows.contains(&"ord-1002|SKU-MUG|1|USD|direct".to_string()),
-        "{rows:?}"
-    );
-    assert!(
-        rows.contains(&"ord-1003|SKU-BEANS|12|USD|direct".to_string()),
-        "{rows:?}"
+    assert_eq!(
+        rows,
+        [
+            "ord-1001|SKU-COFFEE|2|USD|direct",
+            "ord-1002|SKU-MUG|1|USD|direct",
+            "ord-1003|SKU-BEANS|12|USD|direct",
+        ],
+        "every old-format payload must decode"
     );
 
     let datum = v1_datum("ord-1004", "SKU-TEA", 3)?;

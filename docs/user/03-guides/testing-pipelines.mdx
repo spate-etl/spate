@@ -137,8 +137,11 @@ order, when you need more than the latest.
 
 ## Asserting the writes: `SinkScript` and `decode_rows`
 
-Everything the sink wrote is captured, in order, with shard/replica
-targeting, row and byte counts, and the batch's dedup token:
+Everything the sink wrote is captured, in the order the writes started, with
+shard/replica targeting, row and byte counts, and the batch's dedup token.
+A shard writes up to two batches at once by default, so the later batch can
+start first. When a test pushes several payloads, sort the rows before you
+compare them:
 
 ```rust file=crates/spate/examples/memory_pipeline.rs region=capture
 ```

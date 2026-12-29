@@ -1,26 +1,21 @@
 ---
-description: "Sinks write records out: Kafka as a producer with delivery-report acknowledgment, and ClickHouse as a sharded RowBinary or Native insert."
+description: "Sinks write the records of a pipeline to their destination: ClickHouse tables and Kafka topics. Each one has a page with its settings."
 ---
 
 # Sinks
 
-A **sink** writes records out: the framework batches, shards, retries, and
-acknowledges them, and only commits a source watermark once the sink confirms
-the data behind it is durable. Configure one with a
-[sink section](../../07-reference/configuration.mdx#sink-section) under `sink:`
-(or a [`sinks:` map](../../07-reference/configuration.mdx#sinks) for multiple
-destinations): one key naming the sink, and the framework's sink keys beside
-it. All sinks share the framework's
-[`batch` / `inflight` / `retry` / `breaker` pool settings](../../07-reference/configuration.mdx#sink-pool).
+A sink writes the records of a pipeline to their destination. Its key goes in a
+[sink section](../../07-reference/configuration.mdx#sink-section), under `sink:`
+for one destination or [`sinks:`](../../07-reference/configuration.mdx#sinks)
+for several.
 
-| Sink | Config tag | Summary |
+| Sink | Configuration key | Summary |
 |---|---|---|
-| [Kafka](kafka/README.mdx) | `sink: { kafka: ... }` | Producer on `rdkafka`; forced `acks=all` + idempotence, per-batch delivery-report acknowledgment, one topic per sink. |
-| [ClickHouse](clickhouse/README.mdx) | `sink: { clickhouse: ... }` | Sharded RowBinary/Native insert; end-to-end `wait_end_of_query` acks, dedup tokens, circuit-breaker replica rotation. |
+| [ClickHouse](clickhouse/README.mdx) | `sink.clickhouse` | Inserts rows into a table, on one server or on the shards of a cluster. |
+| [Kafka](kafka/README.mdx) | `sink.kafka` | Sends messages to one topic. |
 
-The [Scripted / Capture](../memory.mdx) test connector also acts as a sink
-(`sink: { capture: {} }`); it is a dual-role dev aid documented at the
-connectors root, not here.
+The settings for batches and retries are the same for every sink. See
+[Sink pool](../../07-reference/configuration.mdx#sink-pool).
 
-Writing your own sink is a small trait pair (`ChunkEncoder` + `ShardWriter`);
-see [Custom sinks](../../06-extending/custom-sink.mdx).
+To write a sink of your own, see
+[Custom sinks](../../06-extending/custom-sink.mdx).

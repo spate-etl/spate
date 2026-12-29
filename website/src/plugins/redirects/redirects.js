@@ -33,6 +33,9 @@ const moved = [
   {from: '/docs/user-guide/connectors/sinks/clickhouse/performance-tuning', to: clickhouse},
   {from: '/docs/user-guide/connectors/sinks/clickhouse/permissions', to: clickhouse},
   {from: '/docs/user-guide/connectors/sinks/clickhouse/schema-validation', to: clickhouse},
+  // The testing guide describes the test connectors.
+  {from: '/docs/user/connectors/memory', to: '/docs/user/guides/testing-pipelines'},
+  {from: '/docs/user-guide/connectors/memory', to: '/docs/user/guides/testing-pipelines'},
   // The page covered ClickHouse alone.
   {from: '/docs/user-guide/guides/schema-validation', to: clickhouse},
   // The builder is the one public way to assemble a pipeline (ADR-0119).

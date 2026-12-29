@@ -1,73 +1,38 @@
 ---
-description: "Formats decode raw source payloads into typed records, and some write records for a sink, covering Avro, CSV, TSV and JSON and framing."
+description: "Formats decode the payloads of a source into records, and some write records for a sink: Avro, CSV, TSV and JSON, and where framing goes."
 ---
 
 # Formats
 
-A **format** (deserializer) decodes raw source payloads into typed records
-before they reach the operator chain. It is optional; a source that already
-emits ready-made records needs none. Configure one with a `deserializer:`
-section in the pipeline YAML. Its one component key selects the format. A
-format that reads a remote system takes a `store:` beside that key, as Avro
-does in mode `confluent` with a
-[`schema_registry` store](avro/README.mdx#store-settings).
+A format decodes the payloads of a source into records. Some formats also write
+records as payloads, for a sink that sends messages.
 
-A format that writes also hands out a payload encoder, which a message sink
-takes to write each record's body. Its section is the sink's `encoder:` block.
-
-| Format | Config tag | Summary |
+| Format | Configuration key | Summary |
 |---|---|---|
-| [Avro](avro/README.mdx) | `deserializer: { avro: ... }` | Confluent/schema-registry and single-object Avro; non-blocking schema fetches, Skip/Fail on undecodable payloads. |
-| [CSV and TSV](csv/README.mdx) | `deserializer: { csv: ... }`, `deserializer: { tsv: ... }`, `encoder: { csv: ... }`, `encoder: { tsv: ... }` | One record per payload, or many per `Document` payload; quote- and escape-aware framers for object sources; typed or untyped records, per-record Skip/Fail with `spate_csv_deser_*` and `spate_tsv_deser_*` metrics; a payload encoder that writes one line per record. |
-| [JSON](json/README.mdx) | `deserializer: { json: ... }`, `encoder: { json: ... }` | `serde_json`-backed single-document, NDJSON, and top-level-array framings; typed or dynamic records, per-record Skip/Fail with `spate_json_deser_*` metrics; a payload encoder that writes each record as one document. |
+| [Avro](avro/README.mdx) | `deserializer.avro` | Reads Avro, with schemas from a registry or from the configuration. |
+| [CSV and TSV](csv/README.mdx) | `deserializer.csv`, `deserializer.tsv` | Reads and writes delimited text. |
+| [JSON](json/README.mdx) | `deserializer.json` | Reads and writes JSON documents, lines and arrays. |
+
+To write, the same key goes in the
+[`encoder:` block](../../07-reference/configuration.mdx#encoder) of the sink.
 
 ## Framing vs deserialization
 
-Two distinct steps turn source bytes into records:
+Framing finds where each record starts and ends. Deserialization decodes one
+record. You set the framing in code, in one of two places:
 
-- **Framing** — cutting a byte stream into records. This is *source* territory,
-  because record boundaries must line up with the source's offsets and resume
-  (an S3 backfill runs the format's framer over each object so it can checkpoint
-  mid-object). A message source like Kafka does no framing, because the message
-  boundary is the record boundary. Framing is a *format* concern, so the framer
-  is owned by the format crate (`spate-json`'s `JsonFormat::framer_factory`,
-  ...) and wired into a streaming source in code, leaving the source
-  format-agnostic.
-- **Deserialization** — decoding one framed payload into a typed record. This is
-  also the *format*, and it is identical whatever the source: the same JSON or
-  Avro decoder serves Kafka and S3 alike.
+| Source | Who finds the records | What to do |
+|---|---|---|
+| Reads objects, such as [S3](../sources/s3/README.mdx) | The source | Give the format's `framer_factory` to the source. Keep the default framing on the format. |
+| Reads messages, such as [Kafka](../sources/kafka/README.mdx) | The format | If one message holds many records, set the framing with `with_framing`. |
 
-When a streaming source is given a framer it frames one record per payload. The
-framer is wired onto the source in code, and the deserializer's framing is set
-in code too, so the `deserializer:` section carries only decode knobs:
+This S3 source finds the lines of JSON objects:
 
 ```rust file=crates/spate/examples/s3_backfill.rs region=source
 ```
 
-That wiring comes from
-[`s3_backfill.rs`](repo:crates/spate/examples/s3_backfill.rs), which runs
-against a staged local directory with
-`cargo run -p spate --features s3,json --example s3_backfill`. The matching
-configuration names the format and nothing about framing:
+If you set the framing in the two places, the pipeline refuses to start.
 
-```yaml
-source:
-  s3: { url: "s3://bucket/exports/" }
-  store: exports    # an `s3` store under `stores:`
-deserializer:
-  json: {}          # framing stays at the default, Single
-```
-
-Building the JSON deserializer with `JsonFraming::Lines` or `JsonFraming::Array`
-while the source already line-frames is a **double-framing** error. The
-deserializer refuses it when the pipeline starts, and the run returns an error
-before the source opens. A source that emits *whole* payloads (Kafka, or any
-other source that does not frame) instead lets the deserializer frame, so
-`Lines` and `Array` then apply. The rule is: exactly one side frames.
-
-Reading your own format is one trait (`Deserializer`); see
-[Custom deserializers](../../06-extending/custom-deserializer.mdx). Writing it
-for a message sink is one more (`PayloadEncoder`); see
-[Custom formats](../../06-extending/custom-format.mdx). The framing
-seam (`RecordFramer`) that sits in front of it is in
-[Custom sources](../../06-extending/custom-source.mdx#framing-turning-bytes-into-records).
+To read or write a format of your own, see
+[Custom deserializers](../../06-extending/custom-deserializer.mdx) and
+[Custom formats](../../06-extending/custom-format.mdx).

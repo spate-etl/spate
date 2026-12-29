@@ -1,34 +1,23 @@
 ---
-description: "Feed backends carry work units to a feed-reading source: Amazon SQS and Kafka across processes, and an in-process feed for one instance and tests."
+description: "Feeds tell a source which objects to read: Amazon SQS and Kafka for many workers, and an in-process feed for one worker and for tests."
 ---
 
 # Feeds
 
-A **feed** carries [work units](../../07-reference/glossary.mdx#work-unit) to a
-source that reads them, holds each unit while a worker reads it, and delivers a
-unit again when its reader stops before acknowledging it. The
-[work feed](../../02-concepts/09-work-feed.mdx) page describes the model.
+A feed carries [work units](../../07-reference/glossary.mdx#work-unit) to a
+source that reads them, such as the [S3 source](../sources/s3/README.mdx).
+[Work feed](../../02-concepts/09-work-feed.mdx) describes the model.
 
-| Feed | `feed:` key | Feature on `spate` | Summary |
-|---|---|---|---|
-| [Amazon SQS](sqs/README.mdx) | `sqs` | `sqs` | A standard queue shared by every worker, reached through an `sqs` store. Built in code from the section and its store with `SqsFeed::from_section`, or from an `SqsFeedConfig` and an `SqsStoreConfig` made field by field, and passed to `Pipeline::with_feed`. |
-| [Kafka](kafka/README.mdx) | `kafka` | `kafka` | A work topic one consumer group reads, with attempt, retry and dead-letter topics. Built in code from a `KafkaFeedConfig`, made from the section or field by field, and passed to `Pipeline::with_feed`. |
-| In-process | `memory` | none | A feed inside one process, never shared between processes. The runtime builds it from `feed: { memory: {} }`, and a source that lists its own input publishes to it; code that publishes to it builds a `MemoryFeed` and passes it to `Pipeline::with_feed`, and that run ends only at a shutdown. Code that fills a `MemoryFeed` before the run and publishes nothing afterwards passes it to `Pipeline::with_seeded_feed`, and a source can then end the run once the feed is read; its page says so. Its body takes no keys. |
+| Feed | Configuration key | Summary |
+|---|---|---|
+| [Amazon SQS](sqs/README.mdx) | `feed.sqs` | A queue that all workers share. |
+| [Kafka](kafka/README.mdx) | `feed.kafka` | A topic that all workers read as one consumer group. |
+| In-process | `feed.memory` | A feed inside one process. It keeps nothing after the process ends. |
 
-A feed is selected by the pipeline's
-[`feed:` section](../../07-reference/configuration.mdx#feed). Its body is the
-backend's own configuration, documented on its page. `units_held` applies
-whatever the backend; `attempt_cap` applies to the in-process and Kafka
-feeds, and a backend that cannot honor it refuses it; a source that
-re-enqueues units caps them at it. `location` names a job
-location for a source that reads one, and `settling_window` times the end of a
-job that names one. `store` names the
-[store](../../07-reference/configuration.mdx#stores) a backend that reads one
-connects with, and its page says which kind. The in-process feed refuses all
-three.
+You build the SQS and Kafka feeds in code, and their pages show how. Spate
+builds the in-process feed itself. The
+[`feed:` reference](../../07-reference/configuration.mdx#feed) has the other
+keys of the section, and which feeds take each one.
 
-Custom backends implement
-[`Feed`](https://docs.rs/spate-core/latest/spate_core/feed/trait.Feed.html),
-whose module docs state the ack rule every backend follows.
-[Custom feed backends](../../06-extending/custom-feed.mdx) shows how to write
-one.
+To write a feed of your own, see
+[Custom feed backends](../../06-extending/custom-feed.mdx).

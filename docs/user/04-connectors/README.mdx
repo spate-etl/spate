@@ -1,137 +1,63 @@
 ---
-description: "Connectors are the technology-specific edges of a pipeline: Kafka, S3, ClickHouse, Avro, CSV, TSV, JSON, SQS, Datagen, and the in-memory test pair."
+description: "Every connector for Spate: Kafka, S3 and Datagen sources, Kafka and ClickHouse sinks, Avro, CSV, TSV and JSON formats, and SQS and Kafka feeds."
 ---
 
 # Connectors
 
-Connectors are the technology-specific edges of a pipeline: a **source**
-feeds it, a **format** (deserializer) decodes payloads into records, and a
-**sink** writes them out. Everything between (batching, routing, retries,
-acknowledgments, backpressure) is framework-owned, so each connector is a
-thin implementation of a small trait. Configuration reaches every connector
-the same way: an opaque body under one key in the pipeline YAML, handed to
-the connector's factory (see
-[Configuring pipelines](../03-guides/configuring-pipelines.mdx)).
+A connector joins a pipeline to another system or to a data format. Each one is
+a Cargo feature of `spate`, and you configure it in the pipeline file.
 
-Connectors are grouped by role:
+The Delivery section of each page says what can lose or repeat a record.
+[Delivery guarantees](../02-concepts/02-delivery-guarantees.mdx) describes the
+model behind all of them.
 
-- **[Sources](sources/README.mdx)** — feed the pipeline.
-- **[Sinks](sinks/README.mdx)** — write records out.
-- **[Formats](formats/README.mdx)** — deserialize payloads into records, and
-  write records as payloads for a sink.
-- **[Feeds](feeds/README.mdx)** — carry work units to a source that reads
-  them.
+To test a pipeline with no other system, use the source and the sink of
+`spate-test`. [Testing pipelines](../03-guides/testing-pipelines.mdx) shows how.
 
-## The matrix
+## Sources
 
-| Connector | Role | Crate | Feature on `spate` | Config tag |
-|---|---|---|---|---|
-| [Kafka](sources/kafka/README.mdx) | Source | `spate-kafka` | `kafka` | `source: { kafka: ... }` |
-| [S3 (object storage)](sources/s3/README.mdx) | Source (bounded backfill) | `spate-object-store` | `s3` | `source: { s3: ... }` |
-| [Datagen](sources/datagen/README.mdx) | Source (synthetic) | `spate-datagen` | `datagen` | `source: { datagen: ... }` |
-| [Kafka](sinks/kafka/README.mdx) | Sink (producer) | `spate-kafka` | `kafka` | `sink: { kafka: ... }` (or `sinks:` for multi-topic fan-out) |
-| [ClickHouse](sinks/clickhouse/README.mdx) | Sink | `spate-clickhouse` | `clickhouse` | `sink: { clickhouse: ... }` (or [`sinks:` for several tables](sinks/clickhouse/README.mdx#several-tables)) |
-| [Avro](formats/avro/README.mdx) | Format (deserializer) | `spate-avro` | `avro` | `deserializer: { avro: ... }` |
-| [CSV and TSV](formats/csv/README.mdx) | Format (deserializer, framer, encoder) | `spate-csv` | `csv` | `deserializer: { csv: ... }`, `deserializer: { tsv: ... }`, `encoder: { csv: ... }`, `encoder: { tsv: ... }` |
-| [JSON](formats/json/README.mdx) | Format (deserializer, framer, encoder) | `spate-json` | `json` | `deserializer: { json: ... }`, `encoder: { json: ... }` |
-| [Amazon SQS](feeds/sqs/README.mdx) | Feed | `spate-sqs` | `sqs` | `feed: { sqs: ... }` |
-| [Kafka](feeds/kafka/README.mdx) | Feed | `spate-kafka` | `kafka` | `feed: { kafka: ... }` |
-| [Scripted / Capture](memory.mdx) | Test source + sink | `spate-test` | — (separate dev-dependency) | `source: { scripted: {} }` / `sink: { capture: {} }` (informational) |
+A [source](sources/README.mdx) reads data into the pipeline.
 
-Datagen and Scripted / Capture are not for production deployments. Datagen
-keeps no durable progress, and Scripted / Capture ships as a separate
-dev-dependency. Scripted / Capture is dual-role, being neither a production
-source nor a sink, so it lives at the connectors root rather than under
-`sources/` or `sinks/`; Datagen fills the source role only and sits with the
-other sources.
+| Source | Feature on `spate` | Configuration key |
+|---|---|---|
+| [Kafka](sources/kafka/README.mdx) | `kafka` | `source.kafka` |
+| [S3](sources/s3/README.mdx) | `s3` | `source.s3` |
+| [Datagen](sources/datagen/README.mdx), for demos and tests | `datagen` | `source.datagen` |
 
-## Guarantee notes per connector
+## Formats
 
-- **Kafka (source)** — at-least-once anchored here. Offsets are *stored*
-  only when checkpoint watermarks advance (auto-offset-store is disabled)
-  and committed on an interval; rebalances and shutdown drain and commit
-  synchronously before partitions are released. Backpressure pauses
-  partitions without ever blocking the poll loop, so sink slowness cannot
-  cause a consumer-group eviction. One topic per pipeline.
-- **S3 (source)** — reads the objects and byte ranges that work units name,
-  and the objects that storage notifications announce, from the feed the
-  pipeline's `feed:` section names (object storage has no broker-side commit,
-  so the feed holds the work). Every read is pinned to the object's ETag; bad
-  objects fail their unit back to the feed instead of silently skipping; the
-  self-terminating `Completed` exit additionally guarantees every record was
-  acknowledged and committed. Scales horizontally by running more replicas on
-  one durable feed; see [the connector page](sources/s3/README.mdx).
-- **Datagen (source)** — no durable upstream, so it claims no resumability:
-  a restart begins every lane at offset 0 and the whole stream replays, which
-  is strictly more duplication than a real source produces. Its one durability
-  claim is the bounded case. A run with `count` set reaches `Completed` only
-  after every record was acknowledged and the final watermark committed, so a
-  clean exit is an end-to-end assertion. A demo and test source.
-- **Kafka (sink)** — a batch acknowledges only after **every** message's
-  delivery report confirms, under forced `acks=all` + idempotence; a failed
-  or timed-out report stalls the watermark and the batch replays.
-  Idempotence covers only in-session producer retries. Batch retries after
-  partial delivery and crash replay both duplicate (never lose), so
-  downstream consumers must tolerate duplicates. See the
-  [honesty section](sinks/kafka/README.mdx).
-- **ClickHouse (sink)** — a batch acknowledges only after the server
-  confirms the insert end-to-end (`wait_end_of_query=1`, materialized views
-  included). Deterministic dedup tokens make same-batch retries idempotent,
-  but **only if the table keeps a deduplication window**; crash replay is not
-  covered, so target tables must tolerate duplicates. See the
-  [warning](sinks/clickhouse/README.mdx), the sharpest edge in the framework.
-- **Avro (format)** — schema fetches never block a pipeline thread: a
-  cache miss holds the batch and replays it when the schema lands. Records
-  are never dropped or duplicated by the mechanism. A batch still held when a
-  shutdown starts to drain, or when a revocation takes its partition, is read
-  again after a restart or by the next owner. Undecodable payloads follow the
-  deserializer's Skip/Fail policy like any poison payload.
-- **CSV and TSV (format)** — one payload decodes to one record, or to 0..N
-  records under `Document` framing; every derived record shares the payload's
-  ack. A bad record follows the per-record Skip/Fail policy (counted in
-  `spate_csv_deser_records_dropped_total` or the `spate_tsv_deser_*` family).
-  Under Fail, a payload emits nothing.
-  As an encoder, a record it cannot write fails alone and follows the sink
-  stage's error policy. A record whose shape has no columns, such as a map,
-  stops the pipeline when it is the first record an encoder sees.
-- **JSON (format)** — one payload decodes to 0..N records across the
-  single-document, NDJSON, and array framings; every derived record shares the
-  payload's ack, so the source offset commits only after all of them are
-  durably written. A malformed record follows the per-record Skip/Fail policy
-  (counted in `spate_json_deser_records_dropped_total`). Under Skip, NDJSON
-  isolates errors per line.
-- **Amazon SQS (feed)** — a unit is deleted only after every record in it
-  is acknowledged. A failed unit, and a unit a stopping worker has not
-  finished, return to the queue at once; one whose worker crashed returns
-  after its visibility lapses. The queue's redrive policy moves a unit to its
-  dead-letter queue after `maxReceiveCount` receives. See
-  [the connector page](feeds/sqs/README.mdx) and
-  [how a stop runs](feeds/sqs/README.mdx#stop).
-- **Kafka (feed)** — a unit's offset is committed only after every record in it
-  is acknowledged and its attempt record is tombstoned, or after the write
-  moving it to the retry or dead-letter topic is confirmed; a unit a stopping
-  worker has not finished is read again by the next owner of its partition once
-  the worker leaves the group, and one whose worker crashed or exited before
-  its leave was answered once the session timeout lapses. The attempt cap
-  counts every read, each recorded before it starts, and a unit at the cap
-  moves to the dead-letter topic unread. See
-  [the connector page](feeds/kafka/README.mdx) and
-  [how a stop runs](feeds/kafka/README.mdx#stop).
-- **Scripted / Capture (test)** — deterministic, in-process, and honest about
-  the same contracts: commits only advance past durably "written" data, so
-  tests can assert the at-least-once behavior itself. Not for production.
+A [format](formats/README.mdx) decodes payloads into records. Some formats also
+write records as payloads for a sink.
 
-For the semantics behind these notes, read
-[Delivery guarantees](../02-concepts/02-delivery-guarantees.mdx) and
-[ADR-0002](../../adr/0002-at-least-once-delivery.md).
+| Format | Feature on `spate` | Configuration key |
+|---|---|---|
+| [Avro](formats/avro/README.mdx), reading only | `avro` | `deserializer.avro` |
+| [CSV and TSV](formats/csv/README.mdx) | `csv` | `deserializer.csv`, `deserializer.tsv` |
+| [JSON](formats/json/README.mdx) | `json` | `deserializer.json` |
 
-## Writing your own
+## Sinks
 
-The traits are public and small: a source is `Source` + `SourceLane`, a
-sink is `ChunkEncoder` + `ShardWriter`. Start with
-[Extending](../06-extending/README.mdx); the dependency policy that keeps
-third-party connector crates viable (no 0.x types in public trait bounds)
-is [ADR-0011](../../adr/0011-msrv-and-dependency-policy.md). For wiring your
-component into the metrics taxonomy (feeding a framework handle, labels, and
-naming rules), see
-[Instrumenting connectors](../06-extending/instrumenting-connectors.mdx).
+A [sink](sinks/README.mdx) writes records to their destination.
+
+| Sink | Feature on `spate` | Configuration key |
+|---|---|---|
+| [ClickHouse](sinks/clickhouse/README.mdx) | `clickhouse` | `sink.clickhouse` |
+| [Kafka](sinks/kafka/README.mdx) | `kafka` | `sink.kafka` |
+
+## Feeds
+
+A [feed](feeds/README.mdx) tells a source which objects to read.
+
+| Feed | Feature on `spate` | Configuration key |
+|---|---|---|
+| [Amazon SQS](feeds/sqs/README.mdx) | `sqs` | `feed.sqs` |
+| [Kafka](feeds/kafka/README.mdx) | `kafka` | `feed.kafka` |
+
+## Related
+
+- [Configuring pipelines](../03-guides/configuring-pipelines.mdx) — how the
+  sections of the file fit together.
+- [Securing connections](../03-guides/securing-connections.mdx) — how each
+  connector logs in, and how to keep secrets out of the file.
+- [Extending](../06-extending/README.mdx) — how to write a connector of your
+  own.

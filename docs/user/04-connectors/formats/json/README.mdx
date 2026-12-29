@@ -58,8 +58,8 @@ These features of `spate` change how the format works:
 
 JSON has these exceptions:
 
-- With [`Array` framing](#framing), one bad element drops the whole array. It
-  counts as one record.
+- With [`Array` framing](#framing) and `on_error: skip`, one bad element drops
+  the whole array. It counts as one record.
 - If a source cuts its objects with the format's framer, a line longer than
   `max_record_bytes` fails the object. Neither setting changes that. See
   [Failed objects](../../sources/s3/README.mdx#failed-objects) on the page of
@@ -115,8 +115,10 @@ your own `Serialize`, do not put values from the record in its errors.
 
 ## Numbers
 
-- Integers of up to 64 bits are exact. A larger one is read as an `f64`, and can
-  lose digits with no error. To keep them, use the feature
+- An integer that does not fit the integer type of its field is a bad record.
+  For integers of more than 64 bits, use an `i128` or `u128` field.
+- Into a `serde_json::Value` or an `f64`, an integer of more than 64 bits loses
+  digits with no error. To keep them in a `Value`, use the feature
   `json-arbitrary-precision`.
 - `NaN` and `Infinity` are not JSON, so a document that contains one is a bad
   record.
@@ -143,9 +145,9 @@ record types before you use it.
 
 | | `serde_json` (default) | `simd-json` |
 |---|---|---|
-| An integer of more than 64 bits | Read as an `f64` | A bad record |
+| An integer of more than 64 bits | See [Numbers](#numbers) | A bad record, into every type |
 | `-0` | Read as `-0.0` | Read as `0` |
-| Nesting | 128 levels | 1,024 levels, or 128 with `reject_duplicate_keys` |
+| Nesting | 127 levels | 1,024 levels, or 127 with `reject_duplicate_keys` |
 | The three features for numbers and `RawValue` | Apply | Do not apply |
 | Writes an `f32` of `0.1` as | `0.1` | `0.10000000149011612` |
 | Writes a map with `bool`, float or `Option` keys | Yes | No. The record fails. |
@@ -189,7 +191,7 @@ Set an alert for an increase in either metric.
   a
   [framer of your own](../../../06-extending/custom-source.mdx#framing-turning-bytes-into-records).
 - The framing is set in code, and cannot be set in the file.
-- A document can have 128 levels of objects and arrays. A deeper one is a bad
+- A document can have 127 levels of objects and arrays. A deeper one is a bad
   record. [`simd-json`](#tuning) accepts 1,024.
 
 ## Related

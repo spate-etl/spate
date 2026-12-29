@@ -73,7 +73,10 @@ sink:
 | `escaped_newlines` | bool | `false` | A backslash before a line feed keeps the line feed in the field. With `false`, the record ends there. Reading only. |
 | `null_marker` | string or `none` | `\N` | As for CSV. With `escapes`, it also cannot end in an odd number of backslashes. |
 | `empty_as` | `null` \| `default` \| `empty_string` | `empty_string` | As for CSV, with a different default. |
-| `header`, `columns`, `ragged`, `on_error` | | | As for CSV. |
+| `header` | bool | `false` | As for CSV. Reading only. |
+| `columns` | string list | `none` | As for CSV. Reading only. |
+| `ragged` | `strict` \| `pad` | `strict` | As for CSV. Reading only. |
+| `on_error` | `skip` \| `fail` | `skip` | As for CSV. Reading only. |
 
 ## Delivery
 
@@ -81,8 +84,8 @@ sink:
 
 CSV and TSV have these exceptions:
 
-- With [`Document` framing](#framing), a bad header drops the whole payload. It
-  counts as one record, with `reason="header"`.
+- With [`Document` framing](#framing) and `on_error: skip`, a bad header drops
+  the whole payload. It counts as one record, with `reason="header"`.
 - If a source cuts its objects with the format's framer, a record longer than
   `max_record_bytes` or a bad header fails the object. Neither setting changes
   that. See [Failed objects](../../sources/s3/README.mdx#failed-objects) on the
@@ -235,6 +238,7 @@ you do not trust, change it before the sink.
 | A type with no fixed columns: a map, a struct with `#[serde(flatten)]`, a list or struct in a field, or an enum variant with data | The pipeline stops if this is the first record of a pipeline thread. After that, only the record fails. |
 | A value that would read back as something else. Examples are a delimiter with `quote: none`, a line feed with `quoted_newlines: false`, or `None` with `null_marker: none` and `empty_as: empty_string`. | The record fails. |
 | A record with no fields | The record fails. |
+| A type with its own `Serialize` that returns an error | The record fails. |
 
 The error policy of the sink stage drops a record that fails, or stops the
 pipeline.

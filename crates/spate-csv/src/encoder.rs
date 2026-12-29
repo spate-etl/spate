@@ -24,11 +24,12 @@ use std::sync::Arc;
 ///
 /// # What is quoted or escaped
 ///
-/// CSV quotes text that holds the delimiter, the quote, a CR or a line feed,
+/// CSV with a `quote` quotes text that holds the delimiter, the quote, a CR or a line feed,
 /// that equals `null_marker`, or that starts or ends with a space or tab, and
 /// text in the first field that starts with a UTF-8 byte-order mark. Inside
 /// quotes, a quote and the `escape` character are doubled. Empty text is
-/// `""`.
+/// `""`. With `quote: none`, text is written as it is, and text that would not
+/// read back fails the record.
 ///
 /// TSV with `escapes` writes `\\`, `\t`, `\n`, `\r`, `\0`, `\b`, `\f` and
 /// `\'`, and a delimiter other than a tab as `\xHH`. Text that starts with a
@@ -45,8 +46,11 @@ use std::sync::Arc;
 /// `#[serde(flatten)]` struct also serializes as, a nested value, or an enum
 /// variant with data) stops the pipeline when it is the first record this
 /// encoder sees, since every record of most such types fails the same way.
-/// After the first record it fails that record alone, as does a field that
-/// cannot be written so it reads back. A clone checks its own first record.
+/// After the first record it fails that record alone. A clone checks its own
+/// first record.
+///
+/// These fail one record: a field that cannot be written so it reads back, a
+/// record that writes no bytes, and a `Serialize` that returns an error.
 pub struct CsvEncoder<F> {
     writer: Arc<Writer>,
     checked: bool,

@@ -42,7 +42,7 @@ These keys go under `deserializer.avro`:
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `mode` | `confluent` \| `single_object` \| `raw` | `confluent` | How the payloads are encoded. See the next table. |
-| `schema` | `{ inline }` or `{ path }` | `required` for `raw` and `single_object` | The schema that the producer writes with, as text or as a file. |
+| `schema` | `{ inline }` or `{ path }` | `none` | The schema that the producer writes with, as text or as a file. Modes `raw` and `single_object` require it. |
 | `reader_schema` | `{ inline }` or `{ path }` | `none` | The schema that you want the records in. See [Schema changes](#schema-changes). |
 | `prewarm_subjects` | string list | `[]` | Subjects to fetch the newest schema of at startup. The first records then do not wait for the registry. |
 | `negative_cache_ttl` | duration | `30s` | How long the format remembers that the registry cannot supply a schema, before it asks again. The minimum is `100ms`. |
@@ -179,6 +179,9 @@ The format does not apply the `aliases` of a field. Each record then has a
 missing field, and the default policy drops it. To rename a field, use
 `#[serde(alias)]` in your type.
 :::
+
+The format also accepts a `reader_schema` type that cannot hold every value the
+producer writes:
 
 :::danger Some conversions change the value, with no error
 | Written as | `reader_schema` has | Result |

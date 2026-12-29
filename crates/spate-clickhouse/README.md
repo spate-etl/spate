@@ -188,10 +188,11 @@ lists the column types each format writes.
   the old one. Plan the change as a migration. See
   [Distributed parity](https://spate.kainth.dev/docs/user/connectors/sinks/clickhouse/distributed-parity#weights).
 - **One confirming replica.** The sink writes each batch to one replica and
-  relies on replication for the rest. A batch acknowledged by a replica that is
+  relies on replication for the rest, so a shard with more than one replica
+  needs a `Replicated*MergeTree` table. A batch acknowledged by a replica that is
   lost before the part replicates is lost. `insert_quorum` in `settings`
   requires more replicas. See
-  [Loss of a replica](https://spate.kainth.dev/docs/user/connectors/sinks/clickhouse#loss-of-a-replica).
+  [Replicas](https://spate.kainth.dev/docs/user/connectors/sinks/clickhouse#replicas).
 
 ## Metrics
 

@@ -37,8 +37,8 @@ stores:
   warehouse:
     clickhouse:
       shards:
-        - replicas: ["https://ch-0-0:8443", "https://ch-0-1:8443"]
-        - replicas: ["https://ch-1-0:8443", "https://ch-1-1:8443"]
+        - replicas: ["https://ch-0:8443"]
+        - replicas: ["https://ch-1:8443"]
       username: spate
       password: ${CLICKHOUSE_PASSWORD}
 sink:
@@ -48,7 +48,7 @@ sink:
     settings: { async_insert: "0" }
 ```
 
-Create the table before the pipeline starts:
+Create the table on each server before the pipeline starts:
 
 ```sql
 CREATE TABLE orders
@@ -63,6 +63,9 @@ ENGINE = MergeTree
 ORDER BY order_id
 SETTINGS non_replicated_deduplication_window = 100;
 ```
+
+If a shard has more than one replica, use a `ReplicatedMergeTree` table. See
+[Replicas](#replicas).
 
 A Rust struct describes one row. `#[derive(ClickHouseRow)]` makes the column
 list of the insert from its fields. Here, `OrderRow` is the row, and the other
@@ -114,7 +117,7 @@ These keys go under `stores.<name>.clickhouse`:
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `shards` | list | `required` | One entry for each shard, with its `replicas`: a list of `http://` or `https://` URLs. A URL cannot contain a login, a query or a fragment. |
+| `shards` | list | `required` | One entry for each shard, with its `replicas`: a list of `http://` or `https://` URLs. A URL cannot contain a login, a query or a fragment. More than one replica needs a [replicated table](#replicas). |
 | `username` | string | `none` | The user of every request. |
 | `password` | string | `none` | The password of `username`. |
 | `tls.root_ca` | path | `none` | A PEM file of CA certificates to trust, in addition to the system trust store. At least one replica must have an `https://` URL. |
@@ -252,7 +255,7 @@ version column. It removes duplicates only in one shard.
 A row is lost, and the pipeline continues, in these cases:
 
 - The replica that confirmed an insert is destroyed before another replica has
-  the data. See [Loss of a replica](#loss-of-a-replica).
+  the data. See [Replicas](#replicas).
 - `settings` contains `wait_for_async_insert: "0"`. ClickHouse then confirms an
   insert before it stores the rows. Do not set it.
 - With `format: rowbinary`, the encoder cannot write a value, such as a date
@@ -271,7 +274,7 @@ the second copy only if the table has a deduplication window:
 | Table engine | Window | What to do |
 |---|---|---|
 | `Replicated*MergeTree` | On by default | Nothing |
-| `MergeTree` and others that are not replicated | **Off by default** | Set `non_replicated_deduplication_window` |
+| `MergeTree` and others that are not replicated | **Off by default** | Set `non_replicated_deduplication_window`, and use one replica for each shard |
 
 ClickHouse gives no error or warning when the window is off. To set it on a
 table that exists:
@@ -282,11 +285,22 @@ ALTER TABLE orders MODIFY SETTING non_replicated_deduplication_window = 100;
 
 The value is the number of recent inserts that ClickHouse remembers.
 
-### Loss of a replica
+### Replicas
 
-The sink writes each batch to one replica of a shard, and ClickHouse copies it
-to the others afterwards. To make ClickHouse confirm an insert only after more
-replicas have it, set
+The sink writes each batch to one replica of a shard, and uses a different
+replica for the next batch. A `Replicated*MergeTree` table copies each batch to
+the other replicas.
+
+:::danger
+If a shard has more than one replica, its tables must be `Replicated*MergeTree`.
+With another engine, each replica holds only some of the rows, and there is no
+error. A batch that the sink sends again to another replica is stored twice,
+also with a deduplication window.
+:::
+
+ClickHouse copies a batch after it confirms the insert. If the replica is
+destroyed before that, the batch is lost. To make ClickHouse confirm an insert
+only after more replicas have it, set
 [`insert_quorum`](https://clickhouse.com/docs/reference/settings/session-settings/insert-quorum)
 in `settings`. `auto` is a majority of the replicas.
 

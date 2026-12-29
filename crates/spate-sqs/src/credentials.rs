@@ -81,6 +81,8 @@ struct Slot {
 /// for the load, and a failure is marked so that the cache keeps the
 /// credentials it has. From then on a call waits for the load to end, and
 /// its failure fails the call.
+/// The cache refreshes the credentials of a `credential_process` only in that
+/// last stretch, so a call waits for each of those loads to end.
 pub(crate) struct SharedLoad {
     inner: SharedCredentialsProvider,
     now: fn() -> SystemTime,

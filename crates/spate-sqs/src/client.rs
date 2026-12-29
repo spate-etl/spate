@@ -37,6 +37,11 @@ pub(crate) const OPERATION_TIMEOUT: Duration = Duration::from_secs(30);
 const RECEIVE_READ_TIMEOUT: Duration = Duration::from_secs(25);
 pub(crate) const RECEIVE_OPERATION_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// The most attempts the SDK makes in one call. A publish makes one attempt.
+///
+/// The SDK can make fewer: the SQS clients in a process share a retry quota
+/// for each region, and a call returns its error once the quota is spent. The
+/// feed's own loops therefore retry too.
 const MAX_ATTEMPTS: u32 = 3;
 
 /// How long the SDK's identity cache waits for one credentials load. Past

@@ -106,7 +106,7 @@ AWS SDK's profile provider. Nothing checks a new connector against the rule.
   — the rule this extends to credential services.
 - [Securing connections](../user/03-guides/securing-connections.mdx) —
   what each class of failure does at runtime.
-- [SQS feed → Security](../user/04-connectors/feeds/sqs/README.mdx#security-credentials-permissions-and-tls)
+- [SQS feed → Security](../user/04-connectors/feeds/sqs/README.mdx#refused-credentials)
   — the answers the SQS feed retries.
 - [S3 source → Security](https://github.com/spate-etl/spate/blob/e523e6995ff1bfcc57f92615ee09f9c959ee798c/docs/user/04-connectors/sources/s3/README.mdx#security-credentials-and-region)
   — the answers the S3 source stops on.

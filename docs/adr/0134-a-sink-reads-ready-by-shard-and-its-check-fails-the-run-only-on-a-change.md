@@ -516,4 +516,4 @@ cover by arithmetic.
   [Custom sink](../user/06-extending/custom-sink.mdx) states the check's
   contract, and
   [ClickHouse Distributed parity](../user/04-connectors/sinks/clickhouse/distributed-parity.mdx)
-  describes what the re-read reads and what fails the run.
+  lists the changes that fail the run.

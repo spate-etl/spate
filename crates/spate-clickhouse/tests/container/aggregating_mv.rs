@@ -4,8 +4,8 @@
 // so the sink never writes them directly. It INSERTs plain order rows into an
 // ENGINE=Null landing table; a Materialized View builds min/max/sumMap states
 // into the target AggregatingMergeTree. These tests prove (1) the three states
-// round-trip, (2) at-least-once retries stay exactly-once through the view
-// (ClickHouse >= 26.1 + deduplicate_blocks_in_dependent_materialized_views),
+// round-trip, (2) a retried batch counts once through the view (with
+// deduplicate_blocks_in_dependent_materialized_views and a window on the target),
 // and (3) pointing the sink straight at an AggregateFunction column is
 // rejected with an actionable error.
 
@@ -175,9 +175,7 @@ async fn aggregate_states_round_trip_through_null_and_mv() {
 }
 
 /// Replaying a batch under its original token is a no-op through the view;
-/// a distinct token re-aggregates. This is the 26.1+ exactly-once claim,
-/// verified empirically, and it hinges on the MV-dedup setting, not the
-/// version alone.
+/// a distinct token re-aggregates.
 #[tokio::test]
 #[ignore = "requires Docker"]
 async fn mv_dedup_keeps_retries_exactly_once() {

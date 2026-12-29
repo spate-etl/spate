@@ -80,16 +80,15 @@ is in the row types section of the
 
 ## Aggregate states
 
-An `AggregateFunction` column holds an opaque, version-dependent serialization
-of a partial aggregation, and neither format writes one: reproducing that
-serialization in a client ties the pipeline to a single server version. Insert
-raw rows into an `ENGINE = Null` landing table and let a `MATERIALIZED VIEW`
-compute the states into the target instead.
-[Ingesting into AggregatingMergeTree](./aggregating-mergetree.mdx) works that
-pattern end to end.
+The sink does not write `AggregateFunction` columns. Use one of these:
 
-Building the sink refuses such a column and names that pattern, whichever
-format is configured.
+- Write to a table with `ENGINE = Null`, and let a materialized view make the
+  aggregate states.
+  [`clickhouse_aggregating_mv.rs`](repo:crates/spate/examples/clickhouse_aggregating_mv.rs)
+  is a complete program with its tables. The table that the view writes to needs
+  a [deduplication window](./README.mdx#deduplication-window).
+- Use a `SimpleAggregateFunction` column, if it supports the aggregate function.
+  The sink writes its plain value.
 
 ## Related
 

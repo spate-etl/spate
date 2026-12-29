@@ -110,6 +110,10 @@ Put a detail on a connector page when one of these is true:
 
 Put any other detail in the rustdoc of the item, or in a decision record.
 
+Assume that the reader knows the system.
+Say what Spate needs from it, what Spate does differently, and what can lose or repeat a record.
+For the rest, link to the vendor.
+
 **Why:** each fix adds a true sentence about how the connector works.
 After enough fixes, a reader cannot find the settings among them.
 

@@ -1,504 +1,146 @@
 ---
-description: "The ClickHouse sink reads a Distributed table's sharding expression and weights, and places each row where that table would, so pruned reads stay correct."
+description: "Place each row on the shard that a ClickHouse Distributed table expects, so that queries can skip shards. Settings, sharding keys and cluster changes."
 ---
 
 # ClickHouse Distributed parity
 
-The sink writes **directly to shard-local tables**, never through a
-`Distributed` table, for bigger blocks, less merge pressure and a synchronous
-durable ack.
-Reads can still go through a `Distributed` table, and ClickHouse can
-**prune** shards with `optimize_skip_unused_shards`, so a query filtered on
-the sharding key only visits the one shard that can hold the row.
+The sink writes directly to the local table of each shard. With a `distributed`
+block, it puts each row on the shard that a
+[`Distributed` table](https://clickhouse.com/docs/engines/table-engines/special/distributed)
+expects. Queries through that table can then use `optimize_skip_unused_shards`.
 
-Pruning is correct only when the sink places every row on the shard the
-`Distributed` table's sharding expression picks. The sink's `distributed`
-block names that table. At startup the sink reads the table's sharding
-expression and its cluster's shard weights, and refuses to start when it
-cannot reproduce them. The router it hands out then places each row as that
-table would.
+Without the block, such a query can miss rows, and ClickHouse gives no error.
 
-:::warning
-If placement and the sharding expression diverge, pruned queries **silently
-return wrong results** and raise no error. ClickHouse trusts the sharding key: a
-query pruned to shard 2 never visits shard 1, so a row the sink placed on the
-wrong shard is invisible to it. This is documented ClickHouse behavior.
-:::
+## Example
 
-## The topology contract
-
-Shards are matched to the cluster by **position**. The `shards` list of the
-sink's [`clickhouse` store](./README.mdx#store-settings) must be in the
-same order as the `<shard>` entries in the cluster's
-`remote_servers` config:
-
-```text
-  store shards[i]   ⟷   remote_servers <shard> number i+1  (shard_num i+1)
-```
-
-The sink checks that the two lists have the same number of shards. It then
-asks each replica of the store which shard of the cluster it is, because an
-HTTP URL does not reliably map onto the cluster's native `host:port` entries.
-Each replica reads `system.clusters` on its own server, where ClickHouse marks
-the server's own entries with `is_local = 1`. A replica that names only other
-shards fails `connect` with `Refused`. The error names the store shard, the
-replica URL and the `shard_num` the replica answered.
-
-A replica can leave its shard unconfirmed, because ClickHouse marks an entry
-as the server's own only when three things hold: its host resolves to an
-address on that server, its port is the server's TCP port, and it has no
-`default_database`. These replicas leave their shard unconfirmed:
-
-- A replica behind a virtual IP, NAT or a port mapping, which answers nothing.
-- A server listed under several shards, one of them its place in `shards`,
-  which names each of them.
-- A replica in a cluster with any `default_database` entry that names another
-  shard, because it may have missed its own entry.
-- A replica whose `remote_servers` lists the cluster differently from the
-  `distributed.endpoint` server. It also logs a **warning** that names the
-  replica.
-
-For a shard that no replica confirms, the sink compares the replica URL
-hostnames with `system.clusters`, and logs a **warning** when one appears
-under a different `shard_num`. That warning never fails startup, and its
-silence proves nothing. List the shards in cluster order, and keep the two
-configs under one review.
-
-Once `connect` succeeds, the sink logs one **info** line with what it read:
-the `Distributed` table, its sharding expression, each key column with its
-type, the cluster and the weights in `shard_num` order. The line also lists
-the store shards a replica confirmed, in `confirmed_config_shards`, and the
-rest, in `unconfirmed_config_shards`. For the worked example below, the line
-reads:
-
-```text
-INFO spate_clickhouse::distributed: sink.clickhouse.distributed: read the Distributed table's placement and checked the store's shard order table=`analytics`.`order_lines_dist` expression=xxHash64(order_id) key_columns=order_id UInt64 cluster=storefront weights=1, 1 confirmed_config_shards=0, 1 unconfirmed_config_shards=none
-```
-
-A replica's answer comes from its own `remote_servers` entry, so a proxy or an
-ingress in front of its HTTP port does not stop it confirming its shard. The
-proxy does hide the replica's hostname, because the cluster does not list the
-proxy's hostnames. For a shard no replica confirms in that setup, the hostname
-comparison does not warn, and the shard shows only in
-`unconfirmed_config_shards`.
-
-## A worked example: shard by `order_id`
-
-### 1. The cluster (`remote_servers`)
-
-Two single-replica shards, written with `internal_replication=true` (the
-topology this sink assumes; see the README):
-
-```xml
-<clickhouse>
-    <remote_servers>
-        <storefront>
-            <shard>
-                <internal_replication>true</internal_replication>
-                <weight>1</weight>
-                <replica><host>ch-0</host><port>9000</port></replica>
-            </shard>
-            <shard>
-                <internal_replication>true</internal_replication>
-                <weight>1</weight>
-                <replica><host>ch-1</host><port>9000</port></replica>
-            </shard>
-        </storefront>
-    </remote_servers>
-</clickhouse>
-```
-
-### 2. The tables
-
-A local table on **every** shard node (what the sink writes to), and a
-`Distributed` table on a query node (what reads go through):
+The last argument of the `Distributed` engine is the sharding key:
 
 ```sql
--- On each shard node: the local table the sink inserts into.
-CREATE TABLE analytics.order_lines
-(
-    order_id    UInt64,
-    placed_at   DateTime64(3),
-    sku         LowCardinality(String),
-    qty         UInt32,
-    unit_cents  UInt32
-)
-ENGINE = MergeTree
-ORDER BY (order_id, sku)
-SETTINGS non_replicated_deduplication_window = 100;
-
--- On a query node: reads fan out (and prune) across the cluster.
 CREATE TABLE analytics.order_lines_dist AS analytics.order_lines
 ENGINE = Distributed(storefront, analytics, order_lines, xxHash64(order_id));
 ```
 
-The `Distributed` engine's fourth argument, `xxHash64(order_id)`, is the
-sharding expression. The third argument must be the table the sink writes. When
-the sink names a database, the second argument must be empty or name that
-database.
-
-### 3. The sink
-
-`table:` names the **local** table, because the sink never inserts through
-the `Distributed` one. The `distributed` block names the `Distributed` table:
+Write to the local table, and name the `Distributed` table in the block:
 
 ```yaml
 stores:
-  storefront:
+  warehouse:
     clickhouse:
-      shards:
-        - replicas: ["http://ch-0:8123"]
-        - replicas: ["http://ch-1:8123"]
+      shards: # in the order of the cluster `storefront`
+        - replicas: ["https://ch-0:8443"]
+        - replicas: ["https://ch-1:8443"]
+      username: spate
+      password: ${CLICKHOUSE_PASSWORD}
 sink:
-  store: storefront
+  store: warehouse
   clickhouse:
-    table: analytics.order_lines        # the LOCAL table, never the Distributed one
+    table: analytics.order_lines
     distributed:
       table: analytics.order_lines_dist
-      # endpoint: "http://query-node:8123"  # if the Distributed table lives off-shard
 ```
 
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `distributed.table` | string | — | The `Distributed` table whose placement the router follows, optionally database-qualified. Required in the block. |
-| `distributed.endpoint` | URL | first replica of shard 0 | The server the sink reads the table, its cluster and its columns from. Each replica of the store is still asked which shard it is. Set it when the `Distributed` table lives on a front node outside the store's `shards`. |
-
-`ClickHouseSinkBuilder::connect` reads the block after the schema read and the
-settings check, in this order:
-
-1. The table's engine and definition, from `system.tables`.
-2. Each `{macro}` in the cluster argument, with `getMacro` (see
-   [Cluster macros](#cluster-macros)).
-3. The cluster's shards and weights, from `system.clusters`.
-4. The `Distributed` table's own columns, from `system.columns`, for the
-   columns the sharding expression names. A sharding expression of `rand()`
-   names none, so this read is skipped.
-5. Each replica's own list of the cluster, from `system.clusters` on that
-   replica, which says which shard the replica is (see
-   [The topology contract](#the-topology-contract)).
-
-Each read is bounded by the sink's `startup_timeout`. A table, cluster or key
-that the router cannot follow, or a replica that is another shard than its
-place in `shards`, fails `connect` with an error of kind `Refused`, so a sink
-that would place rows wrongly is never built. A query
-that fails is `Refused` when it would fail the same way again, such as a
-denied grant, and `Unavailable` when it may pass, such as a node that does
-not answer.
-
-The reads need `SELECT ON system.clusters` on the endpoint and on every
-replica of the store, `SHOW COLUMNS` on the
-`Distributed` table, and for a cluster named by a macro on ClickHouse 26.11,
-`SELECT ON system.macros`; see
-[Permissions](./README.mdx#permissions).
-
-### 4. The router
-
-The router is taken from the connected sink, which holds what `connect` read.
-The block below comes from
-[`kafka_avro_flatmap_clickhouse.rs`](repo:crates/spate/examples/kafka_avro_flatmap_clickhouse.rs),
-a sharded Native pipeline that needs a Kafka topic of Avro orders, the target
-table and a `Distributed` table over it. It runs with
-`cargo run --release -p spate --features kafka,clickhouse,avro --example kafka_avro_flatmap_clickhouse`:
+Get the router from the sink:
 
 ```rust file=crates/spate/examples/kafka_avro_flatmap_clickhouse.rs region=router
 ```
 
-`sink.router::<F>()` is parameterized by the record family the terminal stage
-carries, which is `Owned<OrderLineRow>` for an owned row struct, the same
-family the encoder is built over. It returns an error when the sink has no
-`distributed` block, and when a column the sharding expression names is not
-among the row's columns.
+Give the router to the chain in the terminal stage:
+`.sink(encoder.clone(), router.clone(), ...)`.
+[`kafka_avro_flatmap_clickhouse.rs`](repo:crates/spate/examples/kafka_avro_flatmap_clickhouse.rs)
+is the complete program.
 
-The router then goes into the chain's terminal stage in place of
-`KeyHashRouter` (`.sink(encoder.clone(), router.clone(), ...)`). With a
-single-shard store every row goes to shard 0, so the same code runs in
-development and in a sharded deployment.
+## Configuration
 
-## While the sink runs
+These keys go under `sink.clickhouse.distributed`:
 
-While the pipeline runs, the sink reads the block again and compares what it
-reads with what `connect` read. The re-read runs after each readiness probe
-round ends. The next round starts 30 seconds after that, or 5 seconds after
-while a shard of a sink reads not ready or a re-read cannot tell. The re-read
-asks each replica over the probe's own clients. The whole re-read is bounded by
-30 seconds. A request to the endpoint ends 10 seconds into the re-read at the
-latest, and a request to a replica 20 seconds into it. Each request also ends at
-`startup_timeout` when that comes first. The re-read asks the replicas up to 32
-at a time, also while the cluster lists fewer shards than the store.
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `table` | string | `required` | The `Distributed` table, as `table` or `database.table`. |
+| `endpoint` | URL | first replica of the first shard | The server that has the `Distributed` table. Set it if the table is not on the first shard, for example on a separate query node. |
 
-A replica that does not answer holds its place among the 32 until 20 seconds
-into the re-read. The other replicas go through the places left, and a replica
-asked after those 20 seconds fails at once, so the re-read cannot tell. With
-`k` silent replicas, a store of `N` replicas, each taking `t` to list the
-cluster, is read in time while `⌈(N − k) / (32 − k)⌉ × t`, plus the endpoint's
-three reads, stays within 20 seconds. A store of 1000 replicas that answer in
-40 ms is read in time with up to 30 silent replicas, and with up to 27 when
-they answer in 100 ms. With every replica answering, a store of 1000 replicas
-is read in time while each listing takes under about 0.6 seconds, and a store
-of 2400 under about 0.27 seconds. When the endpoint takes its full 10 seconds,
-those listing times halve. Past these limits each re-read cannot tell, and
-`spate_sink_check_failing` reads `1` until the replicas answer faster.
+The user needs [more grants](./README.mdx#permissions) than for a sink without
+the block.
 
-These changes fail the run:
+## Requirements
 
-- A cluster with more shards than the store, or a replica that names another
-  shard than its place in `shards`. A replica that names another shard fails
-  the run even while another replica does not answer, as long as the replicas
-  that do not answer leave the rest time to be asked, as described above.
-  While the endpoint does not answer, it fails the run only after 5 minutes,
-  as described below.
-- A cluster with fewer shards than the store, when every replica of the store
-  lists that same count. When a replica does not agree, the re-read cannot
-  tell. The run fails once the cluster has listed fewer shards for more than
-  5 minutes, counted from the first re-read that found fewer. A re-read that
-  finds every shard listed starts the count again.
-- Different shard weights, including weights that all drop to 0.
-- A different sharding expression, or a key column with another type.
-- A table that is no longer `Distributed`, that reads another local table or
-  database, that names another cluster, or that has no sharding key.
+- The `Distributed` table reads the table that the sink writes to.
+- The `shards` of the store are the shards of the cluster, in the same order.
+- Each column of the sharding key is a field of the row struct.
+- Each column of the sharding key has the same type in the `Distributed` table
+  and in the local table.
 
-The error names what changed, with the old and the new value. The sink starts
-no further write, each batch it holds or receives is abandoned without another
-attempt, the run fails (see
-[Error handling](../../../02-concepts/04-error-handling.mdx)), and `/readyz`
-reports not ready until the run ends. A write already in progress runs
-to its end. The abandoned batches replay after a
-restart, and the restart's `connect` reads the block again. It follows a new
-weight or a new sharding expression, and refuses a store whose `shards` no
-longer match the cluster until the store is updated.
-
-A re-read that cannot tell leaves the sink writing by the placement `connect`
-read, and `/readyz` reads as the sink's shards leave it. The first such re-read
-logs a warning, and `spate_sink_check_failing` reads `1` until a later re-read
-passes. These cannot tell:
-
-- A request that fails or gets no answer, while no replica that answers names
-  another shard than its place.
-- A table, definition, column list or key column the account can no longer
-  see. ClickHouse refuses to drop a column the sharding key names, so a key
-  column missing from the re-read is hidden from the account.
-- A definition that does not parse.
-- A cluster argument with an unclosed `{`, an empty macro name, more than 8
-  macros, or a macro the endpoint does not define.
-- A cluster the endpoint does not list, or a `shard_num` numbering the sink
-  cannot map: a number out of range, a gap, or two weights for one shard.
-- A cluster with fewer shards than the store, for up to 5 minutes, while a
-  request to a replica of the store fails, or a replica lists no rows for the
-  cluster or another number of shards.
-- A replica that names another shard than its place while the endpoint does
-  not answer, for up to 5 minutes.
-
-A replica that lists the cluster differently from the endpoint passes the
-re-read, as it passes `connect`. Its warning is logged again only when the set
-of such replicas changes.
-
-When a request to the endpoint fails, the re-read asks each replica of the
-store for its own listing of the cluster `connect` read. It skips a replica at
-the endpoint's URL and one that listed the cluster differently at the last
-read that completed, `connect` included. A replica whose listing has the same
-weights and that
-names another shard than its place cannot tell, with an error that says the
-endpoint did not answer. The first re-read that finds it logs a warning.
-The run fails once re-reads have found such a replica for more than 5
-minutes, counted from the first that found one. Only a re-read the endpoint
-answers starts the count again. Anything else cannot tell, with the
-endpoint's error.
-The table, its macros and its columns are read from the endpoint alone, since
-the table may live on a front node.
-
-Under cluster discovery, each node registers itself in ClickHouse Keeper while
-it runs. A shard whose only node stops or restarts is missing from
-`system.clusters` until that node registers again. A restarting node can answer
-HTTP before it registers, and then lists no rows for the cluster. So the
-re-reads during a restart cannot tell and fail nothing, unless the shard is
-still missing after 5 minutes. A node that joins with a new shard raises the
-shard count, and the run fails as above.
-
-A node killed without a graceful stop stays listed until its Keeper session
-expires. When it starts again before then, its shard drops out once more as
-the old session expires, and returns when the node registers on its new
-session. The re-reads in between cannot tell.
-
-A shard whose only node leaves while a node joins with another `<shard>` can
-leave the cluster listing as many shards as the store, numbered in a new order.
-A replica that now names another shard than its place fails the run, even while
-the node that left does not answer. When that node was the endpoint, the
-re-reads cannot tell for 5 minutes first, and the sink goes on writing by the
-placement `connect` read in that time. When no replica moves, as when the new
-node's `<shard>` sorts into the place of the node that left, the re-read cannot
-tell, and writes to the shard that left wait as for any shard with no replica
-answering. When the address of the node that left drops requests instead of
-refusing them, the request to it ends at its share of the re-read, and the other
-replicas' answers are judged as above.
-
-In a rolling restart, each node's restart has its own 5 minutes when a re-read
-finds every shard listed between two restarts. A re-read runs every 5 seconds
-while the check cannot tell. Restarts with no such re-read between them count
-as one.
-
-## Sharding expressions the router reproduces
-
-The router reproduces these sharding expressions, as ClickHouse prints them in
-`system.tables`:
-
-| Expression | Placement |
-|---|---|
-| `<column>` | The column's value. ClickHouse reduces a value of 4 bytes or fewer as a 32-bit number and an 8-byte value as a 64-bit one, and so does the router. |
-| `intHash64(<column>)` | ClickHouse's `intHash64` of the column. |
-| `xxHash64(<columns>)` | XXH64 with seed 0 of each column's bytes. With more than one column, the hashes are combined left to right as ClickHouse combines them. |
-| `cityHash64(<columns>)` | ClickHouse's `cityHash64`: CityHash64 v1.0.2 for strings, UUIDs and 128- and 256-bit integers, and `intHash64` for smaller integers and dates. Several columns combine as for `xxHash64`. |
-| `rand()` | Each record's key hash, the value `KeyHashRouter` places by, spread over the shards by weight, as ClickHouse spreads its own `rand()` inserts. |
-
-A hash call takes at most 8 columns. A column name may be bare, in backticks
-or in double quotes. It must also be a name that a `ClickHouseRow` can use:
-letters, digits and underscores, not starting with a digit, or several such
-names joined by dots. The sink refuses a table sharded by any other column.
-`connect` refuses it when ClickHouse prints the name with an escape, as it does
-for a name that holds a backslash. `router()` refuses the rest, such as `a-b`,
-naming the column. Any other expression is refused at `connect`, naming the
-expression and the forms above. Function names are case-sensitive, as they are
-in ClickHouse.
-
-Each column the expression names must have a type the form takes:
-
-| Expression | Column types |
-|---|---|
-| `<column>` | `Int32`, `Int64`, `UInt8`, `UInt16`, `UInt32`, `UInt64` |
-| `intHash64(<column>)` | an integer of at most 64 bits, `Date`, `Date32`, `DateTime` |
-| `xxHash64`, `cityHash64` | any integer, `Date`, `Date32`, `DateTime`, `UUID`, `String`, `FixedString(N)` |
-
-`LowCardinality` of a type in the table is accepted wherever that type is. The
-sink refuses a key column of any other type, and it refuses a `Nullable` key
-column under every form.
-
-A bare `Int8` or `Int16` column is refused as well, although ClickHouse
-accepts it. ClickHouse places a negative value of these types on one shard and
-looks for it on another when it prunes, so a pruned read misses the row. Shard
-by `intHash64` of the column instead.
-
-A key column must be declared alike in the `Distributed` table and in the
-table the sink writes. The sink compares the two type strings, so a
-`Distributed` table that declares `String` over a local `LowCardinality(String)`
-is refused, though both hash the same bytes.
-
-## How the router reads the key
-
-The router reads each key column's value from the row's `Serialize` output, by
-the column's position in the row. A key field is serialized the way the sink's
-encoder writes it, and fields that are not keys are not serialized. Any field
-type that the encoder accepts for the column therefore works as a key, such as
-a newtype around a `u64`, a `uuid::Uuid` written through `serde::uuid`, or a
-`[u8; 16]` for a `FixedString(16)`. Under the Native format, a `FixedString(N)`
-key may also be a shorter string, which is padded with zero bytes as the
-encoder pads it.
-
-A record whose key the router cannot read goes to shard 0, because routing
-cannot fail. The encoder then handles the record as it would without the
-router:
-
-| The key | RowBinary | Native |
-|---|---|---|
-| A `serde` helper refuses its value, such as a date before 1970 for a `Date` column | a record-level error, handled by the sink's error policy | the pipeline stops |
-| A string longer than its `FixedString(N)` column | the pipeline stops at the first record, because RowBinary does not write a string field to a `FixedString` column | the pipeline stops |
-| A `Serialize` impl writes a width other than the column's | written as given | the pipeline stops |
-
-When a `Serialize` impl writes a key at a width its column does not take, the
-router logs a warning that names the table, the column, its type and both
-widths, and never the value. The warning is rate-limited. A string longer than
-its `FixedString(N)` column logs no warning, because the encoder reports it.
-
-A row serialized as a tuple, a tuple struct or a sequence is read by position
-as well. The Native encoder writes such a row. The RowBinary encoder refuses
-it at the first record. A newtype around a row struct is read as that struct,
-and both encoders write it.
-
-## Cluster macros
-
-A cluster argument such as `'{cluster}'` is stored in the table's definition
-unexpanded. The sink expands each `{name}` in it with `getMacro('name')` on the
-endpoint, so the cluster it reads is the one the server's `<macros>` names.
-A macro the server does not define is refused, naming the macro. A cluster
-argument holds at most 8 macros.
-
-ClickHouse 26.11 lets `getMacro` run only for an account that holds
-`SELECT ON system.macros`, and refuses it otherwise with `ACCESS_DENIED`. The
-sink's error then names the grant. Earlier releases need no grant.
-
-## Pruning: `optimize_skip_unused_shards`
-
-Once placement matches, prune reads by enabling the setting per query:
-
-```sql
-SELECT count()
-FROM analytics.order_lines_dist
-WHERE order_id = 42
-SETTINGS optimize_skip_unused_shards = 1;
-```
-
-Pruning fires **only** when all these preconditions hold:
-
-- The predicate is a literal `=` or `IN` (combined with `AND`/`OR`) over the
-  deterministic sharding key. **Ranges** (`>`, `BETWEEN`) and **query
-  parameters** (`{p:String}`) do **not** prune, because the optimizer can't
-  evaluate the sharding expression at planning time.
-- The sharding key is deterministic. `rand()` is not, so a table sharded by
-  `rand()` does not prune.
-
-To assert the query is prunable in a test or CI, add
-`force_optimize_skip_unused_shards = 2`, which makes ClickHouse **throw** if
-the optimizer could not engage.
-
-:::note
-`force_optimize_skip_unused_shards = 2` proves that the optimizer engaged. It
-does not prove that fewer shards were contacted. To prove a specific shard was
-skipped end to end, correlate each node's `system.query_log` by
-`initial_query_id` (with `SYSTEM FLUSH LOGS` on every node) and confirm the
-non-owning shard ran no subquery.
-:::
-
-## Weights
-
-The sink reads each shard's weight from `system.clusters`. A row goes to the
-shard whose interval holds the sharding expression's value modulo the sum of
-the weights, with the intervals consecutive in shard order. Shards of weight 1
-reduce this to the value modulo the shard count. A shard of weight 0 takes no
-rows, as in ClickHouse, and a cluster whose weights are all 0 is refused.
-
-Weights are ClickHouse's lever for adding capacity: a new or larger shard gets
-a higher `<weight>`, so it takes a larger share of new keys.
-
-ClickHouse reloads `remote_servers` without a restart. The sink reads the
-weights again while it runs, and a weight change fails the run (see
-[While the sink runs](#while-the-sink-runs)). The restart's `connect` reads
-the new weights, and the sink follows them from then on. Rows the sink wrote
-before the re-read that found the change followed the old weights. Each run's
-info line at `connect` records the weights it used.
+The pipeline does not start if one of these is not correct, with one exception:
 
 :::danger
-Changing weights, changing the sharding key, or adding/removing a shard
-**re-homes** keys to different shards, and rows already written do not
-move. Nothing merges across shards, so the old shard keeps its copies
-permanently (`ReplacingMergeTree` collapses within one shard's local
-table only), so unpruned queries through the `Distributed` table return
-both homes' rows, while *pruned* queries return only the new home's.
-Plan such a change as a migration: backfill or rebuild the moved keys'
-rows, or delete the old shard's copies. A plain restart with unchanged
-topology is the benign case, where replayed rows land on the same shard and
-dedup tokens and the collapse pattern apply as usual. See
-[Delivery guarantees](../../../02-concepts/02-delivery-guarantees.mdx).
+Spate cannot always check the order of the shards, for example when the servers
+of the cluster connect to each other through a virtual IP, NAT or a port
+mapping. If the order is wrong, queries that skip shards miss rows, and there is
+no error.
+
+At startup, the sink logs `checked the store's shard order`. If
+`unconfirmed_config_shards` in that line is not `none`, compare the order with
+`remote_servers` yourself. The numbers start at 0.
 :::
+
+## Sharding keys
+
+| Sharding key | Column types |
+|---|---|
+| `column` | `Int32`, `Int64`, `UInt8`, `UInt16`, `UInt32`, `UInt64` |
+| `intHash64(column)` | Integers of 64 bits or less, `Date`, `Date32`, `DateTime` |
+| `xxHash64(columns)`, `cityHash64(columns)` | All integers, `Date`, `Date32`, `DateTime`, `UUID`, `String`, `FixedString` |
+| `rand()` | None. Spate uses the key of the record, and queries cannot skip shards. |
+
+- A hash can have 8 columns or fewer.
+- `LowCardinality` of these types is supported. `Nullable` is not.
+- For an `Int8` or `Int16` column, use `intHash64(column)`.
+
+The pipeline does not start with any other sharding key.
+
+## Changes to the cluster
+
+The sink reads the `Distributed` table and the cluster again while it runs. The
+pipeline stops with an error if one of these changes:
+
+- The sharding key, or the type of one of its columns.
+- The weights, the number or the order of the shards.
+- The cluster or the local table that the `Distributed` table names.
+
+If a shard disappears from the cluster, the pipeline can continue for 5 minutes
+before it stops.
+
+Make `shards` in the store match the cluster, and restart the pipeline. It then
+uses the new sharding key and weights. No record is lost: the source reads each
+uncommitted record again.
+
+:::danger
+Rows that are already in ClickHouse stay on their old shard. After a change to
+the sharding key, or to the weights, the number or the order of the shards,
+queries that skip shards miss the rows that now belong to a different shard. If
+such a row is written again, other queries return both copies.
+`ReplacingMergeTree` does not remove them, because they are on different shards.
+
+Before you make such a change, plan how to move or delete the old rows.
+:::
+
+If the sink cannot do this check, `spate_sink_check_failing` is 1. The sink
+continues to write with the sharding key and weights that it read before.
+Examine the grants, the server in `endpoint` and the replicas.
+
+## Troubleshooting
+
+| Error or symptom | Cause | Solution |
+|---|---|---|
+| `which the router cannot reproduce` | Spate does not support the sharding key. | Use one of the [sharding keys](#sharding-keys) in the table. |
+| `on each shard, but the sink writes` | The `Distributed` table reads a different table or database. | Correct `table` in the sink, or the `Distributed` table. |
+| `shard(s) but cluster` | The store and the cluster have different numbers of shards. | Add or remove `shards` in the store. |
+| `answers that it is shard_num` | The store lists the shards in a different order. | Put `shards` in the order of `remote_servers`. |
+| `not found (or not visible to this user)` | The `Distributed` table is not on the server in `endpoint`, or a grant is missing. | Set `endpoint`, or see [Permissions](./README.mdx#permissions). |
+| `changed since the sink connected` | The table or the cluster changed while the pipeline ran. | See [Changes to the cluster](#changes-to-the-cluster). |
+| `a record's sharding key does not fit its column`, in the log | A custom `Serialize` writes a different size from the column type. With `format: rowbinary`, the row can go to the wrong shard. | Correct the type of the field. |
 
 ## Related
 
-- [Sink sharding](../../../02-concepts/05-sink-sharding.mdx) — the connector-
-  agnostic concept: shards, router tiers, hot shards, and why routing must be
-  deterministic.
-- [ClickHouse sink](./README.mdx) — the full config reference.
-- [Permissions](./README.mdx#permissions) — the grants the `distributed` block's
-  reads need.
-- [ADR-0006](../../../../adr/0006-per-shard-sink-workers.md) — the routing seam
-  and the two-tier router model.
-- [Tuning](./README.mdx#tuning) — sizing batches and
-  in-flight concurrency once the topology is set.
-- [Backpressure](../../../02-concepts/03-backpressure.mdx) — how one saturated
-  shard pauses the pipeline, which sharding by key can concentrate.
+- [ClickHouse sink](./README.mdx) — the other settings of the sink.
+- [Sink sharding](../../../02-concepts/05-sink-sharding.mdx) — how Spate gives
+  records to shards.

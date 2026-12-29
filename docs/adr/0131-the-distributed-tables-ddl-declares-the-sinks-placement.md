@@ -106,5 +106,7 @@ same read without pruning counted 1. Probe run by hand; no committed rig.
 - [ADR-0006](0006-per-shard-sink-workers.md) chose the routing seam the router
   plugs into.
 - [ClickHouse Distributed parity](../user/04-connectors/sinks/clickhouse/distributed-parity.mdx)
-  describes the `distributed` block, the expressions and types the router
-  reproduces, and the grants.
+  describes the `distributed` block and the expressions and types the router
+  reproduces, and
+  [Permissions](../user/04-connectors/sinks/clickhouse/README.mdx#permissions)
+  lists the grants.

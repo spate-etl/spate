@@ -90,12 +90,6 @@ mod tests {
         assert!(packages(&["README.md"]).contains("spate"));
     }
 
-    /// `cargo xtask public-deps` holds `spate-core` to INV-6's exceptions.
-    #[test]
-    fn the_invariants_cover_the_core() {
-        assert!(packages(&["docs/developer/invariants.md"]).contains("spate-core"));
-    }
-
     /// `spate-object-store` depends on `spate-json` only as a dev-dependency.
     #[test]
     fn a_dev_dependency_edge_reaches_its_dependent() {

@@ -1219,6 +1219,11 @@ impl KafkaSource {
                 return read_failure("reading a committed offset", &e);
             }
             match elem.offset() {
+                // INV-1 exemption: a partition with no commit starts at its
+                // end, so the group never reads the records already there.
+                // `latest` asks for this on a first start, and the broker
+                // reports an added partition or an expired commit the same
+                // way. Nothing counts the records.
                 Offset::Invalid => ends
                     .add_partition_offset(&self.config.topic, elem.partition(), Offset::End)
                     .map_err(fatal("build offset list"))?,
@@ -1355,6 +1360,7 @@ impl KafkaSource {
     ) -> Prepared {
         self.members[k].committed_at_assign.clear();
         let budget = lookup_until.saturating_duration_since(self.clock.now());
+        // INV-1 exemption: as for a lookup that fails, below.
         if budget.is_zero() {
             tracing::warn!(
                 consumer = k,
@@ -1368,6 +1374,11 @@ impl KafkaSource {
         let member = &mut self.members[k];
         let mut committed = match member.consumer.committed_offsets(tpl.clone(), budget) {
             Ok(committed) => committed,
+            // INV-1 exemption: librdkafka starts from the commit unchecked.
+            // It checks a start only on a seek with the commit's epoch, and
+            // the failed lookup returned no epoch to seek with. If the log
+            // was truncated below the commit, the records written since at
+            // the reused offsets are never read. Nothing counts them.
             Err(e) => {
                 tracing::warn!(
                     consumer = k,
@@ -1380,6 +1391,7 @@ impl KafkaSource {
         };
         let uncommitted = self.config.uncommitted_start().unwrap_or(Offset::Stored);
         for mut elem in committed.elements() {
+            // INV-1 exemption: as for a lookup that fails whole, above.
             if let Err(e) = elem.error() {
                 tracing::warn!(
                     consumer = k,

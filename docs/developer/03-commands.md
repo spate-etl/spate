@@ -40,7 +40,6 @@ A diff runs the full `ci` when it touches a manifest, `Cargo.lock`, or any file 
 So does any other file outside `crates/`, apart from Markdown, `docs/`, `website/`, and a few files that reach no Rust job, such as `.gitignore`, `LICENSE`, `.node-version` and the issue templates under `.github/`.
 So does a diff that git cannot produce.
 A change to the root `README.md` selects `spate`, which compiles it as a doctest.
-A change to `docs/developer/invariants.md` selects `spate-core`, because `cargo xtask public-deps` reads the exceptions INV-6 names.
 
 ## Verify every gate by its exit code
 
@@ -72,8 +71,8 @@ It does not reach bench support modules, because `cargo doc` never builds them.
 
 The `cargo xtask public-deps` command holds [INV-6](invariants.md#inv-6) on 0.x dependency types.
 It fails when `spate-core`'s public API names a 0.x crate, or when a public trait bound in any publishable library crate does.
-The exceptions are the names in backticks in INV-6's `Exceptions:` sentence.
-The command also fails on an exception that `spate-core` no longer uses.
+The exemptions are the `EXEMPT` list in [`public_deps.rs`](repo:xtask/src/checks/public_deps.rs).
+The command also fails on an exemption that `spate-core` no longer uses.
 It reads rustdoc's JSON, a format that changes between Rust releases, so it builds on the stable release pinned in [`toolchains/stable/`](repo:toolchains/stable/).
 
 The feature matrix runs as `cargo xtask hack`, which checks every feature alone and the feature-off combinations, type-checks every target, and runs the tests on default features.

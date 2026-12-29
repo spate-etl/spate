@@ -118,6 +118,9 @@ pub(crate) fn plan_start(
             Some(end) if offset > end && above_end_from_log_start => Start::Beginning,
             _ => Start::Validate,
         },
+        // INV-1 exemption: a commit with no epoch cannot be checked. If the
+        // log was truncated below it, the records written since at the reused
+        // offsets are never read. Nothing counts them.
         _ => Start::AsIs,
     }
 }
@@ -267,6 +270,10 @@ pub(crate) fn seek_starts(
         if refused(e.rdkafka_error_code()) {
             again.push((elem.topic().to_owned(), elem.partition()));
         } else {
+            // INV-1 exemption: the start is unchecked, as for a commit with
+            // no epoch in `plan_start`. Paused until a seek succeeds, the
+            // partition could stay unread for good. Nothing counts the
+            // records skipped.
             tracing::warn!(
                 topic = elem.topic(),
                 partition = elem.partition(),

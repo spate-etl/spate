@@ -72,7 +72,7 @@ pub(crate) enum Command {
     /// Rustdoc for every crate, warnings denied
     Doc,
 
-    /// No 0.x dependency type in a public API, outside INV-6's exceptions
+    /// No 0.x dependency type in a public API, outside INV-6's exemptions
     PublicDeps,
 
     /// Rustdoc as docs.rs builds it: per crate, on nightly

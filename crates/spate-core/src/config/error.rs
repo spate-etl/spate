@@ -39,8 +39,10 @@ pub enum ConfigError {
         /// the error is not attributable to a specific field).
         path: String,
         /// Underlying YAML/serde error, with any offending value removed. Its
-        /// message carries the position, and `location()` may be `None`. Its
-        /// type is `yaml_serde`'s error, an INV-6 exception.
+        /// message carries the position, and `location()` may be `None`.
+        ///
+        /// INV-6 exemption: the type is the error of `yaml_serde`, a 0.x
+        /// crate, for the reason [`YamlValue`](super::YamlValue) gives.
         #[source]
         source: serde_yaml::Error,
     },

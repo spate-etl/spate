@@ -1235,7 +1235,7 @@ mod latest_start {
     }
     /// Under `latest` a partition added to the topic starts at its end, and
     /// records written before the group first assigned it are skipped. Pins the
-    /// exception INV-1 records.
+    /// exemption from INV-1.
     #[test]
     #[ignore = "requires Docker"]
     fn a_partition_added_to_a_running_group_starts_at_its_end() {

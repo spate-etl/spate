@@ -655,11 +655,17 @@ impl Driver {
             (tpl.clone(), TopicPartitionList::new(), started)
         };
         let budget = self.budget(until);
+        // INV-1 exemption: as for a lookup that fails, below.
         if budget.is_zero() {
             return unread(tpl);
         }
         let mut committed = match self.consumer.committed_offsets(tpl.clone(), budget) {
             Ok(committed) => committed,
+            // INV-1 exemption: librdkafka starts from the commit unchecked.
+            // It checks a start only on a seek with the commit's epoch, and
+            // the failed lookup returned no epoch to seek with. If the log
+            // was truncated below the commit, the units written since at the
+            // reused offsets are never read. Nothing counts them.
             Err(e) => {
                 tracing::warn!(
                     error = %e,
@@ -669,6 +675,8 @@ impl Driver {
             }
         };
         for mut elem in committed.elements() {
+            // INV-1 exemption: a partition with an error here starts as for a
+            // lookup that fails whole, above.
             if let Some(start) =
                 crate::source::start_offset(elem.error(), elem.offset(), Offset::Beginning)
             {
@@ -1245,6 +1253,13 @@ pub(crate) fn retire_below_log_start(core: &Core) {
             if let Some(range) = tracker.skipped_below(&tp, log_start) {
                 skipped.push((tp.clone(), range));
             }
+            // INV-1 exemption: a unit that another worker held when retention
+            // deleted its message is passed here once a rebalance moves the
+            // partition. No worker can read the message again, and an offset
+            // that never commits holds a bounded job open. Counted in
+            // `spate_kafka_feed_offsets_skipped_total`. Outside a bounded
+            // job this does not run: the next delivery passes the offset, and
+            // nothing counts it.
             tracker.retire_below(&tp, log_start);
         }
     }

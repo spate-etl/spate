@@ -6,9 +6,9 @@ use super::*;
 const ROOT: u32 = 0;
 /// `foldhash::fast::FixedState`, from a 0.x crate.
 const FOLDHASH: u32 = 100;
-/// `metrics::handles::Counter`, from a 0.x crate INV-6 excuses.
+/// `metrics::handles::Counter`, from a 0.x crate INV-6 exempts.
 const METRICS: u32 = 101;
-/// `yaml_serde::value::Value`, the item INV-6 excuses.
+/// `yaml_serde::value::Value`, the item INV-6 exempts.
 const YAML_VALUE: u32 = 102;
 /// `yaml_serde::mapping::Mapping`, an item of the same crate it does not.
 const YAML_MAPPING: u32 = 103;
@@ -106,21 +106,23 @@ const MESSAGES: &str = r#"{"reason":"build-script-executed","package_id":"x"}
 {"reason":"build-finished","success":true}
 "#;
 
-/// The page `judged` reads its exceptions from.
-const PAGE: &str = "- <Anchor id=\"inv-6\" />**INV-6 — a rule.** Exceptions:\n  \
-                    `metrics` and `yaml_serde::Value`. The rest is prose.\n";
+/// The exemptions `judged` applies.
+const LISTED: [Exemption; 2] = [
+    Exemption::krate("metrics"),
+    Exemption::item("yaml_serde", "Value"),
+];
 
 fn read(doc: &Value) -> Result<BTreeSet<Reference>, String> {
     references_in(&doc.to_string(), &versions(MESSAGES).unwrap())
 }
 
-/// The problems with `doc` as the API of `name`. The exceptions no item uses
+/// The problems with `doc` as the API of `name`. The exemptions no item uses
 /// are left out, since most fixtures hold one item.
 fn judged(name: &str, doc: &Value) -> Vec<String> {
     let references = BTreeMap::from([(name.to_owned(), read(doc).unwrap())]);
-    judge(&references, &exceptions(PAGE).unwrap())
+    judge(&references, &LISTED)
         .into_iter()
-        .filter(|p| !p.starts_with("INV-6 excuses"))
+        .filter(|p| !p.starts_with("INV-6 exempts"))
         .collect()
 }
 
@@ -446,9 +448,9 @@ fn only_a_third_party_0x_crate_is_a_problem() {
     }
 }
 
-/// A crate name excuses the crate, and `crate::Item` that item alone.
+/// A crate name exempts the crate, and `crate::Item` that item alone.
 #[test]
-fn an_exception_covers_what_it_names() {
+fn an_exemption_covers_what_it_names() {
     let naming = |id| doc(&[1], &[(1, "f", function(typed(id), json!([]), json!([])))]);
     assert_eq!(judged(CORE, &naming(METRICS)), [""; 0]);
     assert_eq!(judged(CORE, &naming(YAML_VALUE)), [""; 0]);
@@ -461,10 +463,10 @@ fn an_exception_covers_what_it_names() {
     );
 }
 
-/// An exception the core no longer needs is a problem. A use in another crate
+/// An exemption the core no longer needs is a problem. A use in another crate
 /// does not keep it, and neither does a 1.x version of the crate.
 #[test]
-fn an_exception_the_core_does_not_use_is_a_problem() {
+fn an_exemption_the_core_does_not_use_is_a_problem() {
     let naming = |ids: &[u32]| {
         let outputs: Vec<Value> = ids.iter().map(|id| typed(*id)).collect();
         read(&doc(
@@ -477,23 +479,22 @@ fn an_exception_the_core_does_not_use_is_a_problem() {
         ))
         .unwrap()
     };
-    let listed = exceptions(PAGE).unwrap();
     let judge_with = |core: &[u32]| {
         judge(
             &BTreeMap::from([
                 (CORE.to_owned(), naming(core)),
                 ("spate-kafka".to_owned(), naming(&[METRICS])),
             ]),
-            &listed,
+            &LISTED,
         )
     };
     assert_eq!(judge_with(&[METRICS, YAML_VALUE]), [""; 0]);
-    let metrics = "INV-6 excuses `metrics`, and spate-core's public API names no such 0.x item";
+    let metrics = "INV-6 exempts `metrics`, and spate-core's public API names no such 0.x item";
     assert_eq!(judge_with(&[YAML_VALUE]), [metrics]);
     assert_eq!(judge_with(&[YAML_VALUE, METRICS_1]), [metrics]);
     assert_eq!(
         judge_with(&[METRICS]),
-        ["INV-6 excuses `yaml_serde::Value`, and spate-core's public API names no such 0.x item"]
+        ["INV-6 exempts `yaml_serde::Value`, and spate-core's public API names no such 0.x item"]
     );
 }
 
@@ -609,47 +610,6 @@ fn another_json_format_is_refused() {
                 .to_owned()
         )
     );
-}
-
-#[test]
-fn the_exceptions_are_the_code_spans_of_their_sentence() {
-    let names = |page: &str| -> Result<Vec<String>, String> {
-        Ok(exceptions(page)?.iter().map(Exception::name).collect())
-    };
-    let inv = |text: &str| format!("- <Anchor id=\"inv-6\" />{text}\n- <Anchor id=\"inv-7\" />");
-    assert_eq!(names(PAGE).unwrap(), ["metrics", "yaml_serde::Value"]);
-
-    let none = "INV-6 in docs/developer/invariants.md needs one `Exceptions:` sentence, which lists the \
-                excused names";
-    let elsewhere = format!("{} Exceptions: `metrics`.", inv("A rule."));
-    for page in [
-        inv("A rule."),
-        inv("Exceptions: `a`. Exceptions: `b`."),
-        elsewhere,
-    ] {
-        assert_eq!(names(&page).unwrap_err(), none, "{page}");
-    }
-    assert_eq!(
-        names(&inv("Exceptions: none. `metrics` is prose.")).unwrap_err(),
-        "the `Exceptions:` sentence of INV-6 in docs/developer/invariants.md names nothing in backticks"
-    );
-    for name in ["a::b::C", "a b", "a::", ""] {
-        assert_eq!(
-            names(&inv(&format!("Exceptions: `{name}`."))).unwrap_err(),
-            format!("INV-6 excuses `{name}`, which is neither `crate` nor `crate::Item`")
-        );
-    }
-    assert_eq!(
-        names("").unwrap_err(),
-        "docs/developer/invariants.md has no INV-6"
-    );
-}
-
-/// The committed page names at least one exception in the form this reads.
-#[test]
-fn the_committed_invariant_parses() {
-    let page = std::fs::read_to_string(crate::repo_root().unwrap().join(INVARIANTS)).unwrap();
-    assert!(!exceptions(&page).unwrap().is_empty());
 }
 
 /// The library crates are read, and the proc-macro crate and the unpublished

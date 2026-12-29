@@ -264,6 +264,10 @@ impl Refetch {
         let mut units = 0u64;
         for (offset, receipt) in below {
             due.remove(&offset);
+            // INV-1 exemption: the unit's offset is finished and the unit was
+            // never read. Retention deleted its message while it was parked,
+            // so no worker can read it. Counted in
+            // `spate_kafka_feed_offsets_skipped_total`.
             if skip(&mut st, tp, offset, receipt) {
                 units += 1;
             }

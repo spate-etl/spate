@@ -492,8 +492,8 @@ impl ComponentConfig {
     /// `spate-test` pipelines that skip YAML).
     ///
     /// `raw` is the opaque connector body as a [`YamlValue`](super::YamlValue)
-    /// (a `spate-core` re-export of `yaml_serde`'s `Value`, an INV-6
-    /// exception), passed through untouched as on the YAML path.
+    /// (a `spate-core` re-export of `yaml_serde`'s `Value`), passed through
+    /// untouched as on the YAML path.
     pub fn new(component_type: impl Into<String>, raw: super::YamlValue) -> Self {
         ComponentConfig {
             component_type: component_type.into(),

@@ -661,8 +661,9 @@ impl Driver {
         }
         let mut committed = match self.consumer.committed_offsets(tpl.clone(), budget) {
             Ok(committed) => committed,
-            // INV-1 exemption: librdkafka starts from the commit without
-            // checking its epoch, because the epoch was not read. If the log
+            // INV-1 exemption: librdkafka starts from the commit unchecked.
+            // It checks a start only on a seek with the commit's epoch, and
+            // the failed lookup returned no epoch to seek with. If the log
             // was truncated below the commit, the units written since at the
             // reused offsets are never read. Nothing counts them.
             Err(e) => {
@@ -674,6 +675,8 @@ impl Driver {
             }
         };
         for mut elem in committed.elements() {
+            // INV-1 exemption: a partition with an error here starts as for a
+            // lookup that fails whole, above.
             if let Some(start) =
                 crate::source::start_offset(elem.error(), elem.offset(), Offset::Beginning)
             {

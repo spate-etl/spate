@@ -106,8 +106,8 @@ pub(crate) use source::SourceOp;
 // handle types are part of this crate's public surface. A connector storing
 // a [`Meter`]-minted handle in its own struct names them without taking a
 // direct `metrics` dependency, keeping one facade version across the tree.
-// INV-6 exemption: `metrics` is a 0.x crate, and its handles are the API a
-// connector records through (ADR-0008).
+/// INV-6 exemption: `metrics` is a 0.x crate, and its handles are the API a
+/// connector records through.
 pub use metrics::{Counter, Gauge, Histogram, SharedString};
 
 use crate::task::{self, TaskHandle};

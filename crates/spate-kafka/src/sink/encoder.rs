@@ -10,6 +10,7 @@
 //! [`BytesPassthrough`](spate_core::deser::BytesPassthrough) or the JSON
 //! encoder `spate_json::JsonFormat::encoder` hands out.
 
+use crate::sink::config::default_max_message_bytes;
 use crate::sink::frame;
 use bytes::BytesMut;
 use spate_core::deser::RecFamily;
@@ -18,10 +19,6 @@ use spate_core::record::Record;
 use spate_core::sink::{ChunkEncoder, PayloadEncoder};
 use std::fmt;
 use std::marker::PhantomData;
-
-/// librdkafka's `message.max.bytes` default (1,000,000 bytes, not 1 MiB),
-/// the default basis for the encode-time size guard.
-pub(crate) const DEFAULT_MAX_MESSAGE_BYTES: usize = 1_000_000;
 
 /// One Kafka message under assembly: the accumulator a [`MessageEncoder`]
 /// fills per record. Reused across records: internal buffers are cleared,
@@ -205,7 +202,7 @@ impl<F: RecFamily, M: MessageEncoder<F>> KafkaEncoder<F, M> {
     pub fn new(inner: M) -> Self {
         KafkaEncoder {
             inner,
-            max_message_bytes: DEFAULT_MAX_MESSAGE_BYTES,
+            max_message_bytes: default_max_message_bytes().as_u64() as usize,
             scratch: KafkaMessage::default(),
             _family: PhantomData,
         }
@@ -669,6 +666,19 @@ mod tests {
         assert!(
             err.reason().contains("message.max.bytes"),
             "actionable: {err}"
+        );
+    }
+
+    #[test]
+    fn an_encoder_with_no_limit_set_takes_messages_up_to_1_000_000_bytes() {
+        let encode = |bytes: usize| {
+            KafkaEncoder::new(KafkaFormatEncoder::new(BytesPassthrough))
+                .encode(&record(vec![0u8; bytes]), &mut BytesMut::new())
+        };
+        encode(1_000_000).expect("the limit passes");
+        assert_eq!(
+            encode(1_000_001).unwrap_err().class(),
+            ErrorClass::RecordLevel
         );
     }
 

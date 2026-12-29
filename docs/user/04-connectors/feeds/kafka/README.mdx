@@ -4,6 +4,7 @@ description: "The Kafka feed shares work units between workers through Kafka top
 
 # Kafka feed
 
+import FeedOptions from '../../../../_options/KafkaFeedConfig.mdx';
 import KafkaAuthentication from '../../_shared/kafka/authentication.mdx';
 
 The Kafka feed gives each worker of a pipeline
@@ -36,17 +37,7 @@ complete program.
 
 These keys go under `feed.kafka`:
 
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `group_id` | string | `required` | The consumer group that every worker joins. |
-| `topic` | string | `required` | The work topic, which holds the units to read. |
-| `retry_topic` | string | `required` | The topic for units that failed and that a worker reads again. |
-| `dead_letter_topic` | string | `required` | The topic for units that reached `attempt_cap`. No worker reads it. |
-| `attempt_topic` | string | `required` | The topic that records how many times each unit was read. |
-| `delivery_timeout` | duration | `30s` | How long the feed waits for the brokers to confirm a write, before it writes again. |
-| `misplaced_partition_timeout` | duration | `60s` | How long a partition can be read from or written to a broker that is not its leader before the pipeline fails. `0s` turns off the check. If the brokers send reads to followers, set `client.rack` or `0s`. |
-| `statistics_interval` | duration | `5s` | The time between metric updates. `0s` turns off the metrics with a `client` label and the `misplaced_partition_timeout` check. |
-| `rdkafka` | string map | `{}` | Client properties for this feed. See [Client properties](#client-properties). |
+<FeedOptions />
 
 Two keys that every feed has go beside `kafka:`. `units_held` sets how many
 units a worker reads at the same time, and `attempt_cap` sets how many times a

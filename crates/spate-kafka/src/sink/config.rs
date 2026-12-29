@@ -36,9 +36,7 @@ use crate::client::{
     check_topic_name,
 };
 use crate::sink::context::{SinkContext, SinkHooks};
-use crate::sink::encoder::{
-    DEFAULT_MAX_MESSAGE_BYTES, KafkaEncoder, KafkaFormatEncoder, MessageEncoder,
-};
+use crate::sink::encoder::{KafkaEncoder, KafkaFormatEncoder, MessageEncoder};
 use crate::sink::writer::{DELIVERY_GRACE, KafkaEndpoint, KafkaWriter};
 use bytesize::ByteSize;
 use rdkafka::producer::ThreadedProducer;
@@ -143,8 +141,10 @@ fn default_delivery_timeout() -> Duration {
     Duration::from_secs(30)
 }
 
-fn default_max_message_bytes() -> ByteSize {
-    ByteSize(DEFAULT_MAX_MESSAGE_BYTES as u64)
+/// The message size limit of a sink that sets none.
+pub(crate) fn default_max_message_bytes() -> ByteSize {
+    // librdkafka's own default for `message.max.bytes`, 1,000,000 bytes.
+    ByteSize::mb(1)
 }
 
 fn default_statistics_interval() -> Duration {
@@ -191,57 +191,31 @@ impl KafkaCompression {
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct KafkaSinkConfig {
-    /// The topic to produce to. [`validate`](Self::validate) refuses a name
-    /// Apache Kafka and Redpanda refuse: over 249 characters, `.` or `..`, or
-    /// holding anything but ASCII letters, digits, `.`, `_` and `-`. One topic
-    /// per sink instance: multi-topic fan-out is the
-    /// chain's `split` terminal with one sink per topic.
+    /// The topic to write to.
     pub topic: String,
-    /// Framework shards (worker parallelism). All shards share the single
-    /// underlying producer, so raising this adds concurrent writers contending
-    /// on that one client rather than producer parallelism. Keep the default of 1;
-    /// the lever for producer throughput is batch size (see the Kafka sink
-    /// benchmark).
+    /// The number of sink workers, at least 1. Keep it at 1, because all workers
+    /// share one producer, and more workers make the sink slower.
     #[serde(default = "default_shards")]
     pub shards: usize,
-    /// librdkafka `delivery.timeout.ms`, and the bound on how long a batch
-    /// write awaits its delivery reports before failing. The failure is
-    /// retryable unless a broker rejected the connection with a SASL or TLS
-    /// failure at most `delivery_timeout` + 35s + `reconnect.backoff.max.ms`
-    /// earlier. Whole milliseconds, from `1ms` to `i32::MAX` milliseconds
-    /// (about 24.8 days), and above `linger.ms` when either `rdkafka` map
-    /// sets it.
+    /// How long the sink waits for the brokers to confirm a message. The batch
+    /// then fails, and the sink writes it again. The value must be at least `1ms`
+    /// and longer than `linger.ms`.
     #[serde(with = "humantime_serde", default = "default_delivery_timeout")]
     pub delivery_timeout: Duration,
-    /// Per-message size limit (key + payload + headers), enforced at encode
-    /// time as a record-level error (Skip/Fail policy) and applied to the
-    /// producer as `message.max.bytes`. Keep aligned with the topic/broker
-    /// limit.
+    /// The largest message to write, with its key and headers. The sink does not
+    /// write a larger record. See
+    /// [Large records](https://spate.kainth.dev/docs/user/connectors/sinks/kafka#large-records).
     #[serde(default = "default_max_message_bytes")]
     pub max_message_bytes: ByteSize,
-    /// librdkafka statistics emission interval, feeding the connector's
-    /// `spate_kafka_sink_*` families. Zero disables statistics and those
-    /// families with it. librdkafka reads the value in whole milliseconds up
-    /// to 24h, so [`validate`](Self::validate) refuses a non-zero value under
-    /// 1ms or above 24h.
+    /// The time between metric updates, from `1ms` to `24h`. `0s` turns off the
+    /// `spate_kafka_sink_*` metrics.
     #[serde(with = "humantime_serde", default = "default_statistics_interval")]
     pub statistics_interval: Duration,
-    /// Producer compression codec (librdkafka `compression.codec`).
+    /// The compression of the messages.
     #[serde(default)]
     pub compression: Option<KafkaCompression>,
-    /// Raw librdkafka producer properties, applied after the store's
-    /// `rdkafka` and verbatim after validation. Every rule below reads this
-    /// map and the store's as one. Sink-owned properties (see
-    /// [`KafkaSinkConfig`] docs and the connector guide) are rejected, and so
-    /// are connection properties (`security.protocol`, `ssl.*`, `sasl.*`,
-    /// `enable.ssl.*`, `enable.sasl.*`, `https.ca.*`), which go in the store,
-    /// and any property the store's `rdkafka` also sets. Batching knobs like
-    /// `linger.ms` and `batch.num.messages` may be tuned here. With the `tls`
-    /// feature and vendored OpenSSL, when neither map names
-    /// `ssl.ca.location` or `ssl.ca.pem` and the store sets no
-    /// `tls.root_ca`, the producers get `ssl.ca.location: probe` unless
-    /// `SSL_CERT_FILE` or `SSL_CERT_DIR` is set; a build linked against the
-    /// system OpenSSL keeps librdkafka's native CA default.
+    /// Client properties for this sink. See
+    /// [Client properties](https://spate.kainth.dev/docs/user/connectors/sinks/kafka#client-properties).
     #[serde(default)]
     pub rdkafka: BTreeMap<String, String>,
     /// The store's `rdkafka` with this one merged over it, which `resolve`

@@ -229,26 +229,8 @@ fn default_statistics_interval() -> Duration {
     Duration::from_secs(5)
 }
 
-/// The keys under `feed: { kafka: … }`, as written.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Body {
-    group_id: String,
-    topic: String,
-    retry_topic: String,
-    dead_letter_topic: String,
-    attempt_topic: String,
-    #[serde(with = "humantime_serde", default = "default_delivery_timeout")]
-    delivery_timeout: Duration,
-    #[serde(with = "humantime_serde", default = "default_statistics_interval")]
-    statistics_interval: Duration,
-    #[serde(
-        with = "humantime_serde",
-        default = "crate::config::default_misplaced_partition_timeout"
-    )]
-    misplaced_partition_timeout: Duration,
-    #[serde(default)]
-    rdkafka: BTreeMap<String, String>,
+fn default_attempt_cap() -> NonZeroU32 {
+    spate_core::feed::DEFAULT_ATTEMPT_CAP
 }
 
 /// The keys under `feed: { kafka: … }`, with the section's `attempt_cap`:
@@ -274,66 +256,47 @@ struct Body {
 /// config.validate()?;
 /// # Ok::<(), spate_core::config::ConfigError>(())
 /// ```
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct KafkaFeedConfig {
-    /// The consumer group every worker of the feed joins.
+    /// The consumer group that every worker joins.
     pub group_id: String,
-    /// The work topic: where a publish writes a unit.
+    /// The work topic, which holds the units to read.
     pub topic: String,
-    /// Where a unit failed below the attempt cap is written again. Differs
-    /// from `topic`.
+    /// The topic for units that failed and that a worker reads again.
     pub retry_topic: String,
-    /// Where a unit goes at the attempt cap, or a message that names no unit.
-    /// Differs from `topic` and `retry_topic`.
+    /// The topic for units that reached `attempt_cap`. No worker reads it.
     pub dead_letter_topic: String,
-    /// The compacted topic each unit's attempt is recorded on before it is
-    /// read. Differs from the other three topics.
+    /// The topic that records how many times each unit was read.
     pub attempt_topic: String,
-    /// The bound on every write's wait for its delivery report, the attempt
-    /// and tombstone writes beside the retry and dead-letter ones, and the
-    /// producer's `message.timeout.ms`. It also bounds how long one gate pass
-    /// waits for the attempt follower, which can run up to 2 s past it. A pass
-    /// reads a lagging attempt partition, and each one with parked units,
-    /// outside that bound. Defaults to 30 s.
+    /// How long the feed waits for the brokers to confirm a write, before it
+    /// writes again. The value must be at least `1ms`.
+    #[serde(with = "humantime_serde", default = "default_delivery_timeout")]
     pub delivery_timeout: Duration,
-    /// librdkafka's statistics interval. Zero disables statistics, and the
-    /// check behind
-    /// [`misplaced_partition_timeout`](Self::misplaced_partition_timeout) with
-    /// them. Defaults to 5 s.
-    pub statistics_interval: Duration,
-    /// How long a partition may be read from or written through a broker
-    /// other than its leader before the feed stops on a Fatal error, which
-    /// names the partition and both brokers. librdkafka can leave a partition
-    /// there after a leader move, and does not move it back.
-    ///
-    /// It is read from the statistics snapshots, so it needs
-    /// `statistics_interval` above zero, and the error also waits for three
-    /// consecutive snapshots that show it. When the store's or the feed's
-    /// `rdkafka` sets a non-empty `client.rack`, the check is off for the
-    /// clients that read, since fetching from a follower is then expected. It
-    /// stays on for the producer, which writes only to a leader. Zero disables
-    /// it. Defaults to 60 s.
+    /// How long a partition can be read from or written to a broker that is not
+    /// its leader before the pipeline fails. `0s` turns off the check. If the
+    /// brokers send reads to followers, set `client.rack` or `0s`.
+    #[serde(
+        with = "humantime_serde",
+        default = "crate::config::default_misplaced_partition_timeout"
+    )]
     pub misplaced_partition_timeout: Duration,
-    /// Raw librdkafka properties for every feed client, applied after the
-    /// store's `rdkafka`. Connection properties (`security.protocol`,
-    /// `ssl.*`, `sasl.*`, `enable.ssl.*`, `enable.sasl.*`, `https.ca.*`) go in
-    /// the store, and a property the store's `rdkafka` also sets is refused.
-    ///
-    /// Each client sends a `client.id` of its own unless either map sets one.
-    /// A set value is the identity of every feed client, so a broker quota on
-    /// it covers them all.
-    ///
-    /// The feed leaves `check.crcs` at librdkafka's default, which is off. A
-    /// batch with bytes that changed after its checksum was computed is then
-    /// delivered as read. With `check.crcs: "true"` such a batch stops the
-    /// feed, which stops at it again after a restart.
+    /// The time between metric updates, from `1ms` to `24h`. `0s` turns off the
+    /// metrics with a `client` label and the `misplaced_partition_timeout` check.
+    #[serde(with = "humantime_serde", default = "default_statistics_interval")]
+    pub statistics_interval: Duration,
+    /// Client properties for this feed. See
+    /// [Client properties](https://spate.kainth.dev/docs/user/connectors/feeds/kafka#client-properties).
+    #[serde(default)]
     pub rdkafka: BTreeMap<String, String>,
     /// The attempt at which a unit moves to the dead-letter topic: a unit
     /// failed on this attempt or later, or a unit whose recorded attempts
     /// have reached it, unread. [`from_section`](Self::from_section) reads it
     /// from `feed.attempt_cap`, beside `kafka:`. Defaults to
-    /// [`DEFAULT_ATTEMPT_CAP`](spate_core::feed::DEFAULT_ATTEMPT_CAP).
+    /// [`DEFAULT_ATTEMPT_CAP`](spate_core::feed::DEFAULT_ATTEMPT_CAP). If you
+    /// decode this type without `from_section`, it holds that default.
+    #[serde(skip, default = "default_attempt_cap")]
     pub attempt_cap: NonZeroU32,
 }
 
@@ -348,8 +311,8 @@ impl std::fmt::Debug for KafkaFeedConfig {
             dead_letter_topic,
             attempt_topic,
             delivery_timeout,
-            statistics_interval,
             misplaced_partition_timeout,
+            statistics_interval,
             rdkafka,
             attempt_cap,
         } = self;
@@ -360,8 +323,8 @@ impl std::fmt::Debug for KafkaFeedConfig {
             .field("dead_letter_topic", dead_letter_topic)
             .field("attempt_topic", attempt_topic)
             .field("delivery_timeout", delivery_timeout)
-            .field("statistics_interval", statistics_interval)
             .field("misplaced_partition_timeout", misplaced_partition_timeout)
+            .field("statistics_interval", statistics_interval)
             .field("rdkafka", &redact::map(rdkafka.keys()))
             .field("attempt_cap", attempt_cap)
             .finish()
@@ -389,10 +352,10 @@ impl KafkaFeedConfig {
             dead_letter_topic: dead_letter_topic.into(),
             attempt_topic: attempt_topic.into(),
             delivery_timeout: default_delivery_timeout(),
-            statistics_interval: default_statistics_interval(),
             misplaced_partition_timeout: crate::config::default_misplaced_partition_timeout(),
+            statistics_interval: default_statistics_interval(),
             rdkafka: BTreeMap::new(),
-            attempt_cap: spate_core::feed::DEFAULT_ATTEMPT_CAP,
+            attempt_cap: default_attempt_cap(),
         }
     }
 
@@ -408,19 +371,8 @@ impl KafkaFeedConfig {
     /// an unknown key or a value of the wrong type, and for a body
     /// [`validate`](Self::validate) refuses.
     pub fn from_section(section: &FeedSection) -> Result<KafkaFeedConfig, ConfigError> {
-        let body: Body = section.backend_body(COMPONENT_TYPE)?;
-        let config = KafkaFeedConfig {
-            group_id: body.group_id,
-            topic: body.topic,
-            retry_topic: body.retry_topic,
-            dead_letter_topic: body.dead_letter_topic,
-            attempt_topic: body.attempt_topic,
-            delivery_timeout: body.delivery_timeout,
-            statistics_interval: body.statistics_interval,
-            misplaced_partition_timeout: body.misplaced_partition_timeout,
-            rdkafka: body.rdkafka,
-            attempt_cap: section.attempt_cap_or_default(),
-        };
+        let mut config: KafkaFeedConfig = section.backend_body(COMPONENT_TYPE)?;
+        config.attempt_cap = section.attempt_cap_or_default();
         config.validate()?;
         Ok(config)
     }
@@ -965,8 +917,18 @@ mod tests {
             err,
             "feed.kafka.attempt_cap: unknown field `attempt_cap`, expected one of `group_id`, \
              `topic`, `retry_topic`, `dead_letter_topic`, `attempt_topic`, `delivery_timeout`, \
-             `statistics_interval`, `misplaced_partition_timeout`, `rdkafka`"
+             `misplaced_partition_timeout`, `statistics_interval`, `rdkafka`"
         );
+    }
+
+    /// The key is not in the `kafka:` body, so a config that is decoded without
+    /// its section holds the default.
+    #[test]
+    fn a_config_decoded_without_its_section_holds_the_default_attempt_cap() {
+        let decoded: KafkaFeedConfig = section(&format!("attempt_cap: 3\n{MINIMAL}"))
+            .backend_body(COMPONENT_TYPE)
+            .unwrap();
+        assert_eq!(decoded, parse(MINIMAL).unwrap());
     }
 
     /// Each of the four topics is refused at its own key when the brokers

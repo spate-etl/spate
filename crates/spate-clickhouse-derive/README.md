@@ -85,5 +85,5 @@ The attribute goes on the struct, and `crate` is its only key.
 - [ClickHouse column types](https://spate.kainth.dev/docs/user/connectors/sinks/clickhouse/column-types)
   — the column types each format writes, including `Nested` columns named with
   `#[serde(rename)]`.
-- [Schema validation](https://spate.kainth.dev/docs/user/connectors/sinks/clickhouse/schema-validation)
+- [Checks](https://spate.kainth.dev/docs/user/connectors/sinks/clickhouse#checks)
   — the three checks that hold the row struct to the table.

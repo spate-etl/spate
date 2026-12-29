@@ -116,7 +116,7 @@ per block and produce fewer partial-state parts (less merge pressure, fewer
 `batch.max_bytes: 128MiB`, `batch.linger: 1s`) are already large and suit this
 well; raise them, not lower, if the target accumulates too many parts. For
 finer control the server-side `max_insert_block_size` is reachable through the
-sink's `settings` map. See [performance tuning](./performance-tuning.mdx).
+sink's `settings` map. See [Tuning](./README.mdx#tuning).
 
 ## Why not precompute states in the client?
 
@@ -138,9 +138,9 @@ and the function qualifies.
 ## Related
 
 - [ClickHouse sink](./README.mdx) — the full sink configuration and the
-  [dedup-window warning](./README.mdx#deduplication-tokens-and-the-window-warning).
+  [deduplication window](./README.mdx#deduplication-window).
 - [ClickHouse column types](./column-types.mdx) — where
   `AggregateFunction` and `SimpleAggregateFunction` sit for each wire format.
-- [Performance tuning](./performance-tuning.mdx) — batch/block sizing.
-- [Schema validation](./schema-validation.mdx) — the fetch that
+- [Tuning](./README.mdx#tuning) — batch/block sizing.
+- [Checks](./README.mdx#checks) — the fetch that
   powers the guardrail.

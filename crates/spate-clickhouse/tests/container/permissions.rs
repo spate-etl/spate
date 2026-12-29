@@ -1,12 +1,12 @@
 // ---- what the sink's account actually needs ------------------------------------
 //
-// The permissions page tells an operator which grants to hand the writer, and
-// a claim there that is too generous costs a real deployment a grant it did
-// not need. `system.columns` is row-filtered by what the user can already see,
+// The Permissions section of the ClickHouse sink page tells an operator which
+// grants to hand the writer, and a claim there that is too generous costs a
+// real deployment a grant it did not need. `system.columns` is row-filtered by what the user can already see,
 // so `INSERT` on the target table is enough to introspect it. `system.tables`
 // is filtered the same way, and `SHOW COLUMNS` on a `Distributed` table lets
 // the sink's `distributed` block read its definition and columns. This holds
-// that page to what a server does.
+// that section to what a server does.
 
 use super::*;
 

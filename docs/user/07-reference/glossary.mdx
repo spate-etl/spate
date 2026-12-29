@@ -107,7 +107,7 @@ replayed data carries new tokens
 ([Delivery guarantees](../02-concepts/02-delivery-guarantees.mdx)).
 
 *Connector mapping:*
-[ClickHouse sink](../04-connectors/sinks/clickhouse/README.mdx#deduplication-tokens-and-the-window-warning)
+[ClickHouse sink](../04-connectors/sinks/clickhouse/README.mdx#deduplication-window)
 — honored, but silently inert without a server-side dedup window ·
 [Kafka sink](../04-connectors/sinks/kafka/README.mdx#delivery)
 — unused; there is no destination-side dedup window to hand it to.

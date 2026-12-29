@@ -104,7 +104,6 @@ use spate::kafka::KafkaSource;
 use spate::prelude::*;
 use std::path::Path;
 
-// ANCHOR: record
 /// One Kafka datum: a placed order, whose nested line array is exploded
 /// downstream by `flat_map`. The writer schema carries the order's customer
 /// and region too; a target type declares the fields it reads and the rest are
@@ -143,7 +142,6 @@ struct OrderLineRow {
     qty: u32,
     unit_cents: u32,
 }
-// ANCHOR_END: record
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Constructor owns init: logs, the metrics exporter (installed before any
@@ -179,9 +177,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // not a field of `OrderLineRow`.
     let router = sink.router::<Owned<OrderLineRow>>()?;
     // ANCHOR_END: router
-    // ANCHOR: encoder
     let encoder = sink.encoder::<Owned<OrderLineRow>>();
-    // ANCHOR_END: encoder
 
     // ── The chain, and run ──────────────────────────────────────────────
     // `flat_map` explodes each order's line array into one row per line;

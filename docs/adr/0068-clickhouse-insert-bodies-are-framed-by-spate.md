@@ -229,5 +229,5 @@ rows per second.
   pipeline threads and identical bytes on retry.
 - [ADR-0067](0067-a-sink-codes-each-sealed-chunk-on-the-pipeline-thread.md) —
   the frame codec hook this sink uses.
-- [ClickHouse performance tuning](../user/04-connectors/sinks/clickhouse/performance-tuning.mdx#compression)
+- [ClickHouse performance tuning](../user/04-connectors/sinks/clickhouse/README.mdx#tuning)
   — what compression costs and where.

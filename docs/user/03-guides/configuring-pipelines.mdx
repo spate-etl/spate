@@ -212,7 +212,7 @@ A connector that takes a store says so on its page, with the kind it reads,
 as the [S3 source](../04-connectors/sources/s3/README.mdx#store-settings), the
 [Kafka source](../04-connectors/sources/kafka/README.mdx#store-settings), the
 [SQS feed](../04-connectors/feeds/sqs/README.mdx#store-settings), the
-[ClickHouse sink](../04-connectors/sinks/clickhouse/README.mdx#the-clickhouse-store)
+[ClickHouse sink](../04-connectors/sinks/clickhouse/README.mdx#store-settings)
 and the
 [Avro format](../04-connectors/formats/avro/README.mdx#the-schema_registry-store)
 do.
@@ -337,8 +337,8 @@ historical label `component="sink"`). The precise rules (reserved names, label
 equivalence) are tabulated in the
 [configuration reference](../07-reference/configuration.mdx#sinks). See
 [multi-sink split](../02-concepts/06-multi-sink.mdx) for the routing DSL and
-[ClickHouse multi-table](../04-connectors/sinks/clickhouse/multi-table.mdx) for
-the connector end-to-end.
+[the ClickHouse sink](../04-connectors/sinks/clickhouse/README.mdx#several-tables)
+for an example.
 
 ## Building a config in code
 

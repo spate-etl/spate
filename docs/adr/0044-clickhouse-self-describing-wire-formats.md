@@ -146,7 +146,7 @@ Native cases rise 0.09% to 0.44%, which is the first-record type check that
   `validate_schema: off` still needs the column list and still must issue no
   queries"; that sentence stops applying here, since there is no mode that
   issues no queries and the fetch moves into `with_row`.
-- [Schema validation](../user/04-connectors/sinks/clickhouse/schema-validation.mdx)
+- [Schema validation](../user/04-connectors/sinks/clickhouse/README.mdx#checks)
   — the three checks and when each runs.
-- [Permissions](../user/04-connectors/sinks/clickhouse/permissions.mdx)
+- [Permissions](../user/04-connectors/sinks/clickhouse/README.mdx#permissions)
   — the grant the `system.columns` read does not need.

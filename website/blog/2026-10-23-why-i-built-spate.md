@@ -94,7 +94,7 @@ encodes columnar blocks on the pipeline threads, which scale with the client
 machine, and ClickHouse receives them ready to write. On a development laptop
 against an idle, single-threaded ClickHouse 25.6 server, that cut server CPU end
 to end by 70%, at about twice the encode CPU per row on the client. The [Native
-format page](/docs/user/connectors/sinks/clickhouse/native-format) has the
+format page](https://github.com/spate-etl/spate/blob/724439ff426354e629d28de560197f116bd7b9d7/docs/user/04-connectors/sinks/clickhouse/native-format.mdx) has the
 measurement and when the trade pays.
 
 ## Compression on the pipeline threads

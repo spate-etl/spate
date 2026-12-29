@@ -147,10 +147,8 @@ reads either as a login whatever its case, and the store's `username` and
 `password` are the sink's one login. A replica that refuses `deduplicate_insert = 'enable'`, such as a server
 older than ClickHouse 26.2, fails the sink's startup.
 
-[Deduplication tokens and the window warning](https://spate.kainth.dev/docs/user/connectors/sinks/clickhouse#deduplication-tokens-and-the-window-warning)
-and
-[Replica rotation and the circuit breaker](https://spate.kainth.dev/docs/user/connectors/sinks/clickhouse#replica-rotation-and-the-circuit-breaker)
-cover the mechanism.
+[Delivery](https://spate.kainth.dev/docs/user/connectors/sinks/clickhouse#delivery)
+says when a row can repeat or be lost, and what to set.
 
 ## Column contract
 
@@ -178,8 +176,8 @@ Three checks hold the struct to the table:
   inside a `None` or an empty array or map is compared on the first record that
   has a value there. A mismatch is fatal before that row is sent.
 
-[Schema validation](https://spate.kainth.dev/docs/user/connectors/sinks/clickhouse/schema-validation)
-walks through the three checks, and
+[Columns](https://spate.kainth.dev/docs/user/connectors/sinks/clickhouse#columns)
+says what each check finds, and
 [ClickHouse column types](https://spate.kainth.dev/docs/user/connectors/sinks/clickhouse/column-types)
 lists the column types each format writes.
 
@@ -193,7 +191,7 @@ lists the column types each format writes.
   relies on replication for the rest. A batch acknowledged by a replica that is
   lost before the part replicates is lost. `insert_quorum` in `settings`
   requires more replicas. See
-  [Durability and replica loss](https://spate.kainth.dev/docs/user/connectors/sinks/clickhouse#durability-and-replica-loss).
+  [Loss of a replica](https://spate.kainth.dev/docs/user/connectors/sinks/clickhouse#loss-of-a-replica).
 
 ## Metrics
 
@@ -213,11 +211,11 @@ says which ones to watch.
 - [API documentation on docs.rs](https://docs.rs/spate-clickhouse) — the
   configuration types, the sink's encoder, the writer and the RowBinary type
   mapping.
-- [Native format](https://spate.kainth.dev/docs/user/connectors/sinks/clickhouse/native-format)
+- [Native format](https://spate.kainth.dev/docs/user/connectors/sinks/clickhouse#native-format)
   — when the columnar format pays for its client CPU.
-- [Multi-table split](https://spate.kainth.dev/docs/user/connectors/sinks/clickhouse/multi-table)
+- [Several tables](https://spate.kainth.dev/docs/user/connectors/sinks/clickhouse#several-tables)
   — one table per record kind from one pipeline.
-- [Performance tuning](https://spate.kainth.dev/docs/user/connectors/sinks/clickhouse/performance-tuning)
+- [Tuning](https://spate.kainth.dev/docs/user/connectors/sinks/clickhouse#tuning)
   — batch size, writer parallelism and compression.
 - [`kafka_avro_to_clickhouse.rs`](https://github.com/spate-etl/spate/blob/main/crates/spate/examples/kafka_avro_to_clickhouse.rs)
   — an Avro order stream from Kafka into ClickHouse.

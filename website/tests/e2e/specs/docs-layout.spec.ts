@@ -91,7 +91,6 @@ test.describe('phone menu', () => {
     const back = page.locator('.navbar-sidebar__back');
     await expect(back).toHaveCSS('color', 'rgb(23, 24, 28)');
     await expect(back).toHaveCSS('background-color', 'rgb(241, 241, 239)');
-    // The menu slides in, so this polls until it is over the search box.
     await expect
       .poll(
         () =>
@@ -126,7 +125,7 @@ test.describe('header with the wordmark', () => {
       await gotoRoute(page, 'deliveryGuarantees', colorMode);
       const search = page.locator('.navbar__search-input');
       await search.focus();
-      // The box widens over a transition, from 46px to 144px.
+      // The box widens on focus, from 46px to 144px.
       await expect.poll(async () => (await box(search)).width).toBeGreaterThan(143);
 
       const wordmark = page.locator('.navbar .navbar__logo img:visible').first();
@@ -156,7 +155,6 @@ test.describe('header with the wordmark', () => {
     await gotoRoute(page, 'deliveryGuarantees', colorMode);
     await page.getByRole('button', {name: 'Menu', exact: true}).click();
     const bar = page.locator('.navbar-sidebar__brand');
-    // The menu slides in with all its parts, so this polls until it stops at the left edge.
     await expect.poll(async () => (await box(bar)).x).toBe(0);
     const logo = await box(bar.locator('img:visible').first());
     const toggle = await box(bar.locator('button:visible').first());

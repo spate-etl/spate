@@ -1,27 +1,18 @@
 ---
-description: "Sources feed the pipeline: Kafka as a consumer-group member, S3 as an object reader fed by a work feed, and Datagen as a synthetic stream."
+description: "Sources read data into a pipeline: Kafka topics, S3 objects, and Datagen, which generates events for demos and tests."
 ---
 
 # Sources
 
-A **source** feeds the pipeline: it polls an external system, hands records
-(or raw payloads for a [format](../formats/README.mdx) to decode) to the
-operator chain, and stores/commits watermarks only once the framework has
-durably written the data behind them. Configure one with a `source:` section
-in the pipeline YAML. Its one component key selects the source. A source that
-reads its connection from a
-[store](../../07-reference/configuration.mdx#stores) takes a `store:` beside
-that key, and its page says which kind.
+A source reads data into the pipeline. A pipeline has one source, and its key
+goes under
+[`source:`](../../07-reference/configuration.mdx#source-deserializer-sink).
 
-| Source | Config tag | Summary |
+| Source | Configuration key | Summary |
 |---|---|---|
-| [Kafka](kafka/README.mdx) | `source: { kafka: ... }` | Consumer-group member on `rdkafka`; per-partition lanes, pause/resume backpressure, at-least-once offset commits. |
-| [S3 (object storage)](s3/README.mdx) | `source: { s3: ... }` | Reads the objects and byte ranges that work units name, and the objects that storage notifications announce; a bounded backfill ends on its own. |
-| [Datagen](datagen/README.mdx) | `source: { datagen: ... }` | Synthetic storefront events generated in process, at a configurable rate and optionally bounded; keeps no durable progress, so it is a demo and test source. |
+| [Kafka](kafka/README.mdx) | `source.kafka` | Reads one topic as a member of a consumer group. |
+| [S3](s3/README.mdx) | `source.s3` | Reads the objects of a bucket, once as a backfill or as they arrive. |
+| [Datagen](datagen/README.mdx) | `source.datagen` | Generates events for demos and tests. |
 
-The [Scripted / Capture](../memory.mdx) test connector also acts as a source
-(`source: { scripted: {} }`); it is a dual-role dev aid documented at the
-connectors root, not here.
-
-Writing your own source is a small trait pair (`Source` + `SourceLane`);
-see [Custom sources](../../06-extending/custom-source.mdx).
+To write a source of your own, see
+[Custom sources](../../06-extending/custom-source.mdx).

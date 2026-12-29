@@ -83,6 +83,7 @@ metrics: { exporter: prometheus }
 
 # 4 lanes x 5 events every 20ms = 1000 events/s, for two seconds. Drop the
 # `count` line and the stream runs until SIGTERM.
+# ANCHOR: section
 source:
   datagen:
     partitions: 4
@@ -90,6 +91,7 @@ source:
     tick_interval: 20ms
     count: 2000
     seed: 7
+# ANCHOR_END: section
 
 deserializer:
   json:
@@ -131,7 +133,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // The source reads the opaque `source:` section, as a broker-backed one
     // does. Nothing above this line knows the stream is manufactured.
+    // ANCHOR: source
     let source = DatagenSource::from_component_config(&pipeline.config().source)?;
+    // ANCHOR_END: source
     // The same section, read again for the one number the assertions need. A
     // constant here would be free to drift from the YAML above.
     let budget = DatagenSourceConfig::from_component_config(&pipeline.config().source)?.count;

@@ -69,6 +69,10 @@ pub const EVENT_SCHEMA_JSON: &str = r#"[
 
 /// One event in the storefront stream, tagged by `type` in the encoded
 /// payload (`order_placed`, `payment_captured`, `refund_issued`).
+///
+/// It decodes JSON payloads only. An Avro payload has no `type` field, so every
+/// event is a bad record: decode it into an enum with no `serde` tag and with
+/// the variants in the order of [`EVENT_SCHEMA_JSON`].
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[non_exhaustive]

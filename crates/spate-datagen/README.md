@@ -121,7 +121,7 @@ split one stream between them. Two instances with the same configuration and
   end-to-end delivery assertion.
 
 Opening the source logs a `WARN` saying it keeps no durable progress. The
-[delivery section of the datagen source page](https://spate.kainth.dev/docs/user/connectors/sources/datagen#delivery-semantics)
+[delivery section of the datagen source page](https://spate.kainth.dev/docs/user/connectors/sources/datagen#delivery)
 and
 [Delivery guarantees](https://spate.kainth.dev/docs/user/concepts/delivery-guarantees)
 cover the framework's side.
@@ -146,7 +146,7 @@ SplitMix64, so the crate takes no direct dependency on a random-number crate.
 - [`spate`](https://crates.io/crates/spate) — the facade an application depends
   on, with the Cargo snippet.
 - [Datagen source page](https://spate.kainth.dev/docs/user/connectors/sources/datagen)
-  — every key, the determinism rules and the metric families.
+  — every key, the events and the metric families.
 - [API documentation on docs.rs](https://docs.rs/spate-datagen) — the source,
   its configuration types and the storefront event types.
 - [`storefront_pipeline.rs`](https://github.com/spate-etl/spate/blob/main/crates/spate/examples/storefront_pipeline.rs)

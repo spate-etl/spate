@@ -73,14 +73,13 @@ Connectors live under `docs/user/04-connectors/`, grouped by role:
 
 ```text
 04-connectors/
-  README.mdx            hub: the connector matrix + per-connector guarantee notes
+  README.mdx            hub: the table of connectors
   _template.mdx         the page scaffold for a new connector (not rendered)
   _shared/              text that several connector pages import, one folder per system (not rendered)
   sources/              feed the pipeline        (README.mdx card index + one folder per source)
   sinks/                write records out        (README.mdx card index + one folder per sink)
   formats/              decode payloads          (README.mdx card index + one folder per format)
   feeds/                carry work units to a source (README.mdx card index + one folder per backend)
-  memory.mdx            dual-role test connector: the one deliberate flat-file exception
 ```
 
 - **One connector is one folder with a `README.mdx`**, its overview page.
@@ -91,10 +90,8 @@ Connectors live under `docs/user/04-connectors/`, grouped by role:
   It plugs into the feed trait, ships behind its own facade feature and carries config like any other, so it is documented like any other, under `feeds/`.
 - **Each role directory has a `README.mdx` card index**, a table of `name · config tag · one-line summary` with one row per connector.
   Every connector in the tree appears in exactly one card index.
-- **Scripted / Capture is the sole exception.**
-  It is a test connector with both roles, so it is a flat `memory.mdx` at the connectors root.
-  The `sources/` and `sinks/` indexes cross-list it.
-  Its shape is exempt from the template as well: one page documents both roles, with a section for each.
+- **The test connectors of `spate-test` have no page here.**
+  [Testing pipelines](../user/03-guides/testing-pipelines.mdx) describes them.
 
 ### Build a connector page from the template
 

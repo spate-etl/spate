@@ -254,14 +254,16 @@ of [Metrics](../07-reference/metrics.md).
   `max by (pipeline) (spate_feed_dead_letter_units) > 0`. A unit in the feed's
   dead-letter destination is not delivered again, and it counts as
   unacknowledged until you redrive it. Every instance reads the destination's
-  depth once a minute, so take the `max` across instances rather than the
-  `sum`. On a backend whose count never falls, alert on a rise instead. On a
-  feed whose backend cannot count, the gauge is absent, and the alert belongs
-  in the feed's own monitoring.
+  depth once a minute, so take the `max` across instances rather than the `sum`.
+  On a backend whose count never falls, alert on a rise instead. On a feed whose
+  backend cannot count, the gauge is absent, and the alert belongs in the feed's
+  own monitoring.
 
   :::note Connector specifics
-  Where each feed keeps its dead letters:
-  [feeds](../04-connectors/feeds/README.mdx).
+  How to read a feed's dead letters and send them again:
+  [SQS feed](../04-connectors/feeds/sqs/README.mdx#redriving-dead-lettered-units)
+  ·
+  [Kafka feed](../04-connectors/feeds/kafka/README.mdx#copying-dead-lettered-units-back).
   :::
 
 For alerting on skipped records (schema drift, poison messages), replica and

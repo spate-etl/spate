@@ -30,6 +30,9 @@ Reusable page logic belongs under `helpers/`, not inline in a spec:
   of quietly testing the wrong page. It also waits for the web fonts. A spec
   that expects another status, such as the 404 page's, calls `page.goto()`,
   asserts the status itself, then calls `settleColorMode()` for the same wait.
+- `helpers/text.ts` — `setBrowserText()`, which sets the browser's own text
+  size. Only Chromium supports it, so a test that calls it is skipped on
+  Firefox and WebKit.
 - `helpers/axe.ts` — `expectNoAxeViolations()` for an accessibility
   assertion, scoped to the WCAG tags the CI gate blocks on.
 

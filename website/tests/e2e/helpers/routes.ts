@@ -7,7 +7,8 @@
  * `architecture` and `multiSink` carry the concept figures, `releasePost03`
  * the grouped bar chart, and `compressionPost` two charts and an animated
  * figure; `engineeringTag` lists the posts tagged `engineering`, and `blog`
- * is the first page of the post list. Paths are checked against the built
+ * is the first page of the post list; `benchmarkSystem` is a system page with
+ * tables wider than a phone. Paths are checked against the built
  * output, not derived from the source tree — Docusaurus strips numeric
  * directory prefixes.
  */
@@ -20,6 +21,7 @@ export const ROUTES = {
   installation: '/docs/user/getting-started/installation',
   clickdoomPost: '/blog/2026/09/12/running-doom-inside-clickhouse',
   benchmarks: '/benchmarks',
+  benchmarkSystem: '/benchmarks/systems/spate',
   brand: '/brand',
   connectors: '/connectors',
   privacy: '/privacy',

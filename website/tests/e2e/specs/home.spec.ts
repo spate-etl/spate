@@ -5,7 +5,7 @@ import {expectNoAxeViolations} from '../helpers/axe';
 import {ratio} from '../helpers/contrast';
 import {gotoRoute} from '../helpers/navigate';
 import {ROUTES, VIEWPORTS} from '../helpers/routes';
-import {doubleText} from '../helpers/text';
+import {setBrowserText} from '../helpers/text';
 
 /** The sections after the hero, in order. The benchmark's heading holds a measured figure. */
 const SECTIONS = [
@@ -98,7 +98,7 @@ for (const [width, textSize, over] of [[390, 100, false], [1100, 100, false], [1
   test(`the headline, the labels and the shape stay apart at ${width}px and ${textSize}% text`, async ({page, colorMode}) => {
     await page.setViewportSize({width, height: 900});
     await gotoRoute(page, 'home', colorMode);
-    if (textSize === 200) await doubleText(page);
+    if (textSize === 200) await setBrowserText(page, 32);
     const hero = page.locator('.home-hero');
     await expect(hero.locator('.home-moment').first()).toHaveCSS('position', over ? 'absolute' : 'static');
     expect(await hero.evaluate(heroFaults)).toEqual([]);

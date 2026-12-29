@@ -4,13 +4,13 @@
 :root {
   /* The frame every page sits in: the navbar's inner width and the docs
    * layout share it, so a 4K display gets margins rather than a stretch. */
-  --spate-frame: 1440px;
+  --spate-frame: 90rem;
   /* The space between the frame's edge and what is in it. */
   --spate-gutter: clamp(1.25rem, 4.45vw, 4rem);
 }
 
 .site-container {
-  width: min(100% - 3rem, 1180px);
+  width: min(100% - 3rem, 73.75rem);
   margin-inline: auto;
 }
 
@@ -79,7 +79,7 @@ html.docs-wrapper .main-wrapper > div {
   padding: 0.35rem 0;
   color: var(--spate-ink);
   font-weight: 600;
-  font-size: 1.0625rem;
+  font-size: 1rem;
   text-decoration: none;
 }
 
@@ -101,13 +101,14 @@ html.docs-wrapper .main-wrapper > div {
   padding: 0.6rem 0;
   color: var(--spate-ink);
   font-weight: 700;
-  font-size: 1.0625rem;
+  font-size: 1rem;
 }
 
 /* Infima gives `.navbar__search-input` `border: none`, which leaves the pill's
  * fill against the navbar as its whole boundary, under the 3:1 that WCAG 2.2
  * SC 1.4.11 asks of a control in both modes. */
 .navbar__search-input {
+  font-family: inherit;
   border: 1px solid var(--spate-control);
   border-radius: var(--ifm-global-radius);
 }
@@ -168,6 +169,12 @@ html.docs-wrapper .main-wrapper > div {
 
   .navbar__items--right {
     gap: 1rem;
+    margin-left: auto;
+  }
+
+  /* With large text the search box and Menu wrap below the wordmark. */
+  .navbar__inner > .navbar__items {
+    flex: none;
   }
 }
 
@@ -185,7 +192,7 @@ html.docs-wrapper .main-wrapper > div {
 .site-footer {
   border-top: 1px solid var(--spate-border);
   color: var(--spate-ink);
-  font-size: 1.0625rem;
+  font-size: 1rem;
 }
 
 .site-footer__inner {

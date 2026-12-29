@@ -89,6 +89,7 @@
 
 .home-h2 {
   margin: 0;
+  overflow-wrap: break-word;
   font-size: clamp(2.125rem, 4.5cqi, 3.25rem);
   line-height: 1.08;
   letter-spacing: -0.02em;
@@ -106,6 +107,7 @@
 
 .home-head {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 1rem;
 }
 
@@ -570,7 +572,7 @@
 
 .home-bars li {
   display: grid;
-  grid-template-columns: 1fr auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   gap: 0.375rem 1rem;
 }
 
@@ -642,12 +644,14 @@
 
 .home-posts li {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.25rem 2rem;
   padding-block: 1.375rem;
   border-top: 1px solid var(--spate-border);
 }
 
 .home-posts a {
+  overflow-wrap: break-word;
   font-size: 1.625rem;
   font-weight: 700;
   line-height: 1.25;

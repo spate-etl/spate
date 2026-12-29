@@ -49,7 +49,7 @@
 .bench-profile__t {
   display: table;
   width: 100%;
-  margin-bottom: 1.4rem;
+  margin-bottom: 0;
   overflow: visible;
   border-collapse: collapse;
   font-size: 0.9rem;
@@ -256,7 +256,7 @@
 }
 
 .bench-hero__value {
-  font-size: clamp(4rem, 11vw, 9rem);
+  font-size: clamp(min(4rem, 20vw), 11vw, 9rem);
   font-weight: 600;
   letter-spacing: -0.045em;
   line-height: 0.95;

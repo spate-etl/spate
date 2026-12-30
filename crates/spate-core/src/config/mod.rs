@@ -252,20 +252,23 @@ pub struct PipelineConfig {
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct PipelineSection {
-    /// Pipeline name; the `pipeline` label on every metric.
+    /// The name of the pipeline. It is the `pipeline` label of every metric. It
+    /// cannot be blank.
     pub name: String,
-    /// Pipeline thread count. `None` derives it at startup from
-    /// `available_parallelism`, minus one core for every two `io_threads`
-    /// (rounded up) and one for the controller, at least 1.
+    /// How many pipeline threads run. The minimum is 1. If it is not set, the
+    /// number comes from the CPUs that the process can use. Set it in a
+    /// container that has no CPU limit. See [Threads](https://spate.kainth.dev/docs/user/deployment/tuning#threads-pipelinethreads-vs-pipelineio_threads).
     #[serde(default)]
     pub threads: Option<usize>,
-    /// Worker threads for the I/O runtime (sink workers, admin server).
-    /// While `threads` is unset, each odd-numbered worker (the first, the
-    /// third, and so on) takes one core from the derived pipeline thread
-    /// count, down to its floor of 1.
-    #[serde(default = "defaults::io_threads")]
+    /// How many threads the I/O runtime has. The minimum is 1. The sinks write
+    /// on these threads, and the admin server runs on them. Increase it if
+    /// these threads use all their CPU time. If `threads` is not set, more I/O
+    /// threads can leave fewer pipeline threads.
+    #[serde(default = "default_io_threads")]
     pub io_threads: usize,
-    /// Core-pinning mode for pipeline threads.
+    /// `compact` keeps each pipeline thread on one core. Use it only if the
+    /// process has cores of its own. See
+    /// [Pinning](https://spate.kainth.dev/docs/user/deployment/tuning#pinning-pipelinepinning).
     #[serde(default)]
     pub pinning: PinningMode,
 }
@@ -287,7 +290,7 @@ impl PipelineSection {
         PipelineSection {
             name: name.into(),
             threads: None,
-            io_threads: defaults::io_threads(),
+            io_threads: default_io_threads(),
             pinning: PinningMode::default(),
         }
     }
@@ -315,34 +318,29 @@ pub enum PinningMode {
 #[serde(deny_unknown_fields, default)]
 #[non_exhaustive]
 pub struct CheckpointSection {
-    /// How often committable watermarks are flushed to the source. From
-    /// 100ms to one day, as [`PipelineConfig::validate`] checks. A config
-    /// built in code is refused above one day when it is built, and a value
-    /// under 100ms runs.
+    /// How often the pipeline commits its progress to the source. After a
+    /// crash, the source sends the records since the last commit again, so a
+    /// shorter interval means fewer of them. The pipeline also sends partial
+    /// chunks to the sinks at this interval. From `100ms` to `1day`.
     #[serde(with = "humantime_serde")]
     pub interval: Duration,
-    /// Hard per-partition ceiling on unacknowledged batches. A partition at
-    /// the ceiling has its lanes skipped at the poll boundary until
-    /// acknowledgments retire batches, and other partitions are unaffected.
-    /// One that stays there for [`BackpressureSection::min_pause`] also has
-    /// its lanes paused at the source until it leaves the ceiling. Bounds
-    /// tracker memory and the replay a stalled partition can accumulate.
+    /// How many batches of one partition can wait for an acknowledgment. The
+    /// minimum is 1. At the limit, the pipeline takes no more records from that
+    /// partition. A lower limit means that fewer records come again after a
+    /// failure. See [The checkpoint
+    /// ceiling](https://spate.kainth.dev/docs/user/concepts/backpressure#the-checkpoint-ceiling).
     pub max_pending_batches: usize,
-    /// Shutdown/rebalance drain budget. Must be comfortably below the pod's
-    /// `terminationGracePeriodSeconds`, and more than
-    /// [`STOP_RESERVE`](crate::feed::STOP_RESERVE) with a feed that
-    /// [hands back](crate::feed::Feed::hands_back). Above zero and at most
-    /// one day, as [`PipelineConfig::validate`] checks.
+    /// How long a stop or a rebalance waits for the sinks to complete their
+    /// writes. Set it below the `terminationGracePeriodSeconds` of the pod. It
+    /// must be more than `0s`, or more than `5s` with some feeds, and at most
+    /// `1day`. See [Graceful
+    /// shutdown](https://spate.kainth.dev/docs/user/guides/graceful-shutdown).
     #[serde(with = "humantime_serde")]
     pub drain_timeout: Duration,
-    /// A partition watermark stalled behind a failed batch for longer than
-    /// this fails the pipeline. Failed batches only stall watermarks
-    /// permanently (their data replays after restart), so this converts a
-    /// permanent sink failure (a dropped table, revoked credentials), or an
-    /// acknowledgment a source lane lost, into a clean `Failed` exit and a restart instead of a process that runs on
-    /// forever, consuming the source but committing nothing for that
-    /// partition. The check runs on each commit tick, and a stall fails the
-    /// pipeline no earlier than the second tick that finds it.
+    /// How long a partition can wait behind a failed batch before the pipeline
+    /// fails. After a restart, the source sends the records again. Decrease it
+    /// to restart sooner after such a failure. It must be more than `0s`. See
+    /// [Checkpointing](https://spate.kainth.dev/docs/user/deployment/tuning#checkpointing-checkpoint).
     #[serde(with = "humantime_serde")]
     pub stalled_fail_after: Duration,
 }
@@ -367,28 +365,23 @@ impl Default for CheckpointSection {
 #[serde(deny_unknown_fields, default)]
 #[non_exhaustive]
 pub struct BackpressureSection {
-    /// Global cap on bytes admitted into the pipeline but not yet durably
-    /// written.
+    /// How much data the pipeline can hold before the sinks write it. Increase
+    /// it if the sinks have larger batches or more writes at the same time. It
+    /// must be more than 0. See [Sizing the
+    /// budget](https://spate.kainth.dev/docs/user/concepts/backpressure#sizing-the-budget).
     pub max_inflight_bytes: ByteSize,
-    /// Fraction of the budget at which sources are paused.
+    /// The sources pause when this fraction of `max_inflight_bytes` is in use.
+    /// With a lower value, they pause sooner. It cannot be more than 1.
     pub high_ratio: f64,
-    /// Fraction of the budget below which sources may resume.
+    /// The sources can continue when the data in use decreases to this fraction
+    /// of `max_inflight_bytes`. With a lower value, each pause is longer. It
+    /// must be more than 0 and less than `high_ratio`.
     pub low_ratio: f64,
-    /// Minimum pause duration before resuming (avoids flapping, since
-    /// resuming a paused lane is not free for every source). A pause
-    /// raised while a shard waits for a write permit, with usage under the
-    /// high watermark, ends once no shard waits, without this minimum.
-    ///
-    /// Also how long a partition stays at
-    /// [`CheckpointSection::max_pending_batches`] before its lanes are paused
-    /// at the source. Zero pauses them as soon as the partition reaches the
-    /// ceiling, and a longer value leaves the source fetching for at least
-    /// that long. A source that stops fetching some time after the pause
-    /// documents how long.
-    ///
-    /// Also how long shard-queue rejections last, with no push or flush
-    /// completing, before they pause the source while no shard waits for a
-    /// write permit.
+    /// The minimum time that a source stays paused, with one exception.
+    /// Increase it if the sources pause and continue too frequently. It is also
+    /// how long a partition can stay at `checkpoint.max_pending_batches` before
+    /// its source pauses. See
+    /// [Backpressure](https://spate.kainth.dev/docs/user/concepts/backpressure).
     #[serde(with = "humantime_serde")]
     pub min_pause: Duration,
 }
@@ -418,22 +411,10 @@ impl Default for BackpressureSection {
 #[serde(deny_unknown_fields, default)]
 #[non_exhaustive]
 pub struct AdminSection {
-    /// Bind address, or `none` for no server at all.
-    ///
-    /// With no server the probes and the exposition are unreachable over
-    /// HTTP. The exposition is still readable in-process through
-    /// [`Pipeline::metrics`](crate::pipeline::Pipeline::metrics), which is
-    /// what an embedding program mounting it on its own server uses.
-    ///
-    /// A port of `0` asks the kernel to pick a free one, and the pipeline
-    /// logs the address the server bound, at `INFO`, when it binds.
-    /// [Monitoring][mon] names the message it goes out under.
-    ///
-    /// The server has no authentication, so bind it where only the probes
-    /// and the scraper reach it. [`crate::admin`] states the limits it holds
-    /// against any client.
-    ///
-    /// [mon]: https://spate.kainth.dev/docs/user/deployment/monitoring
+    /// The address of the server for `/metrics`, `/healthz` and `/readyz`. With
+    /// `none`, there is no server. With port `0`, the system selects a free
+    /// port, and the log shows it. The server has no authentication. See
+    /// [Docker](https://spate.kainth.dev/docs/user/deployment/docker#probes-and-the-admin-server).
     #[serde(deserialize_with = "listen_or_none")]
     pub listen: Option<SocketAddr>,
 }
@@ -488,12 +469,19 @@ where
 #[serde(deny_unknown_fields, default)]
 #[non_exhaustive]
 pub struct MetricsSection {
-    /// Which exporter to install.
+    /// `prometheus` serves the metrics at `/metrics` on the admin server. With
+    /// `none`, the pipeline installs no exporter, and `/metrics` answers 404.
+    /// See
+    /// [Monitoring](https://spate.kainth.dev/docs/user/deployment/monitoring#the-exporter-and-the-admin-server).
     pub exporter: MetricsExporter,
-    /// Emit per-partition gauge series (`partition` label). Off by default:
-    /// cardinality grows with the assignment.
+    /// Adds the series that have a `partition` label. Set it to `true` to see
+    /// each partition separately. The number of series increases with the
+    /// number of partitions. `spate_source_lag_records` always has the label.
     pub per_partition_detail: bool,
-    /// Time basis for `spate_e2e_latency_seconds`.
+    /// Where `spate_e2e_latency_seconds` starts. `ingest` is the time when the
+    /// record comes to the end of the operator chain. `event` is the event time
+    /// of the record. Use `event` to include the time before the pipeline read
+    /// the record. It is correct only if the clock of the producer is correct.
     pub e2e_basis: E2eBasis,
 }
 
@@ -534,10 +522,8 @@ pub enum E2eBasis {
     Event,
 }
 
-mod defaults {
-    pub(super) fn io_threads() -> usize {
-        2
-    }
+fn default_io_threads() -> usize {
+    2
 }
 
 /// Tag a component with the section it sits in, so its error paths read the

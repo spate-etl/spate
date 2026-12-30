@@ -357,11 +357,13 @@ fn type_word(ty: &Type, with: Option<&str>, source: &Source<'_>) -> Result<Strin
         // Both functions read the word `none` as `None`.
         ("char", Some("char_or_none"), _) => "char or `none`",
         ("String", Some("text_or_none"), _) => "string or `none`",
+        ("SocketAddr", Some("listen_or_none"), _) => "socket address or `none`",
         (_, Some(with), _) => return Err(unread(&format!("`{name}` with `{with}`"))),
         ("String" | "Secret", ..) => "string",
         ("char", ..) => "char",
         ("bool", ..) => "bool",
         ("usize" | "u32" | "u64" | "i64", ..) => "integer",
+        ("f64", ..) => "float",
         ("ByteSize", ..) => "bytes",
         ("BTreeMap", _, ["String", "String" | "Secret"]) => "string map",
         ("TlsSection", ..) => "path",
@@ -493,6 +495,12 @@ fn literal(expr: &Expr, ty: &Type, source: &Source<'_>) -> Result<String, String
     let word = match expr {
         Expr::Lit(lit) => match &lit.lit {
             Lit::Bool(value) => Some(value.value.to_string()),
+            Lit::Int(value) if type_word(ty, None, source)? == "integer" => {
+                Some(value.base10_digits().to_owned())
+            }
+            Lit::Float(value) if type_word(ty, None, source)? == "float" => {
+                Some(value.base10_digits().to_owned())
+            }
             Lit::Char(value) if value.value() == '\t' => Some("\\t".to_owned()),
             Lit::Char(value) => code(&value.value().to_string()),
             _ => None,
@@ -780,6 +788,7 @@ fn call_value(call: &syn::ExprCall) -> Option<String> {
         .collect();
     let unit = match callee.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["Vec", "new"] => return Some("[]".to_owned()),
+        ["SocketAddr", "from"] => return socket_address(call.args.first()?),
         ["Duration", "from_millis"] => "ms",
         ["Duration", "from_secs"] => "s",
         ["Duration", "from_mins"] => "m",
@@ -791,6 +800,21 @@ fn call_value(call: &syn::ExprCall) -> Option<String> {
     };
     let count = call.args.first().and_then(integer)?;
     Some(format!("{count}{unit}"))
+}
+
+/// The address that `([a, b, c, d], port)` makes, as a config file writes it.
+fn socket_address(expr: &Expr) -> Option<String> {
+    let Expr::Tuple(pair) = expr else {
+        return None;
+    };
+    let (Some(Expr::Array(octets)), Some(port), 2) =
+        (pair.elems.first(), pair.elems.last(), pair.elems.len())
+    else {
+        return None;
+    };
+    let octets: Vec<String> = octets.elems.iter().map(integer).collect::<Option<_>>()?;
+    (octets.len() == 4).then_some(())?;
+    Some(format!("{}:{}", octets.join("."), integer(port)?))
 }
 
 /// The digits of an integer literal, without separators or a suffix.
@@ -1182,7 +1206,7 @@ mod tests {
             )
         };
         assert!(demo("Codec::Lz4").is_ok());
-        for value in ["codec()", "CODEC", "Other::Lz4", "Codec::None", "1"] {
+        for value in ["codec()", "CODEC", "Other::Lz4", "Codec::None", "1", "0.5"] {
             assert_eq!(
                 demo(value),
                 Err(
@@ -1191,6 +1215,90 @@ mod tests {
                         .to_owned()
                 ),
                 "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_struct_default_renders_numbers() {
+        assert_eq!(
+            declared(
+                "#[derive(Deserialize)]\n#[serde(default)]\nstruct Demo {\n/// A.\na: usize,\n\
+                 /// B.\nb: f64,\n}",
+                "impl Default for Demo { fn default() -> Self { Demo { a: 1_024, b: 0.8 } } }",
+            ),
+            Ok(
+                "| Key | Type | Default | Description |\n|---|---|---|---|\n\
+                | `a` | integer | `1024` | A. |\n\
+                | `b` | float | `0.8` | B. |\n"
+                    .to_owned()
+            )
+        );
+    }
+
+    /// A struct with one address, its attribute and its default value.
+    fn address(attribute: &str, value: &str) -> Result<String, String> {
+        declared(
+            &format!(
+                "#[derive(Deserialize)]\n#[serde(default)]\nstruct Demo {{\n/// A.\n{attribute}\n\
+                 a: Option<SocketAddr>,\n}}"
+            ),
+            &format!(
+                "impl Default for Demo {{ fn default() -> Self {{ Demo {{ a: Some({value}) }} }} }}"
+            ),
+        )
+    }
+
+    const LISTEN: &str = "#[serde(deserialize_with = \"listen_or_none\")]";
+
+    #[test]
+    fn a_struct_default_renders_a_socket_address() {
+        assert_eq!(
+            address(LISTEN, "SocketAddr::from(([127, 0, 0, 1], 9_090))"),
+            Ok(
+                "| Key | Type | Default | Description |\n|---|---|---|---|\n\
+                | `a` | socket address or `none` | `127.0.0.1:9090` | A. |\n"
+                    .to_owned()
+            )
+        );
+        for value in [
+            "SocketAddr::from(([0, 0, 0], 9090))",
+            "SocketAddr::from(([0, 0, 0, 0, 0], 9090))",
+            "SocketAddr::from(([0, 0, 0, LAST], 9090))",
+            "SocketAddr::from(([0, 0, 0, 0], PORT))",
+            "SocketAddr::from(([0, 0, 0, 0], 9090, 1))",
+            "SocketAddr::from((ANY, 9090))",
+            "SocketAddr::from(\"0.0.0.0:9090\")",
+            "SocketAddr::from()",
+        ] {
+            assert_eq!(
+                address(LISTEN, value),
+                Err(
+                    "Demo::a: the value in the `impl Default` of the struct is not read; extend \
+                     xtask/src/commands/option_docs.rs"
+                        .to_owned()
+                ),
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_socket_address_without_its_function_is_an_error() {
+        let value = "SocketAddr::from(([0, 0, 0, 0], 9090))";
+        for (attribute, what) in [
+            ("", "the type `SocketAddr`"),
+            (
+                "#[serde(deserialize_with = \"other\")]",
+                "`SocketAddr` with `other`",
+            ),
+        ] {
+            assert_eq!(
+                address(attribute, value),
+                Err(format!(
+                    "Demo::a: {what} is not read; extend xtask/src/commands/option_docs.rs"
+                )),
+                "{attribute}"
             );
         }
     }
@@ -2125,7 +2233,10 @@ mod tests {
     fn the_committed_pages_import_structs_that_render() {
         let tables = tables(repository()).expect("every imported struct renders");
         for name in [
+            "AdminSection",
             "AvroFormatConfig",
+            "BackpressureSection",
+            "CheckpointSection",
             "ClickHouseDistributedSection",
             "ClickHouseSinkConfig",
             "ClickHouseStoreConfig",
@@ -2135,7 +2246,10 @@ mod tests {
             "KafkaFeedConfig",
             "KafkaSinkConfig",
             "KafkaSourceConfig",
+            "KafkaStoreConfig",
+            "MetricsSection",
             "ObjectSourceConfig",
+            "PipelineSection",
             "S3StoreConfig",
             "SchemaRegistryStoreConfig",
             "SqsFeedConfig",

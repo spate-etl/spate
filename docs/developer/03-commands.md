@@ -37,8 +37,9 @@ It skips the type check, `cargo deny`, the fuzz harness and the packages outside
 CI still runs all of them.
 
 A diff runs the full `ci` when it touches a manifest, `Cargo.lock`, or any file under `xtask/`, `bench/`, `fuzz/` or `scripts/`.
-So does any other file outside `crates/`, apart from Markdown, `docs/`, `website/`, and a few files that reach no Rust job, such as `.gitignore`, `LICENSE`, `.node-version` and the issue templates under `.github/`.
-So does a diff that git cannot produce.
+Any other file outside `crates/` has the same effect.
+The exceptions are Markdown, `docs/`, `website/`, and a few files that reach no Rust job, such as `.gitignore`, `LICENSE`, `.node-version` and the issue templates under `.github/`.
+If git cannot produce the diff, the full `ci` runs too.
 A change to the root `README.md` selects `spate`, which compiles it as a doctest.
 
 ### What a clippy failure lists
@@ -80,7 +81,8 @@ The exemptions are the `EXEMPT` list in [`public_deps.rs`](repo:xtask/src/checks
 The command also fails on an exemption that `spate-core` no longer uses.
 It reads rustdoc's JSON, a format that changes between Rust releases, so it builds on the stable release pinned in [`toolchains/stable/`](repo:toolchains/stable/).
 
-The feature matrix runs as `cargo xtask hack`, which checks every feature alone and the feature-off combinations, type-checks every target, and runs the tests on default features.
+The feature matrix runs as `cargo xtask hack`.
+It checks every feature alone and the feature-off combinations, type-checks every target, and runs the tests on default features.
 Its checks deny warnings, so a warning that appears on one feature set alone fails the command.
 To run one part, name it: `cargo xtask hack features`, `targets` or `tests`.
 
@@ -180,7 +182,8 @@ No profile retries a failed test.
 
 The `docker` profile never kills a test.
 
-**Why:** a cold image pull can take longer than any limit worth setting, and a killed test reports as a timeout, which looks the same as a hang.
+**Why:** a cold image pull can take longer than any limit worth setting.
+A killed test reports as a timeout, which looks the same as a hang.
 
 The `mutants` profile stops at the first failing test, because one failure decides a mutant.
 The other profiles run every test after one fails.
@@ -190,7 +193,9 @@ The `ci` and `docker` profiles write a JUnit report to `junit.xml`.
 
 The container suites need Docker.
 Their tests are marked `#[ignore]`, so a normal run skips them.
-Run them with `cargo xtask integration-test`, which pulls the image of each service's selected lane if Docker does not hold it, and then runs them under the `docker` profile.
+Run them with `cargo xtask integration-test`.
+If Docker does not hold the image of a service's selected lane, the command pulls it.
+It then runs the suites under the `docker` profile.
 
 A suite that boots a real server runs it at a pinned version.
 A `SPATE_<SERVICE>_LANE` variable selects the lane:
@@ -204,8 +209,8 @@ When it declares no throttling, the command leaves out the throttling suite.
 When the selected Kafka broker is not the primary one, it leaves out the suites that run only on the primary broker.
 See [`ci/README.md`](repo:ci/README.md) for the services, their lanes and what CI runs of each.
 
-The `e2e_examples` suite in `spate` runs each example whose stanza carries no `test = true`, as the shipped binary against real servers.
-It stops an example that has no stop condition with `SIGTERM`, and requires it to exit 0 within the drain deadline.
+The `e2e_examples` suite in `spate` runs each example that has no `test = true` in its stanza, as the shipped binary against real servers.
+If an example has no stop condition, the suite stops it with `SIGTERM` and requires it to exit 0 within the drain deadline.
 It takes minutes and reports nightly, so the `docker` profile's `default-filter` leaves it out of every other run.
 Select it by name:
 
@@ -216,7 +221,8 @@ cargo nextest run --profile docker -p spate --all-features --locked \
 ```
 
 Keep `--all-features` in the command.
-The suite builds each example it runs with `--all-features`, so a narrower feature set makes the first test compile the examples again, OpenSSL for `spate-kafka/tls` included.
+The suite builds each example it runs with `--all-features`, so a narrower feature set makes the first test compile the examples again.
+That includes OpenSSL for `spate-kafka/tls`.
 
 ## Run the mutants
 
@@ -235,7 +241,7 @@ The `--budget MINUTES` flag stops cargo-mutants after that many minutes, and the
 The summary then lists the survivors and timeouts among the mutants it tested, and names each mutant it did not reach.
 
 CI runs the command on each pull request with a budget below the job's timeout.
-It caps the writable memory of each process the run starts, so a mutant that loops while allocating fails its test.
+It caps the writable memory of each process the run starts, so a mutant that allocates in an endless loop fails its test.
 
 ## How CI picks what to run
 

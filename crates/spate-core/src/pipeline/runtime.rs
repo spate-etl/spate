@@ -2,7 +2,6 @@
 
 use super::controller::{
     CLOSE_SHARE, ControllerContext, ControllerReport, ControllerSignal, StopTimes, run_controller,
-    take_driver_fatals,
 };
 use super::driver::{DriverContext, DriverExit, DriverParams, backpressure_params, run_driver};
 use super::state_gauge::StateGauge;
@@ -762,6 +761,7 @@ impl<S: Source + 'static> PipelineRuntime<S> {
                 ),
                 control: control_rx,
                 events: events_tx.clone(),
+                failure: self.sink.failures.run_failure().clone(),
                 chain,
                 bp: WatermarkController::new_with_clock(
                     bp_params,
@@ -841,8 +841,6 @@ impl<S: Source + 'static> PipelineRuntime<S> {
             ..
         } = self.assembled;
 
-        // Read when `run` gives up on the controller, the only other reader.
-        let unread_events = events_rx.clone();
         let controller_ctx = ControllerContext {
             source: self.source,
             checkpointer,
@@ -902,7 +900,7 @@ impl<S: Source + 'static> PipelineRuntime<S> {
         let sink_runtime = self.sink;
         let mut drain_fn = Some(sink_runtime.drain);
         drop(sink_runtime.queues);
-        let sink_failures = sink_runtime.failures;
+        let run_failure = sink_runtime.failures.run_failure().clone();
 
         // Sampled here, off the I/O runtime, so the reading is neither
         // delayed by a saturated worker nor counted as its busy time. The
@@ -943,8 +941,7 @@ impl<S: Source + 'static> PipelineRuntime<S> {
                 sampler.sample(feed, self.clock.now());
             }
             match to_main_rx.recv_timeout(Duration::from_millis(100)) {
-                Ok(ControllerSignal::Draining { deadline, failure }) => {
-                    progress.failure = failure;
+                Ok(ControllerSignal::Draining { deadline }) => {
                     progress.heard(deadline, self.stop_clock.now());
                 }
                 Ok(ControllerSignal::LanesDrained { sink_deadline }) => {
@@ -957,6 +954,9 @@ impl<S: Source + 'static> PipelineRuntime<S> {
                         &*self.stop_clock,
                         &health,
                     );
+                    if let Some(failure) = &failure {
+                        run_failure.keep(failure.clone());
+                    }
                     driver_failure = driver_failure.or(failure);
                     if let Some(drain) = drain_fn.take() {
                         let budget = sink_deadline.saturating_duration_since(self.stop_clock.now());
@@ -1006,6 +1006,14 @@ impl<S: Source + 'static> PipelineRuntime<S> {
                          the drain deadline; run returns while the controller thread runs on, \
                          holding the source, the feed and the io runtime"
                     );
+                    // Before the threads are stopped. One that fails as it
+                    // stops did not cause the hold.
+                    let held = held_by_source(if progress.before_commit.is_some() {
+                        "the source's final commit"
+                    } else {
+                        "a source call"
+                    });
+                    let failure = run_failure.first_or(held.clone());
                     if !progress.lanes_drained {
                         stop_drivers(
                             &self.shutdown,
@@ -1020,15 +1028,8 @@ impl<S: Source + 'static> PipelineRuntime<S> {
                         }
                     }
                     let Some(report) = progress.before_commit else {
-                        // The held controller has not read the last two. The
-                        // threads' are taken in any case, so each is logged.
-                        let failure = progress
-                            .failure
-                            .or(take_driver_fatals(&unread_events))
-                            .or_else(|| sink_failures.fatal());
-                        let held = held_by_source("a source call");
                         break (
-                            ExitState::Failed(failure.unwrap_or(held)),
+                            ExitState::Failed(failure),
                             Vec::new(),
                             None,
                             None,
@@ -1036,15 +1037,8 @@ impl<S: Source + 'static> PipelineRuntime<S> {
                             None,
                         );
                     };
-                    let held = held_by_source("the source's final commit");
                     break (
-                        match report.state {
-                            // The threads were joined before the commit began.
-                            ExitState::Completed => {
-                                ExitState::Failed(driver_failure.take().unwrap_or(held.clone()))
-                            }
-                            failed @ ExitState::Failed(_) => failed,
-                        },
+                        ExitState::Failed(failure),
                         report.final_watermarks,
                         Some(SourceError::from_class(ErrorClass::Retryable, held.reason)),
                         Some(report.unacknowledged_batches),
@@ -1058,7 +1052,13 @@ impl<S: Source + 'static> PipelineRuntime<S> {
                     // channel disconnected), so it panicked. It never told
                     // the drivers to stop and never set the shutdown flag, so
                     // an untimed join here would wedge forever. Stop them
-                    // ourselves, drain the sink, and fail the run.
+                    // ourselves, drain the sink, and fail the run. The panic is
+                    // kept first, since a thread that fails as it stops did
+                    // not cause it.
+                    let failure = run_failure.first_or(FatalError {
+                        component: "controller".into(),
+                        reason: "controller thread panicked".into(),
+                    });
                     stop_drivers(
                         &self.shutdown,
                         &control_txs_for_stop,
@@ -1071,10 +1071,7 @@ impl<S: Source + 'static> PipelineRuntime<S> {
                         sink_drain = Some(io.block_on(drain(drain_timeout)));
                     }
                     break (
-                        ExitState::Failed(FatalError {
-                            component: "controller".into(),
-                            reason: "controller thread panicked".into(),
-                        }),
+                        ExitState::Failed(failure),
                         Vec::new(),
                         None,
                         None,
@@ -1095,6 +1092,8 @@ impl<S: Source + 'static> PipelineRuntime<S> {
         driver_failure = driver_failure.or(failure);
         // A driver that panicked as it stopped, or that did not stop, is a bug
         // worth failing the run over, even if the drain otherwise completed.
+        // The register is not read here: a sink's check can still refuse, which
+        // must not fail a run that has committed everything.
         if let (ExitState::Completed, Some(report)) = (&state, driver_failure) {
             state = ExitState::Failed(report);
         }
@@ -1220,8 +1219,6 @@ pub(super) fn sample_io_busy(
 struct DrainProgress {
     /// The later of the last report's deadline and the instant it was handled.
     from: Option<Instant>,
-    /// What failed the run before the drain began.
-    failure: Option<FatalError>,
     /// Whether `run` has joined the pipeline threads and drained the sink.
     lanes_drained: bool,
     /// The run as it stood when the final commit started.

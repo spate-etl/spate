@@ -7,7 +7,7 @@
 
 use super::runtime::StopRequest;
 use super::state_gauge::StateGauge;
-use super::{DriverEvent, ExitState, PauseCause, ThreadControl};
+use super::{DriverEvent, ExitState, PauseCause, RunFailure, ThreadControl};
 use crate::admin::HealthState;
 use crate::backpressure::InflightBudget;
 use crate::checkpoint::Checkpointer;
@@ -52,8 +52,6 @@ pub(crate) enum ControllerSignal {
     Draining {
         /// The drain deadline, on the stop clock.
         deadline: Instant,
-        /// What failed the run, when a failure began the drain.
-        failure: Option<FatalError>,
     },
     /// Every driver drained its lanes; main may join the driver threads
     /// and drain the sink within the shared deadline.
@@ -164,22 +162,26 @@ pub(crate) fn run_controller<S: Source>(ctx: ControllerContext<S>) {
         committed: BTreeMap::new(),
         revoked_committed: BTreeMap::new(),
         final_commit_error: None,
-        failure: None,
+        failure: sink_failures.run_failure().clone(),
     };
 
     // Open the source with an issuer handle. A failure here is fatal
     // before any thread has data.
     let stop_signal = crate::source::StopSignal::new(stop.flag());
-    if let Err(e) = source.open(
+    let opened = source.open(
         SourceCtx::new(checkpointer.handle())
             .with_stop(stop_signal.clone())
             .with_threads(NonZeroUsize::new(control_txs.len())),
-    ) {
-        state.failure = Some(FatalError {
+    );
+    if let Err(e) = &opened {
+        state.failure.record(FatalError {
             component: "source".into(),
-            reason: format!("source open failed: {}", crate::error::chain(&e)),
+            reason: format!("source open failed: {}", crate::error::chain(e)),
         });
     }
+    // Not whether the run has failed: a sink's check can fail it while the
+    // source opens.
+    let opened = opened.is_ok();
 
     let mut last_commit = clock.now();
     // Fast-commit mode (`SourceEvent::CommitReady`): partitions whose final
@@ -199,15 +201,15 @@ pub(crate) fn run_controller<S: Source>(ctx: ControllerContext<S>) {
     // to mean "everything acknowledged and committed" (see the backstop after
     // the final commit below).
     let mut drained_exit = false;
-    let opened = state.failure.is_none();
     // Set on the first pass that sees the stop. The loop keeps running while
     // the source reads on what it holds, until the reserve.
     let mut stopping: Option<StopTimes> = None;
 
-    while state.failure.is_none() {
-        if stopping.is_none() && stop.is_set() {
-            let trigger = stop.triggered_at().unwrap_or_else(|| stop_clock.now());
-            stopping = Some(StopTimes::new(trigger, drain_timeout));
+    while !state.failure.is_set() {
+        if stopping.is_none()
+            && let Some(times) = StopTimes::of(&stop, &*stop_clock, drain_timeout)
+        {
+            stopping = Some(times);
             state_gauge.set(PipelineState::Draining);
         }
         if let Some(times) = &stopping
@@ -231,8 +233,7 @@ pub(crate) fn run_controller<S: Source>(ctx: ControllerContext<S>) {
         while let Ok(event) = events_rx.try_recv() {
             handle_driver_event(event, &mut source, &mut state, &checkpoint_metrics);
         }
-        take_sink_fatal(&mut state, &sink_failures);
-        if state.failure.is_some() {
+        if state.failure.is_set() {
             break;
         }
 
@@ -281,8 +282,7 @@ pub(crate) fn run_controller<S: Source>(ctx: ControllerContext<S>) {
             // A check can fail the run after the top of this pass. Read it
             // again, so a batch its refusal abandoned never reaches the source
             // as a stall to act on, such as failing a seeded unit back.
-            take_sink_fatal(&mut state, &sink_failures);
-            if state.failure.is_some() {
+            if state.failure.is_set() {
                 break;
             }
             let now = checkpointer.now();
@@ -294,7 +294,7 @@ pub(crate) fn run_controller<S: Source>(ctx: ControllerContext<S>) {
             for (partition, since) in stalled {
                 let age = now.saturating_duration_since(since);
                 if age > stalled_fail_after && since < previous_tick {
-                    state.failure.get_or_insert(FatalError {
+                    state.failure.record(FatalError {
                         component: "checkpoint".into(),
                         reason: with_sink_failures(
                             format!(
@@ -309,7 +309,7 @@ pub(crate) fn run_controller<S: Source>(ctx: ControllerContext<S>) {
                 }
             }
         }
-        if state.failure.is_some() {
+        if state.failure.is_set() {
             break;
         }
 
@@ -415,7 +415,7 @@ pub(crate) fn run_controller<S: Source>(ctx: ControllerContext<S>) {
                 break;
             }
             Err(e) if e.class() == ErrorClass::Fatal => {
-                state.failure = Some(FatalError {
+                state.failure.record(FatalError {
                     component: "source".into(),
                     reason: format!("poll_events failed: {}", crate::error::chain(&e)),
                 });
@@ -428,7 +428,7 @@ pub(crate) fn run_controller<S: Source>(ctx: ControllerContext<S>) {
         // Chase fast-commit partitions: commit just them, standing down once
         // each lane leaves the assignment. Past its window a partition moves
         // to `after_window`, so a stalled batch does not spin here.
-        if (!fast_commit.is_empty() || !after_window.is_empty()) && state.failure.is_none() {
+        if (!fast_commit.is_empty() || !after_window.is_empty()) && !state.failure.is_set() {
             // A partition past its window leaves the 1 ms cadence and is
             // committed on ordinary passes.
             let now = clock.now();
@@ -489,6 +489,13 @@ pub(crate) fn run_controller<S: Source>(ctx: ControllerContext<S>) {
         }
     }
 
+    // A failure recorded on another thread can end the loop before the loop has
+    // seen a stop. The stop's deadline still holds. A source that has drained
+    // takes the full `drain_timeout`, so that a finished job can commit.
+    if !drained_exit {
+        stopping = stopping.or_else(|| StopTimes::of(&stop, &*stop_clock, drain_timeout));
+    }
+
     // ---- Drain sequence (shutdown or failure; see graceful-shutdown.mdx) ----
     // Every drain sets the drivers' flag here, a stop's only once its reading
     // ends, so a batch blocked during the reading keeps retrying. Drivers
@@ -498,7 +505,7 @@ pub(crate) fn run_controller<S: Source>(ctx: ControllerContext<S>) {
     shutdown.store(true, Ordering::Relaxed);
     // The drain's commits, the final one included, run with the signal clear.
     stop_signal.close();
-    state_gauge.set(if state.failure.is_some() {
+    state_gauge.set(if state.failure.is_set() {
         PipelineState::Failed
     } else {
         PipelineState::Draining
@@ -507,10 +514,7 @@ pub(crate) fn run_controller<S: Source>(ctx: ControllerContext<S>) {
     // above spends from the same `drain_timeout`.
     let deadline =
         stopping.map_or_else(|| stop_clock.now() + drain_timeout, |times| times.deadline);
-    let _ = to_main.send(ControllerSignal::Draining {
-        deadline,
-        failure: state.failure.clone(),
-    });
+    let _ = to_main.send(ControllerSignal::Draining { deadline });
     // Hand back what the stop's reading did not finish, before the drivers
     // drain, so a peer can take it while this instance drains its sink. A
     // failed run reads nothing more and hands back at once.
@@ -534,15 +538,8 @@ pub(crate) fn run_controller<S: Source>(ctx: ControllerContext<S>) {
     }
     wait_drivers(&barrier, lanes_by, &*stop_clock);
 
-    // A driver's last flush can report a fatal, and the loop that reads
-    // `events_rx` has already been left to send `Shutdown`. Take what the
-    // drain produced, so a run that abandoned a batch exits non-zero. Only the
-    // failure: every driver has dropped its lanes by now, so a pause request
-    // queued behind it addresses an assignment nothing holds.
-    if let Some(error) = take_driver_fatals(&events_rx) {
-        state.failure.get_or_insert(error);
-    }
-    if state.failure.is_some() {
+    // A driver's last flush can fail the run.
+    if state.failure.is_set() {
         state_gauge.set(PipelineState::Failed);
     }
 
@@ -565,7 +562,7 @@ pub(crate) fn run_controller<S: Source>(ctx: ControllerContext<S>) {
 
     harvest(&mut checkpointer, &mut state);
     let _ = to_main.send(ControllerSignal::Committing(ControllerReport {
-        state: match state.failure.clone().or_else(|| sink_failures.fatal()) {
+        state: match state.failure.get() {
             Some(e) => ExitState::Failed(e),
             None => ExitState::Completed,
         },
@@ -599,8 +596,9 @@ pub(crate) fn run_controller<S: Source>(ctx: ControllerContext<S>) {
         false
     };
 
-    // A check that failed the run, up to the end of the sink drain.
-    if take_sink_fatal(&mut state, &sink_failures) {
+    // The final commit, a sink's check or a thread that did not stop can have
+    // failed the run since the drain.
+    if state.failure.is_set() {
         state_gauge.set(PipelineState::Failed);
     }
 
@@ -613,10 +611,10 @@ pub(crate) fn run_controller<S: Source>(ctx: ControllerContext<S>) {
     // this point with nothing pending and nothing uncommitted;
     // signal-initiated shutdowns keep their existing semantics (replay on
     // next start).
-    if drained_exit && state.failure.is_none() {
+    if drained_exit && !state.failure.is_set() {
         let pending = checkpointer.max_pending();
         if pending > 0 {
-            state.failure = Some(FatalError {
+            state.failure.record(FatalError {
                 component: "source".into(),
                 reason: with_sink_failures(
                     format!(
@@ -628,7 +626,7 @@ pub(crate) fn run_controller<S: Source>(ctx: ControllerContext<S>) {
                 ),
             });
         } else if !state.pending_commit.is_empty() || final_flush_failed {
-            state.failure = Some(FatalError {
+            state.failure.record(FatalError {
                 component: "source".into(),
                 reason: format!(
                     "source drained and every batch was acknowledged, but the final \
@@ -644,13 +642,13 @@ pub(crate) fn run_controller<S: Source>(ctx: ControllerContext<S>) {
                 ),
             });
         }
-        if state.failure.is_some() {
+        if state.failure.is_set() {
             state_gauge.set(PipelineState::Failed);
         }
     }
 
     let report = ControllerReport {
-        state: match state.failure {
+        state: match state.failure.get() {
             Some(e) => ExitState::Failed(e),
             None => ExitState::Completed,
         },
@@ -690,12 +688,8 @@ impl StopWatch<'_> {
     /// Whether a stop is under way that the drivers must serve now: its
     /// source reads nothing on, or its reserve is reached.
     fn ends_the_wait<S: Source>(&self, source: &mut S) -> bool {
-        if !self.stop.is_set() {
-            return false;
-        }
-        let trigger = self.stop.triggered_at().unwrap_or_else(|| self.clock.now());
-        let times = StopTimes::new(trigger, self.drain_timeout);
-        self.clock.now() >= times.reserve_at || !source.reading_on_stop()
+        StopTimes::of(self.stop, self.clock, self.drain_timeout)
+            .is_some_and(|times| self.clock.now() >= times.reserve_at || !source.reading_on_stop())
     }
 }
 
@@ -769,6 +763,15 @@ pub(super) struct StopTimes {
 }
 
 impl StopTimes {
+    /// The times of the stop that `stop` holds, or `None` when none is asked
+    /// for.
+    fn of(stop: &StopRequest, clock: &dyn Clock, drain_timeout: Duration) -> Option<StopTimes> {
+        stop.is_set().then(|| {
+            let trigger = stop.triggered_at().unwrap_or_else(|| clock.now());
+            StopTimes::new(trigger, drain_timeout)
+        })
+    }
+
     pub(super) fn new(trigger: Instant, drain_timeout: Duration) -> StopTimes {
         let deadline = trigger + drain_timeout;
         let reserve_at = deadline
@@ -817,31 +820,8 @@ struct State {
     revoked_committed: BTreeMap<PartitionId, i64>,
     /// The first error of the run's last commit and its flush.
     final_commit_error: Option<SourceError>,
-    failure: Option<FatalError>,
-}
-
-/// Take every event the pipeline threads have sent, log each failure in it and
-/// return the first.
-pub(super) fn take_driver_fatals(
-    events: &crossbeam_channel::Receiver<DriverEvent>,
-) -> Option<FatalError> {
-    let mut first = None;
-    while let Ok(event) = events.try_recv() {
-        if let DriverEvent::Fatal { thread, error } = event {
-            tracing::error!(thread, error = %error, "pipeline thread reported fatal");
-            first.get_or_insert(error);
-        }
-    }
-    first
-}
-
-/// Take the failure a sink's check raised, keeping any earlier failure.
-/// True when the run has failed.
-fn take_sink_fatal(state: &mut State, sink_failures: &SinkFailures) -> bool {
-    if let Some(error) = sink_failures.fatal() {
-        state.failure.get_or_insert(error);
-    }
-    state.failure.is_some()
+    /// The run's first failure, which other threads record in too.
+    failure: RunFailure,
 }
 
 /// `reason`, followed by each sink that abandoned a batch and why.
@@ -948,10 +928,6 @@ fn handle_driver_event<S: Source>(
                 }
             }
             resume_at_source(source, state, &to_resume);
-        }
-        DriverEvent::Fatal { thread, error } => {
-            tracing::error!(thread, error = %error, "pipeline thread reported fatal");
-            state.failure.get_or_insert(error);
         }
     }
 }
@@ -1115,7 +1091,7 @@ fn commit_cycle<S: Source>(
         }
         Err(e) if e.class() == ErrorClass::Fatal => {
             metrics.commit(false, started.elapsed(&SystemClock));
-            state.failure.get_or_insert(FatalError {
+            state.failure.record(FatalError {
                 component: "source".into(),
                 reason: format!("commit failed fatally: {}", crate::error::chain(&e)),
             });
@@ -1259,7 +1235,7 @@ fn handle_added<S: Source>(
     }
     let partitions: Vec<PartitionId> = groups.keys().copied().collect();
     if let Err(e) = checkpointer.extend_epoch(&partitions) {
-        state.failure.get_or_insert(e);
+        state.failure.record(e);
         return;
     }
 
@@ -1502,7 +1478,7 @@ mod tests {
                 committed: BTreeMap::new(),
                 revoked_committed: BTreeMap::new(),
                 final_commit_error: None,
-                failure: None,
+                failure: RunFailure::default(),
             };
             state.assignment.insert(LaneId(0), (PartitionId(0), 0));
             state.assignment.insert(LaneId(1), (PartitionId(1), 0));

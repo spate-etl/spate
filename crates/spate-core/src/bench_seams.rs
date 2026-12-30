@@ -25,7 +25,7 @@ use crate::error::SourceError;
 use crate::metrics::ComponentLabels;
 use crate::ops::{PushOutcome, RunnableChain, sealed::Sealed};
 use crate::pipeline::driver::{Detached, DriverContext, DriverExit, run_driver};
-use crate::pipeline::{DriverEvent, RuntimeOptions, ThreadControl};
+use crate::pipeline::{DriverEvent, RunFailure, RuntimeOptions, ThreadControl};
 use crate::record::{PartitionId, RawPayload};
 use crate::sink::{EncodedChunk, ShardQueues, shard_queues};
 use crate::source::{DrainBarrier, LaneId, PayloadBatch, SourceLane};
@@ -96,6 +96,7 @@ pub fn poll_loop(polls: usize, lanes: usize, shards: usize, payloads: Option<usi
     let Detached {
         control: control_tx,
         events: events_rx,
+        failure,
         budget,
         health,
     } = detached;
@@ -141,6 +142,7 @@ pub fn poll_loop(polls: usize, lanes: usize, shards: usize, payloads: Option<usi
     // Boxed now so that returning it allocates nothing.
     let kept = Box::new(Kept {
         events: events_rx,
+        failure,
         lane_polls,
         batches,
         payloads: received,
@@ -160,8 +162,8 @@ pub fn poll_loop(polls: usize, lanes: usize, shards: usize, payloads: Option<usi
             "the thread did not stop cleanly"
         );
         assert!(
-            kept.events.try_recv().is_err(),
-            "the thread raised a pause, a resume or a fatal, so it left the path the run measures"
+            kept.events.try_recv().is_err() && !kept.failure.is_set(),
+            "the thread raised a pause, a resume or a failure, so it left the path the run measures"
         );
         let polls = kept
             .lane_polls
@@ -208,6 +210,7 @@ pub fn ungate_shard(budget: &InflightBudget) {
 /// What [`poll_loop`] keeps alive across the run, so it is freed after it.
 struct Kept {
     events: crossbeam_channel::Receiver<DriverEvent>,
+    failure: RunFailure,
     lane_polls: Vec<Arc<AtomicU64>>,
     batches: Arc<AtomicU64>,
     payloads: Arc<AtomicU64>,

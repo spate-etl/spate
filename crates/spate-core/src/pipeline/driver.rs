@@ -7,7 +7,7 @@
 //! retrying a blocked batch, and while draining.
 
 use super::runtime::RuntimeOptions;
-use super::{DriverEvent, PauseCause, ThreadControl};
+use super::{DriverEvent, PauseCause, RunFailure, ThreadControl};
 use crate::admin::HealthState;
 use crate::backoff::Backoff;
 use crate::backpressure::{BackpressureParams, InflightBudget, Transition, WatermarkController};
@@ -108,6 +108,8 @@ pub(crate) struct DriverContext<L> {
     pub params: DriverParams,
     pub control: crossbeam_channel::Receiver<ThreadControl<L>>,
     pub events: crossbeam_channel::Sender<DriverEvent>,
+    /// Where the thread records what fails the run.
+    pub failure: RunFailure,
     pub chain: Box<dyn RunnableChain>,
     pub bp: WatermarkController<SyncClock>,
     pub budget: Arc<InflightBudget>,
@@ -134,6 +136,7 @@ pub(crate) struct DriverContext<L> {
 pub(crate) struct Detached<L> {
     pub control: crossbeam_channel::Sender<ThreadControl<L>>,
     pub events: crossbeam_channel::Receiver<DriverEvent>,
+    pub failure: RunFailure,
     pub budget: Arc<InflightBudget>,
     pub health: Arc<HealthState>,
 }
@@ -157,6 +160,7 @@ impl<L> DriverContext<L> {
     ) -> (Self, Detached<L>) {
         let (control_tx, control) = crossbeam_channel::unbounded();
         let (events, events_rx) = crossbeam_channel::unbounded();
+        let failure = RunFailure::default();
         let budget = Arc::new(InflightBudget::new());
         let health =
             HealthState::with_clock(1, crate::admin::HealthThresholds::default(), clock.clone());
@@ -164,6 +168,7 @@ impl<L> DriverContext<L> {
             params: DriverParams::new(0, options, backpressure, checkpoint),
             control,
             events,
+            failure: failure.clone(),
             chain,
             bp: WatermarkController::new_with_clock(
                 backpressure_params(backpressure),
@@ -181,6 +186,7 @@ impl<L> DriverContext<L> {
         let detached = Detached {
             control: control_tx,
             events: events_rx,
+            failure,
             budget,
             health,
         };
@@ -196,7 +202,7 @@ impl<L> DriverContext<L> {
 pub(crate) fn run_driver<L: SourceLane>(ctx: DriverContext<L>) -> DriverExit {
     let thread = ctx.params.thread;
     let control = ctx.control.clone();
-    let events = ctx.events.clone();
+    let failure = ctx.failure.clone();
     let health = Arc::clone(&ctx.health);
     let mut lanes: Lanes<L> = Lanes::new();
     // Control messages received outside the drain at the top of the loop: by a
@@ -208,12 +214,12 @@ pub(crate) fn run_driver<L: SourceLane>(ctx: DriverContext<L>) -> DriverExit {
     let exit = match ran {
         Ok(exit) => exit,
         Err(panic) => {
-            // Sent before any arrival, because the controller stops reading
-            // events once a shutdown's barrier completes.
-            let _ = events.send(DriverEvent::Fatal {
+            // Recorded before any arrival, because the controller reads the
+            // register once a shutdown's barrier completes.
+            failure.record_on_thread(
                 thread,
-                error: thread_panicked(thread, "pipeline thread", panic.as_ref()),
-            });
+                thread_panicked(thread, "pipeline thread", panic.as_ref()),
+            );
             lanes.settle()
         }
     };
@@ -231,6 +237,7 @@ fn drive<L: SourceLane>(
         params,
         control,
         events,
+        failure,
         chain,
         mut bp,
         budget,
@@ -263,7 +270,7 @@ fn drive<L: SourceLane>(
                 &mut flushed_since_data,
                 &mut bp,
                 &budget,
-                &events,
+                &failure,
                 &health,
                 &params,
                 &*stop_clock,
@@ -276,7 +283,7 @@ fn drive<L: SourceLane>(
                     &*stop_clock,
                     &mut bp,
                     &budget,
-                    &events,
+                    &failure,
                     &health,
                     params.thread,
                     params.blocked_retry,
@@ -324,7 +331,7 @@ fn drive<L: SourceLane>(
                 params.idle_flush,
                 &mut bp,
                 &budget,
-                &events,
+                &failure,
                 params.thread,
             );
             continue;
@@ -395,7 +402,7 @@ fn drive<L: SourceLane>(
                     params.idle_flush,
                     &mut bp,
                     &budget,
-                    &events,
+                    &failure,
                     params.thread,
                 );
             }
@@ -436,6 +443,7 @@ fn drive<L: SourceLane>(
                         &queues,
                         &params,
                         &events,
+                        &failure,
                         lanes,
                         &health,
                         &bp_metrics,
@@ -455,10 +463,7 @@ fn drive<L: SourceLane>(
                         flushed_since_data = false;
                     }
                     if let Err(error) = outcome {
-                        let _ = events.send(DriverEvent::Fatal {
-                            thread: params.thread,
-                            error,
-                        });
+                        failure.record_on_thread(params.thread, error);
                         fatal_reported = true;
                     }
                 }
@@ -471,18 +476,18 @@ fn drive<L: SourceLane>(
                         params.idle_flush,
                         &mut bp,
                         &budget,
-                        &events,
+                        &failure,
                         params.thread,
                     );
                 }
                 Err(e) if e.class() == ErrorClass::Fatal => {
-                    let _ = events.send(DriverEvent::Fatal {
-                        thread: params.thread,
-                        error: FatalError {
+                    failure.record_on_thread(
+                        params.thread,
+                        FatalError {
                             component: format!("driver-{}", params.thread),
                             reason: format!("source poll failed: {}", crate::error::chain(&e)),
                         },
-                    });
+                    );
                     fatal_reported = true;
                 }
                 Err(e) => {
@@ -798,7 +803,7 @@ fn serve<L: SourceLane>(
     flushed_since_data: &mut bool,
     bp: &mut WatermarkController<SyncClock>,
     budget: &InflightBudget,
-    events: &crossbeam_channel::Sender<DriverEvent>,
+    failure: &RunFailure,
     health: &HealthState,
     params: &DriverParams,
     stop_clock: &dyn Clock,
@@ -823,7 +828,7 @@ fn serve<L: SourceLane>(
                     stop_clock,
                     bp,
                     budget,
-                    events,
+                    failure,
                     health,
                     params.thread,
                     params.blocked_retry,
@@ -841,12 +846,7 @@ fn serve<L: SourceLane>(
                     bp.on_push_done();
                 }
                 PushOutcome::Blocked { .. } => bp.on_queue_rejected(budget),
-                PushOutcome::Fatal(error) => {
-                    let _ = events.send(DriverEvent::Fatal {
-                        thread: params.thread,
-                        error,
-                    });
-                }
+                PushOutcome::Fatal(error) => failure.record_on_thread(params.thread, error),
             }
         }
         ThreadControl::DropLanes { lanes: retired } => {
@@ -944,7 +944,7 @@ fn serve_during_hold<L: SourceLane>(
     flushed_since_data: &mut bool,
     bp: &mut WatermarkController<SyncClock>,
     budget: &InflightBudget,
-    events: &crossbeam_channel::Sender<DriverEvent>,
+    failure: &RunFailure,
     health: &HealthState,
     params: &DriverParams,
     stop_clock: &dyn Clock,
@@ -963,7 +963,7 @@ fn serve_during_hold<L: SourceLane>(
             flushed_since_data,
             bp,
             budget,
-            events,
+            failure,
             health,
             params,
             stop_clock,
@@ -1087,6 +1087,7 @@ fn drive_batch<L: SourceLane>(
     queues: &[ShardQueues],
     params: &DriverParams,
     events: &crossbeam_channel::Sender<DriverEvent>,
+    failure: &RunFailure,
     lanes: &mut Lanes<L>,
     health: &HealthState,
     bp_metrics: &BackpressureMetrics,
@@ -1125,7 +1126,7 @@ fn drive_batch<L: SourceLane>(
                         flushed_since_data,
                         bp,
                         budget,
-                        events,
+                        failure,
                         health,
                         params,
                         stop_clock,
@@ -1256,7 +1257,7 @@ fn flush_until(
     stop_clock: &dyn Clock,
     bp: &mut WatermarkController<SyncClock>,
     budget: &InflightBudget,
-    events: &crossbeam_channel::Sender<DriverEvent>,
+    failure: &RunFailure,
     health: &HealthState,
     thread: usize,
     blocked_retry: Duration,
@@ -1284,7 +1285,7 @@ fn flush_until(
                 std::thread::sleep(wait.min(deadline.saturating_duration_since(stop_clock.now())));
             }
             PushOutcome::Fatal(error) => {
-                let _ = events.send(DriverEvent::Fatal { thread, error });
+                failure.record_on_thread(thread, error);
                 return;
             }
         }
@@ -1304,7 +1305,7 @@ fn idle_flush(
     after: Duration,
     bp: &mut WatermarkController<SyncClock>,
     budget: &InflightBudget,
-    events: &crossbeam_channel::Sender<DriverEvent>,
+    failure: &RunFailure,
     thread: usize,
 ) {
     if *flushed_since_data || quiet_for < after {
@@ -1320,9 +1321,7 @@ fn idle_flush(
             // tick, and retry the flush on the next pass.
             bp.on_queue_rejected(budget);
         }
-        PushOutcome::Fatal(error) => {
-            let _ = events.send(DriverEvent::Fatal { thread, error });
-        }
+        PushOutcome::Fatal(error) => failure.record_on_thread(thread, error),
     }
 }
 
@@ -1373,7 +1372,7 @@ mod tests {
     use crate::sink::EncodedChunk;
     use crate::source::DefaultLane;
     use bytesize::ByteSize;
-    use spate_test::{HANG, wait_until};
+    use spate_test::{HANG, LogCapture, wait_until};
     use std::sync::Mutex;
     use std::sync::atomic::AtomicUsize;
     use tokio::sync::mpsc;
@@ -2609,6 +2608,7 @@ mod tests {
         driver: Detached<PanickingLane>,
         clock: Arc<TestClock>,
         thread: crate::task::ThreadHandle<DriverExit>,
+        logs: LogCapture,
         _receivers: Vec<mpsc::Receiver<EncodedChunk>>,
     }
 
@@ -2625,12 +2625,15 @@ mod tests {
                 let add = ThreadControl::AddLane { lane, gate: None };
                 driver.control.send(add).unwrap();
             }
-            let thread =
-                crate::task::spawn_thread("driver-panic", move || run_driver(ctx)).unwrap();
+            let logs = LogCapture::new();
+            let thread = logs.during(tracing::Level::ERROR, || {
+                crate::task::spawn_thread("driver-panic", move || run_driver(ctx)).unwrap()
+            });
             Panicking {
                 driver,
                 clock,
                 thread,
+                logs,
                 _receivers,
             }
         }
@@ -2639,12 +2642,12 @@ mod tests {
             self.driver.control.send(msg).unwrap();
         }
 
-        /// Wait for the thread to report a fatal error, and return its reason.
+        /// Wait for the thread to record a failure, and return its reason.
         fn reported(&self) -> String {
-            match self.driver.events.recv_timeout(HANG) {
-                Ok(DriverEvent::Fatal { thread: 0, error }) => error.reason,
-                other => panic!("the thread reports its panic: {other:?}"),
-            }
+            wait_until(HANG, "the thread to record its panic", || {
+                self.driver.failure.is_set()
+            });
+            self.driver.failure.get().expect("a failure").reason
         }
 
         fn shut_down(&self) -> DrainBarrier {
@@ -2701,16 +2704,12 @@ mod tests {
     #[test]
     fn a_panic_in_a_shutdown_is_reported_before_the_arrival() {
         let Setup {
-            mut ctx,
+            ctx,
             driver,
             clock,
             _receivers,
             ..
         } = Setup::new(Duration::from_millis(1), ChainMode::Ok, AN_HOUR, AN_HOUR);
-        // Holds no event, so the thread stays in its send until the report is
-        // taken.
-        let (events, reports) = crossbeam_channel::bounded(0);
-        ctx.events = events;
         let barrier = DrainBarrier::new(1);
         for msg in [
             ThreadControl::AddLane {
@@ -2724,19 +2723,24 @@ mod tests {
         ] {
             driver.control.send(msg).unwrap();
         }
-        let thread = crate::task::spawn_thread("driver-panic", move || run_driver(ctx)).unwrap();
-        let mut sending = crossbeam_channel::Select::new();
-        sending.recv(&reports);
-        sending.ready_timeout(HANG).expect("the thread reports");
-        let arrivals_owed = barrier.remaining();
-        let report = reports.recv_timeout(HANG);
-        assert!(
-            matches!(report, Ok(DriverEvent::Fatal { .. })),
-            "{report:?}"
-        );
-        assert_eq!(arrivals_owed, 1, "arrived before the report");
+        // The failure's line is written on the thread, so the arrivals still
+        // owed then show which came first.
+        let owed: Arc<Mutex<Vec<usize>>> = Arc::default();
+        let (seen, watched) = (Arc::clone(&owed), barrier.clone());
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::ERROR)
+            .with_writer(move || {
+                seen.lock().unwrap().push(watched.remaining());
+                std::io::sink()
+            })
+            .finish();
+        let thread = tracing::subscriber::with_default(subscriber, || {
+            crate::task::spawn_thread("driver-panic", move || run_driver(ctx)).unwrap()
+        });
         assert!(barrier.wait(HANG), "no arrival");
         assert_eq!(thread.join().unwrap(), DriverExit::Failed);
+        assert_eq!(*owed.lock().unwrap(), [1], "arrived before the report");
+        assert!(driver.failure.is_set());
     }
 
     /// A chain that panics in a flush served during a hold is reported once.
@@ -2759,7 +2763,9 @@ mod tests {
         );
         assert!(run.shut_down().wait(HANG), "no arrival");
         assert_eq!(run.thread.join().unwrap(), DriverExit::Failed);
-        assert_eq!(run.driver.events.try_iter().count(), 0);
+        let lines = run.logs.lines();
+        let reports = lines.iter().filter(|l| l.contains("run failed")).count();
+        assert_eq!(reports, 1, "{lines:?}");
     }
 
     /// A push on a chain that panicked fails with the panic's error, so its
@@ -2809,7 +2815,7 @@ mod tests {
         let run = Panicking::start(ChainMode::BlockForever, min_pause, vec![blocked, other]);
         wait_until(HANG, "the thread to report its panic", || {
             run.clock.advance(min_pause);
-            !run.driver.events.is_empty()
+            run.driver.failure.is_set()
         });
         assert_eq!(
             run.reported(),

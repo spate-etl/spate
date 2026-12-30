@@ -4,6 +4,8 @@ description: "Place each row on the shard that a ClickHouse Distributed table ex
 
 # ClickHouse Distributed parity
 
+import DistributedOptions from '../../../../_options/ClickHouseDistributedSection.mdx';
+
 The sink writes directly to the local table of each shard. With a `distributed`
 block and its [router](#example), it puts each row on the shard that a
 [`Distributed` table](https://clickhouse.com/docs/reference/engines/table-engines/special/distributed)
@@ -55,10 +57,7 @@ If you use another router, the block does not change where the rows go.
 
 These keys go under `sink.clickhouse.distributed`:
 
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `table` | string | `required` | The `Distributed` table, as `table` or `database.table`. |
-| `endpoint` | URL | first replica of the first shard | The server that has the `Distributed` table. Set it if the table is on a different server, such as a separate query node. |
+<DistributedOptions />
 
 The user needs [more grants](./README.mdx#permissions) than for a sink without
 the block.

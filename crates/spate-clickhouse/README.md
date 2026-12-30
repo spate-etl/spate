@@ -66,6 +66,12 @@ fails when `settings` names a setting the sink manages (listed under
 case. Building the sink fails when a URL is `https://` and neither the system
 trust store nor the store's `tls.root_ca` holds a usable certificate.
 
+The queries to `distributed.endpoint` use the login and the trust roots of the
+store. With a `distributed` block, the sink reads the `Distributed` table and
+the cluster again while it runs, and `startup_timeout` also bounds each of those
+requests. Each such read ends within 30 seconds, and `0s` does not turn that
+bound off.
+
 A non-empty store `password` with an `http://` replica or
 `distributed.endpoint` loads, and logs one warning that the credential is
 sent without TLS. The warning names the store's `password`, and each sink that
@@ -191,7 +197,8 @@ lists the column types each format writes.
   relies on replication for the rest, so a shard with more than one replica
   needs a `Replicated*MergeTree` table. A batch acknowledged by a replica that is
   lost before the part replicates is lost. `insert_quorum` in `settings`
-  requires more replicas. See
+  requires more replicas. A retry that the server drops as a duplicate still
+  waits for the quorum of the first insert. See
   [Replicas](https://spate.kainth.dev/docs/user/connectors/sinks/clickhouse#replicas).
 
 ## Metrics

@@ -190,23 +190,15 @@ fn find<'a>(
 struct Source<'a> {
     path: &'a Path,
     items: &'a [Item],
-    /// Every file that was read, for a default function in another module.
+    /// Every file that was read, for a default function or a section in another
+    /// module.
     all: &'a [(PathBuf, String)],
 }
 
 /// The option table of `item`, which `source` declares.
 fn table(item: &ItemStruct, source: &Source<'_>) -> Result<String, String> {
     let name = &item.ident;
-    if !derives_deserialize(&item.attrs)? {
-        return Err(format!(
-            "{name} does not derive `Deserialize`, so its fields may not be its keys"
-        ));
-    }
-    for (key, _) in serde_args(&item.attrs).map_err(|why| format!("{name}: {why}"))? {
-        if key != "deny_unknown_fields" {
-            return Err(unread(&format!("{name}: `#[serde({key})]`")));
-        }
-    }
+    fields_are_keys(item)?;
     let mut out = "| Key | Type | Default | Description |\n|---|---|---|---|\n".to_owned();
     for field in &item.fields {
         let key = field
@@ -220,6 +212,22 @@ fn table(item: &ItemStruct, source: &Source<'_>) -> Result<String, String> {
         }
     }
     Ok(out)
+}
+
+/// An error unless serde reads the fields of `item` as the keys of a map.
+fn fields_are_keys(item: &ItemStruct) -> Result<(), String> {
+    let name = &item.ident;
+    if !derives_deserialize(&item.attrs)? {
+        return Err(format!(
+            "{name} does not derive `Deserialize`, so its fields may not be its keys"
+        ));
+    }
+    for (key, _) in serde_args(&item.attrs).map_err(|why| format!("{name}: {why}"))? {
+        if key != "deny_unknown_fields" {
+            return Err(unread(&format!("{name}: `#[serde({key})]`")));
+        }
+    }
+    Ok(())
 }
 
 /// One row, or `None` for a field that serde skips.
@@ -241,13 +249,16 @@ fn row(field: &Field, key: &str, source: &Source<'_>) -> Result<Option<String>, 
     };
     // `TlsSection` holds one key, `root_ca`, which is unset by default.
     let tls = ident(&ty).is_some_and(|name| name == "TlsSection");
-    let word = type_word(&ty, with.as_deref(), source.items)?;
+    let word = type_word(&ty, with.as_deref(), source)?;
     let default = match default {
         Some(None) if tls || optional => "`none`".to_owned(),
         Some(None) => match word.as_str() {
             "bool" => "`false`".to_owned(),
             "string map" => "`{}`".to_owned(),
-            _ => return Err(unread(&format!("the default of the type {word}"))),
+            _ => match default_word(&ty, source.items)? {
+                Some(value) => format!("`{value}`"),
+                None => return Err(unread(&format!("the default of the type {word}"))),
+            },
         },
         Some(Some(function)) => format!("`{}`", default_value(&function, source)?),
         // A missing `Option` reads as `None`, except under `with`.
@@ -271,8 +282,9 @@ fn unread(what: &str) -> String {
     format!("{what} is not read; extend xtask/src/commands/option_docs.rs")
 }
 
-/// The text of the Type column: a word, or the values of an enum in `items`.
-fn type_word(ty: &Type, with: Option<&str>, items: &[Item]) -> Result<String, String> {
+/// The text of the Type column: a word, or the values of an enum that the
+/// file of `source` declares.
+fn type_word(ty: &Type, with: Option<&str>, source: &Source<'_>) -> Result<String, String> {
     let name = ident(ty).ok_or_else(|| unread("a type that is not a path"))?;
     let map = generic(ty, "BTreeMap");
     let args: Vec<Option<String>> = map.iter().flatten().map(ident).collect();
@@ -280,32 +292,98 @@ fn type_word(ty: &Type, with: Option<&str>, items: &[Item]) -> Result<String, St
     let word = match (name.as_str(), with, args.as_slice()) {
         ("Duration", Some("humantime_serde"), _) => "duration",
         (_, Some(with), _) => return Err(unread(&format!("`{name}` with `{with}`"))),
-        ("String", ..) => "string",
+        ("String" | "Secret", ..) => "string",
         ("bool", ..) => "bool",
         ("usize", ..) => "integer",
         ("ByteSize", ..) => "bytes",
         ("BTreeMap", _, ["String", "String" | "Secret"]) => "string map",
         ("TlsSection", ..) => "path",
-        _ => {
-            return items
-                .iter()
-                .find_map(|item| match item {
-                    Item::Enum(e) if e.ident == name => Some(enum_values(e)),
-                    _ => None,
-                })
-                .unwrap_or_else(|| Err(unread(&format!("the type `{name}`"))));
+        ("Vec", ..) => {
+            let element = generic(ty, "Vec").and_then(|args| args.first().and_then(ident));
+            let element = element.ok_or_else(|| unread("the element of a `Vec`"))?;
+            section(&element, source)?;
+            "list"
         }
+        _ => match declared_enum(ty, source.items) {
+            Some(item) => {
+                let words: Vec<String> = enum_values(item, source.items)?
+                    .into_iter()
+                    .map(|value| format!("`{}`", value.word))
+                    .collect();
+                return Ok(words.join(" \\| "));
+            }
+            None => {
+                section(&name, source)?;
+                "section"
+            }
+        },
     };
     Ok(word.to_owned())
 }
 
-/// The values of an enum as a config file writes them, in the order declared.
-fn enum_values(item: &ItemEnum) -> Result<String, String> {
+/// Checks that the crate of `source` declares one struct `name`, and that a
+/// config file writes it as a map.
+fn section(name: &str, source: &Source<'_>) -> Result<(), String> {
+    let src = source.path.ancestors().find(|dir| dir.ends_with("src"));
+    let mut found = Vec::new();
+    for (path, text) in source.all {
+        if !src.is_some_and(|src| path.starts_with(src)) || !text.contains(name) {
+            continue;
+        }
+        let file = syn::parse_file(text).map_err(|e| format!("{}: {e}", path.display()))?;
+        found.extend(file.items.into_iter().filter_map(|item| match item {
+            Item::Struct(s) if s.ident == name => Some(s),
+            _ => None,
+        }));
+    }
+    match found.as_slice() {
+        [item] if matches!(item.fields, Fields::Named(_)) => fields_are_keys(item),
+        [_] => Err(unread(&format!("{name} without named fields"))),
+        [] => Err(unread(&format!("the type `{name}`"))),
+        _ => Err(format!("more than one struct in the crate is `{name}`")),
+    }
+}
+
+/// The enum in `items` that `ty` names.
+fn declared_enum<'a>(ty: &Type, items: &'a [Item]) -> Option<&'a ItemEnum> {
+    let name = ident(ty)?;
+    items.iter().find_map(|item| match item {
+        Item::Enum(e) if e.ident == name => Some(e),
+        _ => None,
+    })
+}
+
+/// The word of the variant that `#[default]` marks, when `ty` is an enum that
+/// has one.
+fn default_word(ty: &Type, items: &[Item]) -> Result<Option<String>, String> {
+    let Some(item) = declared_enum(ty, items) else {
+        return Ok(None);
+    };
+    let marked = item
+        .variants
+        .iter()
+        .find(|v| v.attrs.iter().any(|a| a.path().is_ident("default")));
+    let values = enum_values(item, items)?;
+    Ok(marked.and_then(|variant| {
+        values
+            .into_iter()
+            .find(|value| variant.ident == value.variant)
+            .map(|value| value.word)
+    }))
+}
+
+/// A variant of an enum, and the word a config file writes for it.
+struct Value {
+    variant: String,
+    word: String,
+}
+
+/// The values of an enum, in the order declared, or in the order its parser
+/// matches them.
+fn enum_values(item: &ItemEnum, items: &[Item]) -> Result<Vec<Value>, String> {
     let name = &item.ident;
     if !derives_deserialize(&item.attrs)? {
-        return Err(format!(
-            "{name} does not derive `Deserialize`, so its variants may not be its values"
-        ));
+        return parsed_values(&name.to_string(), items);
     }
     let args = serde_args(&item.attrs)?;
     let mut snake_case = false;
@@ -322,18 +400,113 @@ fn enum_values(item: &ItemEnum) -> Result<String, String> {
     }
     let mut values = Vec::new();
     for variant in &item.variants {
-        let variant_name = &variant.ident;
+        let variant_name = variant.ident.to_string();
         if !matches!(variant.fields, Fields::Unit) {
             return Err(unread(&format!("{name}::{variant_name} with fields")));
         }
-        if let Some((arg, _)) = serde_args(&variant.attrs)?.first() {
-            return Err(unread(&format!(
-                "`#[serde({arg})]` on {name}::{variant_name}"
-            )));
+        let mut word = snake(&variant_name);
+        for (arg, value) in serde_args(&variant.attrs)? {
+            match (arg.as_str(), value) {
+                ("rename", Some(renamed)) => word = renamed,
+                _ => {
+                    return Err(unread(&format!(
+                        "`#[serde({arg})]` on {name}::{variant_name}"
+                    )));
+                }
+            }
         }
-        values.push(format!("`{}`", snake(&variant_name.to_string())));
+        values.push(Value {
+            variant: variant_name,
+            word,
+        });
     }
-    Ok(values.join(" \\| "))
+    Ok(values)
+}
+
+/// The words that the `FromStr` of the enum `name` matches. An enum that
+/// derives no `Deserialize` is taken to read its value through it.
+///
+/// A last arm that binds the rest is left out, because its words cannot be
+/// listed. The doc comment of the field states them.
+fn parsed_values(name: &str, items: &[Item]) -> Result<Vec<Value>, String> {
+    let from_str = items
+        .iter()
+        .find_map(|item| match item {
+            Item::Impl(i) if ident(&i.self_ty).is_some_and(|ty| ty == name) => {
+                let (path, _) = i.trait_.as_ref()?;
+                path.segments.last().filter(|s| s.ident == "FromStr")?;
+                i.items.iter().find_map(|item| match item {
+                    // The trait has no other method.
+                    syn::ImplItem::Fn(f) => Some(f),
+                    _ => None,
+                })
+            }
+            _ => None,
+        })
+        .ok_or_else(|| {
+            format!(
+                "{name} derives no `Deserialize` and has no `FromStr` in the same file, so \
+                 its values are unknown"
+            )
+        })?;
+    let refused = |what: &str| unread(&format!("{what} in the `from_str` of {name}"));
+    let [syn::Stmt::Expr(Expr::Match(body), None)] = from_str.block.stmts.as_slice() else {
+        return Err(refused("a body that is not one `match`"));
+    };
+    let on_parameter = match (from_str.sig.inputs.first(), &*body.expr) {
+        (Some(syn::FnArg::Typed(parameter)), Expr::Path(on)) => match &*parameter.pat {
+            syn::Pat::Ident(parameter) => on.path.is_ident(&parameter.ident),
+            _ => false,
+        },
+        _ => false,
+    };
+    if !on_parameter {
+        return Err(refused("a `match` that is not on the parameter"));
+    }
+    let mut values = Vec::new();
+    for (i, arm) in body.arms.iter().enumerate() {
+        let word = match &arm.pat {
+            syn::Pat::Lit(syn::ExprLit {
+                lit: Lit::Str(word),
+                ..
+            }) => word.value(),
+            // A constant looks like a binding here, but cannot be the last arm.
+            syn::Pat::Ident(rest) if rest.subpat.is_none() && i + 1 == body.arms.len() => break,
+            _ => return Err(refused("a pattern that is not one word")),
+        };
+        let variant = ok_variant(&arm.body, name)
+            .ok_or_else(|| refused(&format!("an arm that is not `Ok({name}::…)`")))?;
+        values.push(Value { variant, word });
+    }
+    Ok(values)
+}
+
+/// The variant in `Ok(name::Variant)` or `Ok(name::Variant(…))`.
+fn ok_variant(expr: &Expr, name: &str) -> Option<String> {
+    let Expr::Call(ok) = expr else { return None };
+    let Expr::Path(function) = &*ok.func else {
+        return None;
+    };
+    if !function.path.is_ident("Ok") {
+        return None;
+    }
+    let value = match ok.args.first()? {
+        Expr::Call(variant) => &*variant.func,
+        value => value,
+    };
+    let Expr::Path(value) = value else {
+        return None;
+    };
+    let segments: Vec<String> = value
+        .path
+        .segments
+        .iter()
+        .map(|s| s.ident.to_string())
+        .collect();
+    match segments.as_slice() {
+        [ty, variant] if ty == name => Some(variant.clone()),
+        _ => None,
+    }
 }
 
 /// A variant's name under serde's `snake_case`, which puts an underscore
@@ -588,7 +761,10 @@ mod tests {
     }
 
     fn declared(item: &str, rest: &str) -> Result<String, String> {
-        let sources = [(PathBuf::from("demo.rs"), format!("{item}\n{rest}"))];
+        let sources = [(
+            PathBuf::from("crates/demo/src/demo.rs"),
+            format!("{item}\n{rest}"),
+        )];
         find("Demo", &sources).expect("declares Demo once").1
     }
 
@@ -664,6 +840,184 @@ mod tests {
             rows(fields, "fn size() -> ByteSize { ByteSize::mb(1) }"),
             "| `a` | bytes | `1MB` | A. |\n"
         );
+    }
+
+    #[test]
+    fn a_secret_a_list_and_a_section_render_their_kind() {
+        let fields = "
+            /// A.
+            #[serde(default)]
+            pub a: Option<Secret>,
+            /// B.
+            pub b: Vec<Part>,
+            /// C.
+            #[serde(default)]
+            pub c: Option<Part>,
+        ";
+        let rest = "
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Part { a: String }
+        ";
+        assert_eq!(
+            rows(fields, rest),
+            "| `a` | string | `none` | A. |\n\
+             | `b` | list | `required` | B. |\n\
+             | `c` | section | `none` | C. |\n"
+        );
+    }
+
+    /// A struct in another file is a section only when the same crate declares
+    /// it, and declares it once.
+    #[test]
+    fn a_section_is_read_from_the_same_crate() {
+        let part = "#[derive(Deserialize)]\nstruct Part { a: String }";
+        let render = |others: &[&str]| {
+            let demo = "#[derive(Deserialize)]\nstruct Demo {\n/// A.\na: Part,\n}";
+            let mut sources = vec![(PathBuf::from("crates/b/src/store.rs"), demo.to_owned())];
+            sources.extend(others.iter().map(|p| (PathBuf::from(p), part.to_owned())));
+            find("Demo", &sources).expect("declares Demo once").1
+        };
+        assert_eq!(
+            render(&["crates/a/src/config.rs", "crates/b/src/x/config.rs"]),
+            Ok(
+                "| Key | Type | Default | Description |\n|---|---|---|---|\n\
+                 | `a` | section | `required` | A. |\n"
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            render(&["crates/a/src/config.rs"]),
+            Err("Demo::a: the type `Part` is not read; extend \
+                 xtask/src/commands/option_docs.rs"
+                .to_owned())
+        );
+        assert_eq!(
+            render(&["crates/b/src/config.rs", "crates/b/src/x.rs"]),
+            Err("Demo::a: more than one struct in the crate is `Part`".to_owned())
+        );
+    }
+
+    /// The marked variant is not the first one, and its word is not its name in
+    /// snake case.
+    #[test]
+    fn a_renamed_variant_renders_its_new_name() {
+        let fields = "
+            /// A.
+            pub a: Format,
+            /// B.
+            #[serde(default)]
+            pub b: Format,
+        ";
+        let rest = r#"
+            #[derive(Default, Deserialize)]
+            #[serde(rename_all = "snake_case")]
+            enum Format {
+                Native,
+                #[serde(rename = "rowbinary")]
+                #[default]
+                RowBinary,
+            }
+        "#;
+        assert_eq!(
+            rows(fields, rest),
+            "| `a` | `native` \\| `rowbinary` | `required` | A. |\n\
+             | `b` | `native` \\| `rowbinary` | `rowbinary` | B. |\n"
+        );
+    }
+
+    /// The words differ from the variants' names, so they can come only from
+    /// the parser of `Codec`.
+    #[test]
+    fn an_enum_with_its_own_parser_renders_the_words_it_matches() {
+        let fields = "
+            /// A.
+            pub a: Codec,
+            /// B.
+            #[serde(default)]
+            pub b: Codec,
+            /// C.
+            #[serde(default)]
+            pub c: Option<Codec>,
+        ";
+        let rest = r#"
+            impl FromStr for Other {
+                fn from_str(s: &str) -> Result<Self, String> {
+                    match s { "other" => Ok(Other::A), rest => Err(rest.to_owned()) }
+                }
+            }
+            impl Display for Codec {
+                fn from_str(s: &str) -> Result<Self, String> {
+                    match s { "shown" => Ok(Codec::None), rest => Err(rest.to_owned()) }
+                }
+            }
+            #[derive(Default)]
+            enum Codec { None, #[default] Lz4, Zstd(i32) }
+            impl std::str::FromStr for Codec {
+                type Err = String;
+                fn from_str(s: &str) -> Result<Self, Self::Err> {
+                    match s {
+                        "off" => Ok(Codec::None),
+                        "fast" => Ok(Codec::Lz4),
+                        "small" => Ok(Codec::Zstd(LEVEL)),
+                        other => level(other),
+                    }
+                }
+            }
+        "#;
+        assert_eq!(
+            rows(fields, rest),
+            "| `a` | `off` \\| `fast` \\| `small` | `required` | A. |\n\
+             | `b` | `off` \\| `fast` \\| `small` | `fast` | B. |\n\
+             | `c` | `off` \\| `fast` \\| `small` | `none` | C. |\n"
+        );
+    }
+
+    #[test]
+    fn a_parser_the_generator_cannot_read_is_an_error() {
+        let pattern = "a pattern that is not one word";
+        let arm = "an arm that is not `Ok(Codec::…)`";
+        let on = "a `match` that is not on the parameter";
+        for (body, what) in [
+            (
+                "let s = s.trim(); match s { \"a\" => Ok(Codec::A), o => no(o) }",
+                "a body that is not one `match`",
+            ),
+            ("parse(s)", "a body that is not one `match`"),
+            ("match s.trim() { \"a\" => Ok(Codec::A), o => no(o) }", on),
+            ("match t { \"a\" => Ok(Codec::A), o => no(o) }", on),
+            (
+                "match s { \"a\" if on() => Ok(Codec::A), o => no(o) }",
+                pattern,
+            ),
+            (
+                "match s { \"a\" | \"b\" => Ok(Codec::A), o => no(o) }",
+                pattern,
+            ),
+            ("match s { \"a\" => Ok(Codec::A), _ => no() }", pattern),
+            ("match s { A => Ok(Codec::A), o => no(o) }", pattern),
+            (
+                "match s { \"a\" => Ok(Codec::A), o @ \"b\" => no(o) }",
+                pattern,
+            ),
+            ("match s { \"a\" => Codec::A, o => no(o) }", arm),
+            ("match s { \"a\" => Err(Codec::A), o => no(o) }", arm),
+            ("match s { \"a\" => Ok(Other::A), o => no(o) }", arm),
+            ("match s { \"a\" => Ok(level(3)), o => no(o) }", arm),
+        ] {
+            let rest = format!(
+                "enum Codec {{ A }}\nimpl FromStr for Codec {{\n\
+                 fn from_str(s: &str) -> Result<Self, String> {{ {body} }}\n}}"
+            );
+            assert_eq!(
+                demo("/// D.\na: Codec,", &rest),
+                Err(format!(
+                    "Demo::a: {what} in the `from_str` of Codec is not read; extend \
+                     xtask/src/commands/option_docs.rs"
+                )),
+                "{body}"
+            );
+        }
     }
 
     #[test]
@@ -840,6 +1194,38 @@ mod tests {
                 format!("the type `PathBuf` {extend}"),
             ),
             (
+                "/// D.\na: Vec<String>,",
+                "",
+                format!("the type `String` {extend}"),
+            ),
+            (
+                "/// D.\na: Vec<(u8, u8)>,",
+                "",
+                format!("the element of a `Vec` {extend}"),
+            ),
+            (
+                "/// D.\na: Vec<Part>,",
+                "struct Part { a: String }",
+                "Part does not derive `Deserialize`, so its fields may not be its keys".to_owned(),
+            ),
+            (
+                "/// D.\na: Part,",
+                "#[derive(Deserialize)]\n#[serde(transparent)]\nstruct Part { a: String }",
+                format!("Part: `#[serde(transparent)]` {extend}"),
+            ),
+            (
+                "/// D.\na: Part,",
+                "#[derive(Deserialize)]\nstruct Part(String);",
+                format!("Part without named fields {extend}"),
+            ),
+            (
+                "/// D.\n#[serde(default)]\na: Codec,",
+                "enum Codec { A, #[default] B }\nimpl FromStr for Codec {\n\
+                 fn from_str(s: &str) -> Result<Self, String> {\n\
+                 match s { \"a\" => Ok(Codec::A), o => no(o) } } }",
+                format!("the default of the type `a` {extend}"),
+            ),
+            (
                 "/// D.\na: BTreeMap<String, usize>,",
                 "",
                 format!("the type `BTreeMap` {extend}"),
@@ -897,7 +1283,8 @@ mod tests {
             (
                 "/// D.\na: Codec,",
                 "#[serde(rename_all = \"snake_case\")]\nenum Codec { A }",
-                "Codec does not derive `Deserialize`, so its variants may not be its values"
+                "Codec derives no `Deserialize` and has no `FromStr` in the same file, so its \
+                 values are unknown"
                     .to_owned(),
             ),
             (
@@ -925,8 +1312,14 @@ mod tests {
             (
                 "/// D.\na: Codec,",
                 "#[derive(Deserialize)]\n#[serde(rename_all = \"snake_case\")]\n\
-                 enum Codec { A, #[serde(rename = \"c\")] B }",
-                format!("`#[serde(rename)]` on Codec::B {extend}"),
+                 enum Codec { #[serde(rename = \"c\")] A, #[serde(alias = \"d\")] B }",
+                format!("`#[serde(alias)]` on Codec::B {extend}"),
+            ),
+            (
+                "/// D.\na: Codec,",
+                "#[derive(Deserialize)]\n#[serde(rename_all = \"snake_case\")]\n\
+                 enum Codec { #[serde(rename = \"c\")] A, #[serde(skip)] B }",
+                format!("`#[serde(skip)]` on Codec::B {extend}"),
             ),
             (
                 "/// D.\n#[serde(default)]\na: Codec,",
@@ -1127,7 +1520,14 @@ mod tests {
     #[test]
     fn the_committed_pages_import_structs_that_render() {
         let tables = tables(repository()).expect("every imported struct renders");
-        for name in ["KafkaFeedConfig", "KafkaSinkConfig", "KafkaSourceConfig"] {
+        for name in [
+            "ClickHouseDistributedSection",
+            "ClickHouseSinkConfig",
+            "ClickHouseStoreConfig",
+            "KafkaFeedConfig",
+            "KafkaSinkConfig",
+            "KafkaSourceConfig",
+        ] {
             assert!(tables.contains_key(name), "{name}: {tables:?}");
         }
     }

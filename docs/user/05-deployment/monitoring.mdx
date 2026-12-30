@@ -275,8 +275,8 @@ replica left in the shard; the whole-shard outage escalation, with
 [Metrics](../07-reference/metrics.md).
 
 A sink that attaches a check publishes `spate_sink_check_failing`. It reads `1`
-while the check cannot tell whether the sink's remote still matches what the
-sink read at build, and the sink logs the first such round at `WARN`. `/readyz`
+while the check cannot tell whether the sink can still write correctly without a
+restart, and the sink logs the first such round at `WARN`. `/readyz`
 does not follow it, so alert on it, for example on
 `spate_sink_check_failing == 1` for more than 10 minutes.
 

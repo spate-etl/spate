@@ -510,10 +510,10 @@ Configured on the exporter, by name suffix or full name:
   0 through failed probe cycles until one succeeds. Pair with a rising
   `spate_sink_replica_errors_total{replica}` to identify the failing endpoints.
 - `spate_sink_check_failing == 1` for more than 10m — the sink's check has not
-  been able to tell whether its remote still matches what the sink read at
-  build, so a change there would go unseen. The sink logs the first failing
-  round at `WARN` under `sink check could not tell whether its remote still
-  matches`, with the error.
+  been able to tell whether the sink can still write correctly without a
+  restart, so a change on the sink's remote, for example, would go unseen. The
+  sink logs the first failing round at `WARN` under `sink check could not tell
+  whether the sink needs a restart`, with the error.
 - `spate_sink_retry_backoff_seconds` sustained near `retry.max` — the shard is
   parked between attempts, not idle. Threshold at `(1 - retry.jitter) *
   retry.max`, **not** at `retry.max`: jitter only ever shortens a delay, so at

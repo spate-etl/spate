@@ -131,10 +131,13 @@ feed, and the run can end `Completed` without the records of a unit that reaches
 After a partition moves to a new leader, the Kafka client can continue to use
 the old broker. Each write to the partition then times out, and a retry does not
 help. When this continues for longer than `misplaced_partition_timeout`, the
-pipeline fails without waiting for `checkpoint.stalled_fail_after`. This also
-applies to a seeded S3 run. The error names the partition and both brokers.
-After a restart, the client connects to the new leader, and the source reads the
-records again.
+pipeline fails without waiting for `checkpoint.stalled_fail_after`. The error
+names the partition and both brokers. After a restart, the client connects to
+the new leader, and the source reads the records again.
+
+A seeded S3 run also fails in this case, and nothing restarts it. After the run,
+read `MemoryFeed::unsettled` and `MemoryFeed::dead_letters`, and give those
+units to a new run.
 
 ### Large records
 

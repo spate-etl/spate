@@ -1614,7 +1614,7 @@ impl SinkCheckRun {
                     tracing::warn!(
                         sink = %self.sink,
                         error = %crate::error::chain(&e),
-                        "sink check could not tell whether its remote still matches"
+                        "sink check could not tell whether the sink needs a restart"
                     );
                 }
                 self.failing = true;

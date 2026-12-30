@@ -2036,4 +2036,59 @@ mod store_tests {
         assert_eq!(script.last_committed(partition), None);
         assert_eq!(report.final_watermarks, []);
     }
+
+    /// A partition stuck on a seeded S3 run fails the run, and the unit that
+    /// the sink did not write stays unsettled in its feed.
+    #[test]
+    fn a_stuck_partition_on_a_seeded_run_leaves_the_unit_unsettled() {
+        use spate_core::deser::BytesPassthrough;
+        use spate_core::feed::memory::MemoryFeed;
+        use spate_core::pipeline::{ExitState, Pipeline, RuntimeOptions};
+        use spate_json::JsonFormat;
+        use spate_object_store::s3::S3Source;
+        use spate_test_s3_feed as s3;
+
+        let sink = unreachable_sink(", misplaced_partition_timeout: 30s");
+        stick(&sink.endpoints[0][0]);
+        let dir = tempfile::tempdir().expect("dir");
+        let data = s3::data_dir(&dir);
+        let unit = s3::stage(&data, "a.ndjson", &s3::recs("a", 5));
+        let feed = MemoryFeed::new();
+        s3::publish(&feed, unit.clone());
+        let mut config = PipelineConfig::from_str(&s3::pipeline_yaml(
+            &s3::file_source(&data, ""),
+            "feed: { memory: {} }\n",
+            "{ interval: 100ms, drain_timeout: 10s }",
+        ))
+        .expect("config");
+        config.pipeline.name = spate_test::unique_name("kafka-sink-stuck-seeded");
+        let pipeline = Pipeline::from_config(config)
+            .expect("builder")
+            .with_seeded_feed(Arc::new(feed.clone()));
+        let source = S3Source::from_component_config(
+            &pipeline.config().source,
+            &pipeline.io_handle(),
+            || JsonFormat::default().framer_factory(1 << 20)(),
+        )
+        .expect("source");
+        let encoder = sink.encoder(BytesPassthrough);
+        let runtime = spate_test::passthrough_runtime(
+            pipeline,
+            source,
+            sink,
+            encoder,
+            RuntimeOptions::default(),
+        );
+        let report = spate_test::PipelineRun::spawn(move || runtime.run())
+            .wait_exit(spate_test::HANG)
+            .expect("the check ends the run")
+            .expect("the run starts");
+        let ExitState::Failed(reason) = &report.state else {
+            panic!("the run must fail: {report:?}");
+        };
+        assert!(reason.to_string().contains("does not lead it"), "{reason}");
+        assert_eq!(feed.unsettled(), [unit]);
+        assert_eq!(feed.dead_letters(), []);
+        assert_eq!(feed.counts().acknowledged, 0);
+    }
 }

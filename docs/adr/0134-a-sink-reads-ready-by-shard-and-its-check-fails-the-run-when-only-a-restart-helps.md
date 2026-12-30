@@ -231,9 +231,9 @@ back on its leader before a round clears the verdict, and the sink writes on.
 A `Fatal` error from `write_batch` abandons one batch, and the run fails only
 once the watermark has stalled for `checkpoint.stalled_fail_after`. On a seeded
 feed the run does not fail at all, and each unit fails back into the same stuck
-client until it is dead-lettered. The check ends the run at once in both cases.
-Replacing the producer in place would need the old one to give up its messages
-first, and a restart already does that.
+client until it is dead-lettered. The check ends the run within one check round
+in both cases. Replacing the producer in place would need the old one to give up
+its messages first, and a restart already does that.
 
 ### The ClickHouse re-read
 

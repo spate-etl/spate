@@ -92,14 +92,15 @@ impl Default for RuntimeOptions {
 /// upkeep cadence.
 const IO_BUSY_INTERVAL: Duration = Duration::from_secs(5);
 
-/// How long `run` waits for the source and the feed to close and the io
-/// runtime to stop. The wait counts from the drain deadline, or from the
-/// teardown's start when that is later, as after a final commit past the
-/// deadline. A controller panic and a refused start leave no deadline, so the
-/// wait then counts from the teardown's start. At the defaults the drain
-/// deadline leaves 5 s before an orchestrator's kill; the pool's backstop takes
-/// 1 s of it, and this leaves 1 s of the rest to the final commit. A pipeline
-/// thread given up on at [`DRIVER_JOIN_GRACE`] takes 500 ms of that second.
+/// How long `run`, or a build that fails, waits for the source and the feed to
+/// close and the io runtime to stop. The wait counts from the drain deadline,
+/// or from the teardown's start when that is later, as after a final commit
+/// past the deadline. A controller panic, a refused start and a build error
+/// leave no deadline, so the wait then counts from the teardown's start. At the
+/// defaults the drain deadline leaves 5 s before an orchestrator's kill; the
+/// pool's backstop takes 1 s of it, and this leaves 1 s of the rest to the final
+/// commit. A pipeline thread given up on at [`DRIVER_JOIN_GRACE`] takes 500 ms
+/// of that second.
 const CLOSE_GRACE: Duration = Duration::from_secs(3);
 
 /// How long past their own deadline `run` waits for the pipeline threads to
@@ -216,8 +217,9 @@ pub struct PipelineRuntime<S: Source> {
     // is one `checkpoint.interval`.
     chase_window: Option<Duration>,
     options: RuntimeOptions,
-    io: tokio::runtime::Runtime,
+    // Declared before `io`, because its `Drop` may still need the runtime.
     feed: Option<(Arc<dyn Feed>, FeedOrigin)>,
+    io: tokio::runtime::Runtime,
     io_busy_interval: Duration,
     io_busy_window: Duration,
     // What the builder started before `run`.
@@ -654,7 +656,7 @@ impl<S: Source + 'static> PipelineRuntime<S> {
             Err(e) => {
                 let feed = self.feed.map(|(feed, _)| feed);
                 drop((self.assembled, self.chains, self.sink));
-                close_refused_start(self.source, feed, self.io, &*self.stop_clock);
+                close_unstarted(self.source, feed, self.io, &*self.stop_clock);
                 return Err(e);
             }
         };
@@ -817,7 +819,7 @@ impl<S: Source + 'static> PipelineRuntime<S> {
                     );
                     drop((signal_task, probe_task, self.assembled));
                     drop((self.chains, self.sink));
-                    close_refused_start(self.source, kept_feed, io, &*self.stop_clock);
+                    close_unstarted(self.source, kept_feed, io, &*self.stop_clock);
                     return Err(StartError::Io(e));
                 }
             }
@@ -889,7 +891,7 @@ impl<S: Source + 'static> PipelineRuntime<S> {
                     &health,
                 );
                 drop((signal_task, probe_task, admin, upkeep_task, self.sink));
-                close_refused_start(ctx.source, kept_feed, io, &*self.stop_clock);
+                close_unstarted(ctx.source, kept_feed, io, &*self.stop_clock);
                 return Err(StartError::Io(e));
             }
         };
@@ -1299,9 +1301,9 @@ fn tear_down_by<F: FnOnce() + Send + 'static>(teardown: F, by: Instant, clock: &
     }
 }
 
-/// Drop `source`, then `feed`, then stop `io`, after a start that `run`
-/// refused, and wait for it at most [`CLOSE_GRACE`] on `clock`.
-fn close_refused_start<S: Source + 'static, F: Feed + ?Sized + 'static>(
+/// Drop `source`, then `feed`, then stop `io`, for a pipeline that never
+/// started, and wait for it at most [`CLOSE_GRACE`] on `clock`.
+pub(super) fn close_unstarted<S: Source + 'static, F: Feed + ?Sized + 'static>(
     source: S,
     feed: Option<Arc<F>>,
     io: tokio::runtime::Runtime,
@@ -1316,7 +1318,8 @@ fn close_refused_start<S: Source + 'static, F: Feed + ?Sized + 'static>(
     }
 }
 
-/// Log that `run` returns while the source or the feed still closes.
+/// Log that the caller gets its result while the source or the feed still
+/// closes.
 fn warn_close_left_running(source: &str, feed: Option<&str>) {
     tracing::warn!(
         source = %source,

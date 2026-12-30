@@ -9060,6 +9060,14 @@ struct RunClock {
 }
 
 impl RunClock {
+    fn frozen() -> Arc<Self> {
+        Arc::new(RunClock {
+            clock: crate::clock::TestClock::frozen(),
+            reader: Mutex::new(None),
+            reads: AtomicUsize::new(0),
+        })
+    }
+
     fn advance(&self, by: Duration) {
         self.clock.advance(by);
     }
@@ -9120,10 +9128,7 @@ impl HeldRun {
 
     /// The line `run` logged when it gave up on the teardown, if any.
     fn gave_up_line(&self) -> Option<String> {
-        self.logs
-            .lines()
-            .into_iter()
-            .find(|line| line.contains("had not closed by the end of its grace"))
+        gave_up_line(&self.logs)
     }
 }
 
@@ -9140,6 +9145,24 @@ impl HeldRun {
             .expect("run stops the sink probe before its teardown");
         self.clock.wait_for_reads();
     }
+}
+
+/// Fires when the I/O runtime behind `io` shuts down.
+fn signal_io_stop(io: &tokio::runtime::Handle) -> mpsc::Receiver<()> {
+    let (stopped_tx, io_stopped) = mpsc::channel();
+    let guard = SendOnDrop(stopped_tx);
+    io.spawn(async move {
+        let _guard = guard;
+        std::future::pending::<()>().await;
+    });
+    io_stopped
+}
+
+/// The line logged when the wait for a teardown gave up, if any.
+fn gave_up_line(logs: &LogCapture) -> Option<String> {
+    logs.lines()
+        .into_iter()
+        .find(|line| line.contains("had not closed by the end of its grace"))
 }
 
 /// Start `source` under `cfg`, with `feed` when given, and a sink probe that
@@ -9160,19 +9183,10 @@ fn run_held_with(
     customize: impl FnOnce(PipelineRuntime<HookedSource>) -> PipelineRuntime<HookedSource>,
 ) -> HeldRun {
     let (_metrics, io, assembled) = super::builder::assemble(&cfg).expect("assemble");
-    let (stopped_tx, io_stopped) = mpsc::channel();
-    let guard = SendOnDrop(stopped_tx);
-    io.spawn(async move {
-        let _guard = guard;
-        std::future::pending::<()>().await;
-    });
     let handle = io.handle().clone();
+    let io_stopped = signal_io_stop(&handle);
     let (queues, receivers) = shard_queues(1, 8);
-    let clock = Arc::new(RunClock {
-        clock: crate::clock::TestClock::frozen(),
-        reader: Mutex::new(None),
-        reads: AtomicUsize::new(0),
-    });
+    let clock = RunClock::frozen();
     let failures = SinkFailures::new();
     let budgets: Arc<Mutex<Vec<Duration>>> = Arc::default();
     let drain_takes: Arc<Mutex<Duration>> = Arc::default();
@@ -9265,6 +9279,26 @@ fn blocking_hook() -> (
         let _ = released.recv();
     });
     (hook, entered, release)
+}
+
+/// The I/O runtime a [`spawning_hook`] spawns on, set by the test.
+type IoSlot = Arc<Mutex<Option<tokio::runtime::Handle>>>;
+
+/// A drop hook that spawns work on the runtime in the slot, waits for it, and
+/// reports whether it ran.
+fn spawning_hook() -> (Box<dyn FnOnce() + Send>, IoSlot, mpsc::Receiver<bool>) {
+    let (ran_tx, ran) = mpsc::channel();
+    let slot = IoSlot::default();
+    let io_for_drop = Arc::clone(&slot);
+    let hook = Box::new(move || {
+        let io = io_for_drop.lock().unwrap().take().expect("the handle");
+        let (done_tx, done) = mpsc::channel();
+        io.spawn(async move {
+            let _ = done_tx.send(());
+        });
+        let _ = ran_tx.send(done.recv_timeout(HANG).is_ok());
+    });
+    (hook, slot, ran)
 }
 
 /// The drain deadline in `test_config`, from a stop on a frozen clock.
@@ -9408,20 +9442,11 @@ fn an_abandoned_feed_drop_keeps_its_series_claimed() {
 fn an_abandoned_source_drop_keeps_the_io_runtime() {
     let (source, _shared, _script) = FakeSource::new();
     let mut source = HookedSource::new(source);
-    let (entered_tx, entered) = mpsc::channel();
-    let (release, released) = mpsc::channel::<()>();
-    let (ran_tx, ran) = mpsc::channel();
-    let io_slot: Arc<Mutex<Option<tokio::runtime::Handle>>> = Arc::default();
-    let io_for_drop = Arc::clone(&io_slot);
+    let (block, entered, release) = blocking_hook();
+    let (spawn_work, io_slot, ran) = spawning_hook();
     source.on_drop = Some(Box::new(move || {
-        let _ = entered_tx.send(());
-        let _ = released.recv();
-        let io = io_for_drop.lock().unwrap().take().expect("the handle");
-        let (done_tx, done) = mpsc::channel();
-        io.spawn(async move {
-            let _ = done_tx.send(());
-        });
-        let _ = ran_tx.send(done.recv_timeout(HANG).is_ok());
+        block();
+        spawn_work();
     }));
     let run = run_held(test_config(1), source, None);
     *io_slot.lock().unwrap() = Some(run.io.clone());
@@ -9507,17 +9532,8 @@ fn the_teardown_stops_the_io_runtime_last() {
 fn the_feed_drops_before_the_io_runtime_stops() {
     let (source, _shared, _script) = FakeSource::new();
     let source = HookedSource::new(source);
-    let (ran_tx, ran) = mpsc::channel();
-    let io_slot: Arc<Mutex<Option<tokio::runtime::Handle>>> = Arc::default();
-    let io_for_drop = Arc::clone(&io_slot);
-    let feed = HookedFeed::shared(move || {
-        let io = io_for_drop.lock().unwrap().take().expect("the handle");
-        let (done_tx, done) = mpsc::channel();
-        io.spawn(async move {
-            let _ = done_tx.send(());
-        });
-        let _ = ran_tx.send(done.recv_timeout(HANG).is_ok());
-    });
+    let (hook, io_slot, ran) = spawning_hook();
+    let feed = HookedFeed::shared(hook);
     let mut cfg = test_config(1);
     cfg.feed = feed_section("memory: {}");
     let run = run_held(cfg, source, Some(feed));
@@ -9553,24 +9569,29 @@ fn the_io_tasks_stop_before_a_teardown_that_outlasts_run() {
     run.wait_for_the_teardown();
 }
 
-/// Wait for a drop of the refused start `run` to block, and check that `run`
-/// returns 3 s later on the stop clock and no sooner. Returns the error and
-/// the line that names what `run` left closing.
+/// Wait for a drop to block, and check that the thread `join` returns 3 s later
+/// on `clock` and no sooner.
+fn returns_at_the_close_grace<T>(
+    join: &std::thread::JoinHandle<T>,
+    clock: &RunClock,
+    entered: &mpsc::Receiver<()>,
+) {
+    entered.recv_timeout(HANG).expect("the drop starts");
+    clock.advance(Duration::from_secs(3) - Duration::from_millis(1));
+    clock.wait_for_reads();
+    assert!(!join.is_finished(), "gave up before the grace ended");
+    clock.advance(Duration::from_millis(1));
+    wait_until(HANG, "the call to return", || join.is_finished());
+}
+
+/// Check that the refused start `run` gives up on a blocked drop at its grace.
+/// Returns the error and the line that names what `run` left closing.
 fn refused_past_its_grace(
     run: HeldRun,
     entered: &mpsc::Receiver<()>,
     release: mpsc::Sender<()>,
 ) -> (StartError, String) {
-    entered.recv_timeout(HANG).expect("the drop starts");
-    run.clock
-        .advance(Duration::from_secs(3) - Duration::from_millis(1));
-    run.clock.wait_for_reads();
-    assert!(
-        !run.join.is_finished(),
-        "run gave up before its grace ended"
-    );
-    run.clock.advance(Duration::from_millis(1));
-    wait_until(HANG, "run to return", || run.join.is_finished());
+    returns_at_the_close_grace(&run.join, &run.clock, entered);
     let line = run.gave_up_line().expect("run logs the close it left");
     assert!(line.trim_start().starts_with("WARN"), "{line}");
     drop(release);
@@ -9646,17 +9667,8 @@ fn a_refused_spawn_gives_up_on_a_source_drop_at_its_grace() {
 #[test]
 fn a_refused_start_drops_the_feed_before_the_io_runtime_stops() {
     let source = HookedSource::new(FakeSource::new().0);
-    let (ran_tx, ran) = mpsc::channel();
-    let io_slot: Arc<Mutex<Option<tokio::runtime::Handle>>> = Arc::default();
-    let io_for_drop = Arc::clone(&io_slot);
-    let feed = HookedFeed::shared(move || {
-        let io = io_for_drop.lock().unwrap().take().expect("the handle");
-        let (done_tx, done) = mpsc::channel();
-        io.spawn(async move {
-            let _ = done_tx.send(());
-        });
-        let _ = ran_tx.send(done.recv_timeout(HANG).is_ok());
-    });
+    let (hook, io_slot, ran) = spawning_hook();
+    let feed = HookedFeed::shared(hook);
     let run = run_held_with(test_config(1), source, Some(feed), move |runtime| {
         *io_slot.lock().unwrap() = Some(runtime.io_handle());
         let mut options = test_options();
@@ -9672,6 +9684,153 @@ fn a_refused_start_drops_the_feed_before_the_io_runtime_stops() {
     assert_eq!(run.gave_up_line(), None);
     let err = run.join.join().unwrap().expect_err("a refused start");
     assert!(err.to_string().contains("max_records"), "{err}");
+}
+
+/// An `into_runtime` call on a thread of its own, timed on a frozen clock.
+struct HeldBuild {
+    join: std::thread::JoinHandle<Result<(), super::BuildError>>,
+    clock: Arc<RunClock>,
+    /// Fires when the I/O runtime shuts down, the close's last step.
+    io_stopped: mpsc::Receiver<()>,
+    logs: LogCapture,
+}
+
+impl HeldBuild {
+    fn start(pipeline: super::Pipeline, source: HookedSource) -> Self {
+        let io_stopped = signal_io_stop(&pipeline.io_handle());
+        let clock = RunClock::frozen();
+        let logs = LogCapture::new();
+        let (build_clock, build_logs) = (Arc::clone(&clock), logs.clone());
+        let join = std::thread::spawn(move || {
+            build_logs.during(tracing::Level::INFO, || {
+                pipeline.into_runtime_on(source, &*build_clock).map(drop)
+            })
+        });
+        *clock.reader.lock().unwrap() = Some(join.thread().id());
+        HeldBuild {
+            join,
+            clock,
+            io_stopped,
+            logs,
+        }
+    }
+
+    /// The error of a build whose close has ended.
+    fn error(self) -> super::BuildError {
+        self.io_stopped
+            .recv_timeout(HANG)
+            .expect("the close shuts the I/O runtime down");
+        wait_until(HANG, "into_runtime to return", || self.join.is_finished());
+        self.join.join().unwrap().expect_err("a build error")
+    }
+
+    /// Check that the build gives up on a blocked drop at its grace. Returns
+    /// the error and the line that names what it left closing.
+    fn error_past_its_grace(
+        self,
+        entered: &mpsc::Receiver<()>,
+        release: mpsc::Sender<()>,
+    ) -> (super::BuildError, String) {
+        returns_at_the_close_grace(&self.join, &self.clock, entered);
+        let line = gave_up_line(&self.logs).expect("the build logs the close it left");
+        assert!(line.trim_start().starts_with("WARN"), "{line}");
+        drop(release);
+        (self.error(), line)
+    }
+}
+
+/// A pipeline over `cfg` with a sink and a chain factory installed.
+fn complete_pipeline(cfg: PipelineConfig) -> super::Pipeline {
+    super::Pipeline::from_config(cfg)
+        .expect("builder")
+        .sink(null_sink(1))
+        .expect("sink")
+        .chains(|_| unreachable!("nothing runs the pipeline"))
+}
+
+/// A build error with a source `Drop` that never returns holds `into_runtime`
+/// for the 3 s grace, then returns and logs the source. Regression for #3062.
+#[test]
+fn a_build_error_gives_up_on_a_source_drop_at_its_grace() {
+    let mut source = HookedSource::new(FakeSource::new().0);
+    let (hook, entered, release) = blocking_hook();
+    source.on_drop = Some(hook);
+    let pipeline = super::Pipeline::from_config(test_config(1)).expect("builder");
+    let (err, line) = HeldBuild::start(pipeline, source).error_past_its_grace(&entered, release);
+    assert!(matches!(err, super::BuildError::MissingSink), "{err:?}");
+    assert!(line.contains("source=hooked"), "{line}");
+}
+
+/// A feed `Drop` that never returns holds a build error for the same grace, and
+/// the line names the feed. The error comes from an entry check, past the ones
+/// for a missing step. Regression for #3062.
+#[test]
+fn a_build_error_gives_up_on_a_feed_drop_at_its_grace() {
+    let (hook, entered, release) = blocking_hook();
+    let store = crate::config::ComponentConfig::new("kafka", serde_yaml::Value::Null);
+    let pipeline = complete_pipeline(test_config(1).with_store("events", store))
+        .with_feed(HookedFeed::shared(hook));
+    let source = HookedSource::new(FakeSource::new().0);
+    let (err, line) = HeldBuild::start(pipeline, source).error_past_its_grace(&entered, release);
+    assert!(err.to_string().starts_with("stores.events: "), "{err}");
+    assert!(line.contains("memory"), "{line}");
+}
+
+/// A build error drops the feed while the I/O runtime still runs, and logs
+/// nothing about a close that ends in time.
+#[test]
+fn a_build_error_drops_the_feed_before_the_io_runtime_stops() {
+    let (hook, io_slot, ran) = spawning_hook();
+    let pipeline = super::Pipeline::from_config(test_config(1))
+        .expect("builder")
+        .with_feed(HookedFeed::shared(hook));
+    *io_slot.lock().unwrap() = Some(pipeline.io_handle());
+    let build = HeldBuild::start(pipeline, HookedSource::new(FakeSource::new().0));
+    assert!(
+        ran.recv_timeout(HANG).expect("the feed drops"),
+        "work the feed's Drop spawned did not run"
+    );
+    let logs = build.logs.clone();
+    let err = build.error();
+    assert!(matches!(err, super::BuildError::MissingSink), "{err:?}");
+    assert_eq!(gave_up_line(&logs), None);
+}
+
+/// A pipeline or a runtime dropped without a run drops its feed while the I/O
+/// runtime still runs.
+#[test]
+fn an_unrun_pipeline_drops_the_feed_before_the_io_runtime_stops() {
+    for assembled in [false, true] {
+        let (hook, io_slot, ran) = spawning_hook();
+        let pipeline = complete_pipeline(test_config(1)).with_feed(HookedFeed::shared(hook));
+        *io_slot.lock().unwrap() = Some(pipeline.io_handle());
+        if assembled {
+            let source = HookedSource::new(FakeSource::new().0);
+            drop(pipeline.into_runtime(source).expect("into_runtime"));
+        } else {
+            drop(pipeline);
+        }
+        assert!(
+            ran.recv_timeout(HANG).expect("the feed drops"),
+            "assembled={assembled}: work the feed's Drop spawned did not run"
+        );
+    }
+}
+
+/// A source that panics in its `Drop` does not replace the build error, and the
+/// panic is logged.
+#[test]
+fn a_panic_in_a_source_drop_still_returns_the_build_error() {
+    let mut source = HookedSource::new(FakeSource::new().0);
+    source.on_drop = Some(Box::new(|| panic!("the drop broke")));
+    let pipeline = super::Pipeline::from_config(test_config(1)).expect("builder");
+    let build = HeldBuild::start(pipeline, source);
+    let logs = build.logs.clone();
+    let err = build.error();
+    assert!(matches!(err, super::BuildError::MissingSink), "{err:?}");
+    let line = logs.wait_for_line(HANG, "background thread panicked");
+    assert!(line.trim_start().starts_with("ERROR"), "{line}");
+    assert!(line.contains("the drop broke"), "{line}");
 }
 
 /// The controller thread logs to the subscriber that is the default on the

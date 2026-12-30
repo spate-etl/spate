@@ -6,6 +6,7 @@ import {ratio} from '../helpers/contrast';
 import {gotoRoute} from '../helpers/navigate';
 import {VIEWPORTS} from '../helpers/routes';
 import {headerSearch, searchHeader} from '../helpers/search';
+import {setBrowserText} from '../helpers/text';
 
 /** WCAG 2.2 SC 1.4.3, text contrast. */
 const FLOOR = 4.5;
@@ -42,6 +43,12 @@ async function selection(page: Page) {
     }),
     active,
   );
+}
+
+/** How far the open results pass each side of the window, in pixels. */
+async function cutOff(page: Page) {
+  const {x, width} = (await page.locator('.navbar__search [class*="dropdownMenu_"]').boundingBox())!;
+  return {left: Math.max(0, -x), right: Math.max(0, x + width - page.viewportSize()!.width)};
 }
 
 for (const colorMode of ['light', 'dark'] as const) {
@@ -229,4 +236,40 @@ test.describe('clear button', () => {
       await expect(options(page)).toHaveCount(0);
     });
   }
+});
+
+// Regression for #3098. The plugin makes the results wider from 577px.
+test.describe('search results: position', () => {
+  test.use({colorMode: 'light'});
+
+  for (const {width, text} of [
+    {width: 320, text: 16},
+    {width: 390, text: 16},
+    {width: 577, text: 16},
+    {width: 640, text: 16},
+    {width: 360, text: 24},
+    {width: 390, text: 32},
+    {width: 577, text: 32},
+  ]) {
+    test(`the results are on screen at ${width}px with ${text}px text`, async ({page, colorMode}) => {
+      await page.setViewportSize({width, height: 844});
+      await gotoRoute(page, 'kafkaSource', colorMode);
+      if (text !== 16) await setBrowserText(page, text);
+      await searchHeader(page, 'offset');
+      await expect.poll(() => cutOff(page)).toEqual({left: 0, right: 0});
+    });
+  }
+
+  test('the results line up with the search box at 997px, where there is no Menu button', async ({page, colorMode}) => {
+    await page.setViewportSize({width: 997, height: 844});
+    await gotoRoute(page, 'kafkaSource', colorMode);
+    await searchHeader(page, 'offset');
+    const right = async (selector: string) => {
+      const {x, width} = (await page.locator(selector).boundingBox())!;
+      return x + width;
+    };
+    const box = await right('.navbar__search-input');
+    expect(await right('.navbar__search [class*="dropdownMenu_"]')).toBeCloseTo(box, 0);
+    expect(await cutOff(page)).toEqual({left: 0, right: 0});
+  });
 });

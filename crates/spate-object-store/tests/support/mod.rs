@@ -54,6 +54,7 @@ pub(crate) struct PipelineYaml {
     checkpoint: String,
     url: String,
     source: Vec<(String, String)>,
+    sink: Vec<(String, String)>,
     /// The `object_store` entries of the `s3` store `data` the source names,
     /// indented eight spaces, or `None` for a source naming no store.
     store: Option<String>,
@@ -109,6 +110,7 @@ impl PipelineYaml {
             checkpoint: "100ms".to_owned(),
             url,
             source: vec![("split_target_bytes".to_owned(), "1MiB".to_owned())],
+            sink: Vec::new(),
             store,
             sections: String::new(),
             fed_by_code: false,
@@ -128,6 +130,12 @@ impl PipelineYaml {
     /// Adds `key: value` under `source.s3`.
     pub(crate) fn source(mut self, key: &str, value: &str) -> Self {
         self.source.push((key.to_owned(), value.to_owned()));
+        self
+    }
+
+    /// Adds `key: value` under `sink`, beside `capture`.
+    pub(crate) fn sink(mut self, key: &str, value: &str) -> Self {
+        self.sink.push((key.to_owned(), value.to_owned()));
         self
     }
 
@@ -164,7 +172,10 @@ impl PipelineYaml {
             )),
             None => {}
         }
-        yaml.push_str("sink: { capture: {} }\n");
+        yaml.push_str("sink:\n  capture: {}\n");
+        for (key, value) in &self.sink {
+            yaml.push_str(&format!("  {key}: {value}\n"));
+        }
         yaml.push_str(&self.sections);
         if !self.fed_by_code && !self.sections.lines().any(|l| l.starts_with("feed:")) {
             yaml.push_str("feed:\n  memory: {}\n");
@@ -223,7 +234,7 @@ pub(crate) fn launch_customized(
         options,
         pre,
         None,
-        None,
+        |runtime| runtime,
         line_framer,
         make_source,
         Records::Bytes,
@@ -242,9 +253,29 @@ pub(crate) fn launch_framed(
         options,
         pre,
         None,
-        None,
+        |runtime| runtime,
         framer,
         |source, _io| source,
+        Records::Bytes,
+    )
+}
+
+/// [`launch_customized`] with `customize` applied to the runtime before it runs.
+pub(crate) fn launch_customized_runtime(
+    yaml: &str,
+    options: RuntimeOptions,
+    pre: impl FnOnce(&SinkScript),
+    customize: impl FnOnce(PipelineRuntime<S3Source>) -> PipelineRuntime<S3Source>,
+    make_source: impl FnOnce(S3Source, tokio::runtime::Handle) -> S3Source,
+) -> Launched {
+    launch_inner(
+        yaml,
+        options,
+        pre,
+        None,
+        customize,
+        line_framer,
+        make_source,
         Records::Bytes,
     )
 }
@@ -258,15 +289,12 @@ pub(crate) fn launch_customized_on_clock(
     clock: Arc<TestClock>,
     make_source: impl FnOnce(S3Source, tokio::runtime::Handle) -> S3Source,
 ) -> Launched {
-    launch_inner(
+    launch_customized_runtime(
         yaml,
         options,
         pre,
-        None,
-        Some(clock),
-        line_framer,
+        |runtime| runtime.with_stop_clock(clock),
         make_source,
-        Records::Bytes,
     )
 }
 
@@ -284,7 +312,7 @@ pub(crate) fn launch_with_feed(
         options,
         pre,
         Some((feed, false)),
-        None,
+        |runtime| runtime,
         line_framer,
         make_source,
         Records::Bytes,
@@ -305,7 +333,7 @@ pub(crate) fn launch_with_seeded_feed(
         options,
         pre,
         Some((feed, true)),
-        None,
+        |runtime| runtime,
         line_framer,
         make_source,
         Records::Bytes,
@@ -327,7 +355,7 @@ pub(crate) fn launch_with_feed_on_clock(
         options,
         pre,
         Some((feed, false)),
-        Some(clock),
+        |runtime| runtime.with_stop_clock(clock),
         line_framer,
         make_source,
         Records::Bytes,
@@ -388,7 +416,7 @@ fn launch_inner(
     pre: impl FnOnce(&SinkScript),
     // The feed code passes in, and whether it passes it as seeded.
     feed: Option<(Arc<dyn Feed>, bool)>,
-    stop_clock: Option<Arc<TestClock>>,
+    customize: impl FnOnce(PipelineRuntime<S3Source>) -> PipelineRuntime<S3Source>,
     framer: impl Fn() -> Box<dyn RecordFramer> + Send + Sync + 'static,
     make_source: impl FnOnce(S3Source, tokio::runtime::Handle) -> S3Source,
     records: Records,
@@ -419,10 +447,7 @@ fn launch_inner(
         Records::Bytes => passthrough_runtime(pipeline, source, sink, TestEncoder, options),
         Records::Keyed => keyed_runtime(pipeline, source, sink, options),
     };
-    let runtime = match stop_clock {
-        Some(clock) => runtime.with_stop_clock(clock),
-        None => runtime,
-    };
+    let runtime = customize(runtime);
     let shutdown = runtime.shutdown_handle();
     let run = PipelineRun::spawn(move || runtime.run());
     Launched {
@@ -529,7 +554,7 @@ fn notifications_launch(
         test_options(),
         pre,
         None,
-        None,
+        |runtime| runtime,
         line_framer,
         move |source, _io| source.with_store(store).with_feed(feed),
         records,
@@ -640,7 +665,7 @@ pub(crate) fn launch_keyed_customized(
         options,
         |_| {},
         None,
-        None,
+        |runtime| runtime,
         line_framer,
         make_source,
         Records::Keyed,

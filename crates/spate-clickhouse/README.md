@@ -67,9 +67,10 @@ case. Building the sink fails when a URL is `https://` and neither the system
 trust store nor the store's `tls.root_ca` holds a usable certificate.
 
 The queries to `distributed.endpoint` use the login and the trust roots of the
-store. With a `distributed` block, `startup_timeout` also bounds each request
-that reads the block again while the sink runs. Each such read ends within 30
-seconds, and `0s` does not turn that bound off.
+store. With a `distributed` block, the sink reads the `Distributed` table and
+the cluster again while it runs, and `startup_timeout` also bounds each of those
+requests. Each such read ends within 30 seconds, and `0s` does not turn that
+bound off.
 
 A non-empty store `password` with an `http://` replica or
 `distributed.endpoint` loads, and logs one warning that the credential is

@@ -134,7 +134,6 @@ source:
   kafka:
     topic: orders
     group_id: orders-etl
-    startup_timeout: 60s
     rdkafka:
       group.instance.id: ${HOSTNAME}
 ```
@@ -143,10 +142,9 @@ The name must stay the same after a restart, as it does for a pod in a
 StatefulSet. `consumers` must be 1.
 
 An identity that is new to the group can wait for the partitions of other
-consumers. For that wait, set `startup_timeout` longer than
-`session.timeout.ms`, and at least 15 seconds longer than
-`checkpoint.drain_timeout`. The other consumer can use 10 of those seconds for
-its final commit.
+consumers. If the group is still waiting for those consumers when
+`startup_timeout` ends, the source keeps waiting until `assignment_timeout`,
+counted from the start.
 
 When the pipeline stops, the final commit can take up to 10 seconds, and the
 close can take up to 10 seconds more.
@@ -271,7 +269,7 @@ Set an alert for each of these conditions:
 
 | Error or symptom | Cause | Solution |
 |---|---|---|
-| `no partition assignment within …` | The source cannot connect to the brokers, or the topic does not exist. For a new `group.instance.id`, the group can also be waiting for other consumers. | Read the end of the message, which has the last connection error. For a new identity, increase `startup_timeout`. |
+| `no partition assignment within …` | The source cannot connect to the brokers, the topic does not exist, or the group refused the source. | Read the end of the message, which has the last consumer error. If the group refused the source, correct `session.timeout.ms` or `partition.assignment.strategy`. |
 | `no partition assignment for … after joining the group` | Another consumer kept its partitions for longer than `assignment_timeout`. | Find the consumer that does not leave the group, or increase `assignment_timeout`. |
 | `no partition assignment for … after a revocation`, or `… after a rebalance error` | The source lost its partitions and got none within `assignment_timeout`. | Read the end of the message, which has the last consumer error. |
 | `Static consumer fenced` | Two consumers have the same `group.instance.id`. | Give each replica its own value, and set `consumers` to 1. |

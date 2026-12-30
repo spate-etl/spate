@@ -125,8 +125,9 @@
 
 use crate::KafkaStoreConfig;
 use crate::client::{
-    CLOSE_WAIT, PendingCommit, check_assignment, close_in_background, epoch_of, list_offsets,
-    listed_offset, send_commit, set_epoch, shown_partitions,
+    CLOSE_WAIT, JoinAnswer, JoinQuery, PendingCommit, ask_for_join, check_assignment,
+    close_in_background, epoch_of, list_offsets, listed_offset, send_commit, set_epoch,
+    shown_partitions,
 };
 use crate::config::KafkaSourceConfig;
 use crate::context::{Intent, SourceContext, SourceHooks};
@@ -156,8 +157,8 @@ use spate_core::metrics::SourceMetrics;
 use spate_core::record::PartitionId;
 use spate_core::source::{DrainBarrier, LaneId, Source, SourceCtx, SourceEvent, SourceMetricsCtx};
 use spate_core::telemetry::RateLimit;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// How long the source holds one consumer's assignment for the others of the
@@ -174,6 +175,15 @@ const COMMIT_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long an offer whose start could not be settled waits for its next
 /// attempt. Without a pace every poll repeats a blocking broker round trip.
 const START_RETRY_PACE: Duration = Duration::from_secs(1);
+
+/// How long before `startup_timeout` the source starts to ask the group
+/// coordinator about a static member's join. If that is more than half of
+/// `startup_timeout`, the source starts at the half.
+const JOIN_QUERY_LEAD: Duration = Duration::from_secs(5);
+
+/// The least time between an answer about a static member's join and the next
+/// request.
+const JOIN_QUERY_PACE: Duration = Duration::from_secs(1);
 
 /// How long after the runtime pauses a lane, with no poll of its partition
 /// since, the partition is paused at the client. A client pause drops the
@@ -252,9 +262,15 @@ struct Member {
     /// completes it once the runtime has drained.
     revoke_arrived: bool,
     saw_first_assignment: bool,
-    /// The group has taken a join of this consumer. It stays set when a
-    /// coordinator move clears the client's member id.
+    /// The group has taken a join of this consumer. The client's member id shows
+    /// it, or for a static member the group coordinator's answer. It stays set
+    /// when a coordinator move clears the client's member id.
     join_taken: bool,
+    /// The request out to the group coordinator about a static member's join.
+    /// The mutex makes it `Sync`, and `get_mut` reads it with no lock.
+    join_query: Option<Mutex<JoinQuery<SourceContext>>>,
+    /// The earliest time for the next such request.
+    next_join_query: Option<Instant>,
     phase: Phase,
     /// Committed offset per held partition, read before its assignment, for
     /// the partition's [`Shared`].
@@ -279,6 +295,13 @@ struct Member {
     /// librdkafka mock gives a member no id while its join waits.
     #[cfg(test)]
     member_id: Option<bool>,
+    /// The time limit of each request about this consumer's join.
+    #[cfg(test)]
+    join_queries: Vec<Duration>,
+    /// What [`Member::join_answer`] returns in place of the coordinator's answer.
+    /// The librdkafka mock does not serve the request.
+    #[cfg(test)]
+    join_answer: Option<Option<JoinAnswer>>,
 }
 
 impl Member {
@@ -323,13 +346,59 @@ impl Member {
         crate::client::group_generation(&self.consumer)
     }
 
-    /// Whether the group coordinator has given this consumer a member id.
+    /// Whether the group coordinator has given this consumer a member id. A
+    /// dynamic member gets one before its join waits, and a static member only
+    /// when its join completes.
     fn has_member_id(&self) -> bool {
         #[cfg(test)]
         if let Some(has) = self.member_id {
             return has;
         }
         crate::client::has_member_id(&self.consumer)
+    }
+
+    /// Asks the coordinator of `group` whether it holds the join of this static
+    /// member, `instance`, or takes the answer to the request already out. Never
+    /// waits. Each request fails after `limit`.
+    fn query_join(
+        &mut self,
+        group: &str,
+        instance: &str,
+        limit: Duration,
+        now: Instant,
+        waited: Duration,
+    ) {
+        if self.join_query.is_some() {
+            let Some(answer) = self.join_answer() else {
+                return;
+            };
+            tracing::debug!(
+                group,
+                instance,
+                ?answer,
+                ?waited,
+                "asked the group whether it holds this member's join"
+            );
+            self.join_query = None;
+            self.join_taken = answer == JoinAnswer::Held;
+            self.next_join_query = Some(now + JOIN_QUERY_PACE);
+        } else if self.next_join_query.is_none_or(|at| now >= at) {
+            #[cfg(test)]
+            self.join_queries.push(limit);
+            self.join_query = ask_for_join(&self.consumer, group, instance, limit).map(Mutex::new);
+        }
+    }
+
+    /// The coordinator's answer to the request out, once it is here.
+    fn join_answer(&mut self) -> Option<JoinAnswer> {
+        #[cfg(test)]
+        if let Some(answer) = self.join_answer {
+            return answer;
+        }
+        let query = self.join_query.as_mut()?.get_mut();
+        query
+            .unwrap_or_else(PoisonError::into_inner)
+            .poll(Duration::ZERO)
     }
 }
 
@@ -935,6 +1004,9 @@ impl KafkaSource {
         }
         self.saw_first_assignment = true;
         self.assignment_wait = None;
+        for member in &mut self.members {
+            member.join_query = None;
+        }
         self.last_consumer_error = None;
         self.prune_partition_series();
         if lanes.is_empty() {
@@ -1521,6 +1593,9 @@ impl KafkaSource {
     /// join only when its rebalance ends, which waits for a dead member's session
     /// to time out and for a live member to give up its partitions.
     ///
+    /// A static member has no member id until its join completes, so near
+    /// `startup_timeout` the source asks the group coordinator about it.
+    ///
     /// The startup deadline stays when a start position keeps failing, and when
     /// `assignment_timeout` has passed too.
     fn extend_a_taken_join(&mut self) {
@@ -1533,8 +1608,23 @@ impl KafkaSource {
         for member in &mut self.members {
             member.join_taken = member.join_taken || member.has_member_id();
         }
-        let waited = self.clock.now().saturating_duration_since(wait.since);
-        if !deadline_passed(self.config.startup_timeout, waited)
+        let now = self.clock.now();
+        let waited = now.saturating_duration_since(wait.since);
+        let timeout = self.config.startup_timeout;
+        let lead = JOIN_QUERY_LEAD.min(timeout / 2);
+        // The limit goes to librdkafka in whole milliseconds, so a shorter one
+        // would be zero.
+        let limit = lead.max(Duration::from_millis(1));
+        if !timeout.is_zero()
+            && waited >= timeout - lead
+            && let Some((_, instance)) = self.config.property(|key| key == "group.instance.id")
+            && !instance.is_empty()
+        {
+            for member in self.members.iter_mut().filter(|m| !m.join_taken) {
+                member.query_join(&self.config.group_id, instance, limit, now, waited);
+            }
+        }
+        if !deadline_passed(timeout, waited)
             || deadline_passed(self.config.assignment_timeout, waited)
             || self.start_retry_at.is_some()
             || !self.members.iter().all(|m| m.join_taken)
@@ -2201,6 +2291,8 @@ impl Source for KafkaSource {
                 revoke_arrived: false,
                 saw_first_assignment: false,
                 join_taken: false,
+                join_query: None,
+                next_join_query: None,
                 phase: Phase::Joining,
                 committed_at_assign: FastMap::default(),
                 watermarks: FastMap::default(),
@@ -2211,6 +2303,10 @@ impl Source for KafkaSource {
                 generation: None,
                 #[cfg(test)]
                 member_id: None,
+                #[cfg(test)]
+                join_queries: Vec::new(),
+                #[cfg(test)]
+                join_answer: None,
             });
         }
         self.members = members;
@@ -7841,6 +7937,179 @@ mod tests {
             }
             assert_eq!(source.committable_partitions(0), [0]);
             assert!(source.assignment_wait.is_none());
+        }
+
+        /// A source with the `group.instance.id` `instance` and no member id,
+        /// waiting on its join under a 30 s `startup_timeout` and a 300 s
+        /// `assignment_timeout`. The group coordinator gives `answer`.
+        fn joining_static(
+            instance: &str,
+            answer: Option<JoinAnswer>,
+        ) -> (KafkaSource, Arc<TestClock>) {
+            let mut cfg = test_config();
+            cfg.startup_timeout = Duration::from_secs(30);
+            cfg.assignment_timeout = Duration::from_secs(300);
+            cfg.rdkafka
+                .insert("group.instance.id".to_owned(), instance.to_owned());
+            let (mut source, clock) = opened_unassigned(cfg, 1);
+            source.members[0].member_id = Some(false);
+            source.members[0].join_answer = Some(answer);
+            (source, clock)
+        }
+
+        /// How many requests the source sent about its join.
+        fn queries(source: &KafkaSource) -> usize {
+            source.members[0].join_queries.len()
+        }
+
+        /// A static member outlives `startup_timeout` once the group says it
+        /// holds the join, and then fails at `assignment_timeout`. Regression for
+        /// #3060.
+        #[test]
+        fn a_held_static_join_waits_until_assignment_timeout() {
+            let (mut source, clock) = joining_static("a", Some(JoinAnswer::Held));
+            let lines = spate_test::capture_logs(tracing::Level::WARN, || {
+                clock.advance(Duration::from_secs(25));
+                poll_quiet(&mut source);
+                poll_quiet(&mut source);
+                clock.advance(Duration::from_secs(5) + Duration::from_nanos(1));
+                poll_quiet(&mut source);
+                clock.advance(Duration::from_secs(270) - Duration::from_nanos(1));
+                poll_quiet(&mut source);
+            });
+            assert_eq!(extensions(&lines).len(), 1, "{lines:?}");
+            assert_eq!(queries(&source), 1, "nothing is asked after `Held`");
+
+            clock.advance(Duration::from_nanos(1));
+            match source.poll_events(Duration::ZERO) {
+                Err(e) => {
+                    assert_eq!(e.class(), ErrorClass::Fatal, "{e}");
+                    assert!(e.reason().contains("after joining the group"), "{e}");
+                }
+                other => panic!("expected the deadline error, got {other:?}"),
+            }
+        }
+
+        /// A static member fails at `startup_timeout` under any other answer, or
+        /// none.
+        #[test]
+        fn a_static_join_the_group_does_not_hold_fails_at_startup_timeout() {
+            for answer in [
+                None,
+                Some(JoinAnswer::NotHeld),
+                Some(JoinAnswer::Failed(RDKafkaErrorCode::OperationTimedOut)),
+            ] {
+                let (mut source, clock) = joining_static("a", answer);
+                clock.advance(Duration::from_secs(25));
+                poll_quiet(&mut source);
+                poll_quiet(&mut source);
+                assert_eq!(queries(&source), 1, "{answer:?}");
+                clock.advance(Duration::from_secs(5) + Duration::from_nanos(1));
+                assert_startup_error(&mut source);
+            }
+        }
+
+        /// The source asks again one second after an answer that is not `Held`,
+        /// and a later `Held` still counts.
+        #[test]
+        fn a_static_join_is_asked_about_once_a_second() {
+            let (mut source, clock) = joining_static("a", Some(JoinAnswer::NotHeld));
+            clock.advance(Duration::from_secs(25));
+            poll_quiet(&mut source);
+            poll_quiet(&mut source);
+            source.members[0].join_answer = Some(Some(JoinAnswer::Held));
+            clock.advance(Duration::from_secs(1) - Duration::from_nanos(1));
+            poll_quiet(&mut source);
+            assert_eq!(queries(&source), 1);
+            clock.advance(Duration::from_nanos(1));
+            poll_quiet(&mut source);
+            assert_eq!(queries(&source), 2);
+            poll_quiet(&mut source);
+            clock.advance(Duration::from_secs(5));
+            poll_quiet(&mut source);
+        }
+
+        /// One request is out at a time.
+        #[test]
+        fn a_static_join_waits_for_an_answer_before_it_asks_again() {
+            let (mut source, clock) = joining_static("a", None);
+            clock.advance(Duration::from_secs(25));
+            for _ in 0..4 {
+                poll_quiet(&mut source);
+                clock.advance(Duration::from_secs(1));
+            }
+            assert_eq!(queries(&source), 1);
+        }
+
+        /// The source asks from 5 s before `startup_timeout`, and each request
+        /// fails by then.
+        #[test]
+        fn a_static_join_is_asked_about_near_startup_timeout() {
+            let (mut source, clock) = joining_static("a", None);
+            clock.advance(Duration::from_secs(25) - Duration::from_nanos(1));
+            poll_quiet(&mut source);
+            assert_eq!(queries(&source), 0);
+            clock.advance(Duration::from_nanos(1));
+            poll_quiet(&mut source);
+            assert_eq!(source.members[0].join_queries, [Duration::from_secs(5)]);
+        }
+
+        /// Under a `startup_timeout` shorter than 10 s the source asks in its last
+        /// half, and the request's limit is at least 1 ms.
+        #[test]
+        fn a_short_startup_timeout_is_asked_about_in_its_last_half() {
+            for (timeout, limit) in [
+                (Duration::from_secs(4), Duration::from_secs(2)),
+                (Duration::from_millis(1), Duration::from_millis(1)),
+            ] {
+                let (mut source, clock) = joining_static("a", None);
+                source.config.startup_timeout = timeout;
+                clock.advance(timeout / 2 - Duration::from_nanos(1));
+                poll_quiet(&mut source);
+                assert_eq!(queries(&source), 0, "{timeout:?}");
+                clock.advance(Duration::from_nanos(1));
+                poll_quiet(&mut source);
+                assert_eq!(source.members[0].join_queries, [limit], "{timeout:?}");
+            }
+        }
+
+        /// Nothing is asked about a join the group is known to have taken, with
+        /// `startup_timeout` off, or for a member with no instance id.
+        #[test]
+        fn only_a_waiting_static_member_is_asked_about() {
+            let (mut taken, taken_clock) = joining_static("a", None);
+            taken.members[0].member_id = Some(true);
+            let (mut off, off_clock) = joining_static("a", None);
+            off.config.startup_timeout = Duration::ZERO;
+            let (empty, empty_clock) = joining_static("", None);
+            let (mut dynamic, dynamic_clock) = joining(1);
+            dynamic.members[0].member_id = Some(false);
+            for (name, mut source, clock) in [
+                ("taken", taken, taken_clock),
+                ("off", off, off_clock),
+                ("empty", empty, empty_clock),
+                ("dynamic", dynamic, dynamic_clock),
+            ] {
+                clock.advance(Duration::from_secs(30));
+                poll_quiet(&mut source);
+                assert_eq!(queries(&source), 0, "{name}");
+            }
+        }
+
+        /// An accepted assignment drops the request still out, which holds a
+        /// reference to the consumer.
+        #[test]
+        fn an_accepted_assignment_drops_the_request_about_the_join() {
+            let (mut source, clock) = joining_static("a", None);
+            clock.advance(Duration::from_secs(25));
+            poll_quiet(&mut source);
+            assert_eq!(Arc::strong_count(&source.members[0].consumer), 2);
+            push_intent(&source, Intent::Assign(tpl_of(&[0])));
+            match source.poll_events(Duration::ZERO) {
+                Ok(SourceEvent::LanesAssigned(lanes)) => drop(lanes),
+                other => panic!("expected the offer's lane, got {other:?}"),
+            }
+            assert_eq!(Arc::strong_count(&source.members[0].consumer), 1);
         }
 
         /// With `assignment_timeout` off, a taken join is waited for without a

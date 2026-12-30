@@ -84,11 +84,12 @@ pub(crate) fn queue_url(queue_url: &str) -> Result<Url, ConfigError> {
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct SqsFeedConfig {
-    /// The queue's URL, as `GetQueueUrl` returns it. A standard queue: the
-    /// feed refuses a FIFO queue.
+    /// The URL of the queue. It cannot contain a user name, a password or a
+    /// fragment.
     pub queue_url: String,
-    /// How long a received unit stays hidden from other readers without a
-    /// renewal, in whole seconds from 3 s to 12 h. Defaults to 60 s.
+    /// How long a unit stays hidden from the other workers after its worker
+    /// stops renewing it. Whole seconds from `3s` to `12h`. See
+    /// [Tuning](https://spate.kainth.dev/docs/user/connectors/feeds/sqs#tuning).
     #[serde(default = "default_visibility", with = "humantime_serde")]
     pub visibility: Duration,
 }

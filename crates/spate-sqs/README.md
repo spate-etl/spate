@@ -51,9 +51,9 @@ feed:
 
 - `visibility` takes whole seconds from `3s` to `12h`. The feed extends units
   every third of it, as Unit lifecycle describes.
-- `queue_url` takes an `http` or `https` URL with no user, password or fragment. A URL
-  whose path ends in `.fifo` is refused, because the feed reads standard queues
-  only.
+- `queue_url` takes the URL that the SQS action `GetQueueUrl` returns. It is an
+  `http` or `https` URL with no user, password or fragment. A URL whose path
+  ends in `.fifo` is refused, because the feed reads standard queues only.
 - Unset, the store's `region` comes from the queue URL's host when the AWS SDK builds that
   host for the region. Otherwise it comes from `AWS_REGION`, the shared config
   file's profile (`profile` when set) or instance metadata, and connecting
@@ -68,7 +68,9 @@ feed:
   from the default provider chain's when `profile` is unset. The STS endpoint
   the AWS environment or shared config file sets then meets the `endpoint` rule
   when the feed connects, and an `http://` one logs a warning. `external_id` and
-  `role_session_name` require `role_arn`.
+  `role_session_name` require `role_arn`. If `role_session_name` is not set, the
+  SDK names the session `assume-role-provider-<time>`, with the time in
+  milliseconds.
 - The store's `tls.root_ca` names a PEM bundle trusted in addition to the
   system trust store. It is refused when `endpoint` is set and not `https://`
   and `role_arn` is not set, since STS is called over TLS. With an

@@ -4,6 +4,9 @@ description: "The S3 source reads objects from Amazon S3 and S3-compatible store
 
 # S3 source
 
+import SourceOptions from '../../../../_options/ObjectSourceConfig.mdx';
+import StoreOptions from '../../../../_options/S3StoreConfig.mdx';
+
 The S3 source reads the records in the objects of a bucket. It gets the list of
 objects to read from a [feed](../../feeds/README.mdx).
 
@@ -65,13 +68,7 @@ same time is `units_held` in the
 [`feed:` section](../../../07-reference/configuration.mdx#feed), which a
 pipeline with this source must have.
 
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `url` | string | `required` | The bucket and prefix, such as `s3://bucket/prefix/`. The source reads every object under it. `s3a://` is also accepted, and `https://` with one of these hosts: `s3.<region>.amazonaws.com/<bucket>`, `<bucket>.s3.amazonaws.com`, `<bucket>.s3.<region>.amazonaws.com`, their `dualstack` forms, `<account>.r2.cloudflarestorage.com/<bucket>` and `<account>.<jurisdiction>.r2.cloudflarestorage.com/<bucket>`. For another store, use `s3://` and set `endpoint` in the store. `file://` reads local files. Write `#` as `%23` and `?` as `%3F`. |
-| `compression` | `auto` \| `none` \| `gzip` \| `zstd` | `auto` | The compression of the objects. `auto` uses the extension of the key: `.gz`, `.gzip`, `.zst` or `.zstd`. |
-| `split_target_bytes` | bytes | `64MiB` | The size of one unit of work. Larger objects are [cut into ranges](#large-objects), and smaller objects are read together, up to 16 in one unit. The minimum is `1MiB`. |
-| `prefetch_bytes` | bytes | `8MiB` | The size of one read from the store. It must be at least `chunk_bytes`. See [Tuning](#tuning). |
-| `chunk_bytes` | bytes | `512KiB` | The size of one piece of data between the store client and the pipeline. |
+<SourceOptions />
 
 ### Store settings
 
@@ -79,10 +76,7 @@ The connection is in a [store](../../../07-reference/configuration.mdx#stores).
 A source with an S3 `url` must name one. A source with a `file://` `url` needs
 none. These keys go under `stores.<name>.s3`:
 
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `object_store` | string map | `{}` | Client options. See [Client options](#client-options). |
-| `tls.root_ca` | path | `none` | A PEM file of CA certificates to trust with the system certificates. Refused with an `http://` endpoint. |
+<StoreOptions />
 
 `s3: {}` takes the credentials and the region from the environment.
 

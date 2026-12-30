@@ -52,13 +52,12 @@ fn store_key(key: &str) -> Cow<'_, str> {
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct S3StoreConfig {
-    /// Raw `object_store` S3 options, applied over the `AWS_` environment and
-    /// the client defaults: credentials, region, endpoint, timeouts and the
-    /// like. Bucket keys and keys the S3 client does not know are refused.
+    /// Client options. See
+    /// [Client options](https://spate.kainth.dev/docs/user/connectors/sources/s3#client-options).
     #[serde(default)]
     pub object_store: BTreeMap<String, Secret>,
-    /// Trust settings: `tls.root_ca`, refused when `object_store` sets an
-    /// endpoint that is not `https://`.
+    /// A PEM file of CA certificates to trust with the system certificates.
+    /// Refused with an `http://` endpoint.
     #[serde(default)]
     pub tls: TlsSection,
 }

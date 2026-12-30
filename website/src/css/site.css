@@ -122,6 +122,15 @@ html.docs-wrapper .main-wrapper > div {
   box-shadow: inset 0 -1px 0 var(--spate-muted);
 }
 
+/* In these windows the box can be too narrow for "Search" and the "ctrl K" hint,
+ * which would cover the end of the word. The second limit is for large text. At the
+ * default size 40rem is 640px, so it adds nothing. */
+@media (max-width: 996px), (max-width: 40rem) {
+  .navbar__search [class*='searchHintContainer_'] {
+    display: none;
+  }
+}
+
 /* The clear button, at the 24px that WCAG 2.2 SC 2.5.8 asks of a target. The
  * margin keeps its mark where the plugin puts it. The size can go with
  * https://github.com/easyops-cn/docusaurus-search-local/pull/588. */

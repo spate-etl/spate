@@ -125,6 +125,11 @@ Its other jobs run commands of their own, so a green `cargo xtask ci` on your ma
 The `Rustdoc as docs.rs builds it` job installs the latest nightly on every run, so a new nightly can fail it when the pull request changes nothing it builds.
 The job's summary names the rustc it ran.
 
+Most Rust jobs install the latest stable, so a new Rust release can fail them on every pull request at once.
+The weekly workflow gives notice of that.
+It runs lint, the tests, doctests, rustdoc, the feature matrix, the loom models and the allocation assertions on beta, and files an issue when one fails.
+When you add a gate of that kind to pull requests, add it to the `beta` job in `weekly.yml` too.
+
 `Mutants over the diff` runs in a workflow of its own on each pull request.
 It is advisory, and `CI gate` does not wait for it.
 

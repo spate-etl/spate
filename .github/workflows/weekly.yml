@@ -22,7 +22,10 @@ jobs:
     name: Build and test on beta
     runs-on: ubuntu-latest
     # Uncached, so the steps build from cold, librdkafka and OpenSSL included.
-    timeout-minutes: 60
+    # A job cut here ends `cancelled` and files nothing, where a gate cut at its
+    # own limit fails and is filed. `ci_changes.rs` checks that the gates' limits
+    # fit in this one.
+    timeout-minutes: 200
     # Every other Rust job takes whatever `stable` resolves to on the day, so a
     # toolchain regression reaches `main` and every open pull request in the
     # same hour. Beta is that release about six weeks early. Beta publishes
@@ -34,34 +37,91 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup-rust
+      - id: setup
+        uses: ./.github/actions/setup-rust
         with:
           toolchain: beta
-          components: clippy
-          tools: nextest
+          components: rustfmt, clippy
+          tools: nextest,cargo-hack
           # No shared key. An entry keyed on beta's compiler shares nothing
           # with the stable trees and would evict them from the 10 GB budget.
 
-      # Every step always runs, so one report covers them all.
+      # Every gate runs whatever the others do, so one report covers them all.
+      # The first that failed, in this order, gives the issue its title and log.
+      # `timeout` stops every process of a gate it cuts. `timeout-minutes` stops
+      # the shell alone, and a cargo left behind holds the build lock.
       - id: clippy
         run: |
           set -o pipefail
           rc=0
-          cargo xtask clippy 2>&1 | tee "$RUNNER_TEMP/clippy.log" || rc=$?
-          exit "$rc"
-        continue-on-error: true
-      - id: test
-        run: |
-          set -o pipefail
-          rc=0
-          cargo xtask test 2>&1 | tee "$RUNNER_TEMP/test.log" || rc=$?
+          timeout --kill-after=30s 15m cargo xtask clippy 2>&1 | tee "$RUNNER_TEMP/clippy.log" || rc=$?
           exit "$rc"
         continue-on-error: true
       - id: doc
         run: |
           set -o pipefail
           rc=0
-          cargo xtask doc 2>&1 | tee "$RUNNER_TEMP/doc.log" || rc=$?
+          timeout --kill-after=30s 10m cargo xtask doc 2>&1 | tee "$RUNNER_TEMP/doc.log" || rc=$?
+          exit "$rc"
+        continue-on-error: true
+      - id: test
+        run: |
+          set -o pipefail
+          rc=0
+          timeout --kill-after=30s 30m cargo xtask test 2>&1 | tee "$RUNNER_TEMP/test.log" || rc=$?
+          exit "$rc"
+        continue-on-error: true
+      - id: doctest
+        run: |
+          set -o pipefail
+          rc=0
+          timeout --kill-after=30s 15m cargo xtask doctest 2>&1 | tee "$RUNNER_TEMP/doctest.log" || rc=$?
+          exit "$rc"
+        continue-on-error: true
+      - id: loom
+        run: |
+          set -o pipefail
+          rc=0
+          timeout --kill-after=30s 10m cargo xtask loom 2>&1 | tee "$RUNNER_TEMP/loom.log" || rc=$?
+          exit "$rc"
+        continue-on-error: true
+      - id: alloc
+        run: |
+          set -o pipefail
+          rc=0
+          timeout --kill-after=30s 10m cargo test -p spate-core --release --test chain_alloc --locked 2>&1 | tee "$RUNNER_TEMP/alloc.log" || rc=$?
+          exit "$rc"
+        continue-on-error: true
+      - id: hack-targets
+        run: |
+          set -o pipefail
+          rc=0
+          timeout --kill-after=30s 10m cargo xtask hack targets 2>&1 | tee "$RUNNER_TEMP/hack-targets.log" || rc=$?
+          exit "$rc"
+        continue-on-error: true
+      - id: hack-tests
+        run: |
+          set -o pipefail
+          rc=0
+          timeout --kill-after=30s 30m cargo xtask hack tests 2>&1 | tee "$RUNNER_TEMP/hack-tests.log" || rc=$?
+          exit "$rc"
+        continue-on-error: true
+      # After the other builds: it rewrites each Cargo.toml while it runs, and a
+      # run killed outright leaves them rewritten.
+      - id: hack-features
+        run: |
+          set -o pipefail
+          rc=0
+          timeout --kill-after=30s 30m cargo xtask hack features 2>&1 | tee "$RUNNER_TEMP/hack-features.log" || rc=$?
+          exit "$rc"
+        continue-on-error: true
+      # Last: a format difference can stand until the release, and would take the
+      # title from any gate after it.
+      - id: fmt
+        run: |
+          set -o pipefail
+          rc=0
+          timeout --kill-after=30s 5m cargo xtask fmt --check 2>&1 | tee "$RUNNER_TEMP/fmt.log" || rc=$?
           exit "$rc"
         continue-on-error: true
 
@@ -69,71 +129,116 @@ jobs:
       # so the real result is in `outcome`.
       - name: Write the issue body
         id: body
-        if: >-
-          always() &&
-          (steps.clippy.outcome == 'failure' ||
-           steps.test.outcome == 'failure' ||
-           steps.doc.outcome == 'failure')
+        # A beta that hangs on xtask itself would hold this step as well.
+        timeout-minutes: 10
+        if: always() && contains(steps.*.outcome, 'failure')
         env:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           SHA: ${{ github.sha }}
-          CLIPPY_FAILED: ${{ steps.clippy.outcome == 'failure' }}
-          TEST_OUTCOME: ${{ steps.test.outcome }}
-          DOC_OUTCOME: ${{ steps.doc.outcome }}
+          # Every step above that has an `id`, in the order they ran.
+          OUTCOMES: ${{ toJSON(steps) }}
         run: |
           set -euo pipefail
-          # What another step of this run did, as a sentence to append.
-          also() {
-            case "$2" in
-            failure) echo " \`cargo xtask $1\` also failed on the same run." ;;
-            success) echo " \`cargo xtask $1\` passed on the same run." ;;
-            *) echo " \`cargo xtask $1\` outcome on the same run: \`$2\`." ;;
+          failed=$(jq -r 'to_entries[] | select(.value.outcome == "failure") | .key' <<<"$OUTCOMES")
+          first=${failed%%$'\n'*}
+          command_of() {
+            case "$1" in
+            alloc) echo 'cargo test -p spate-core --release --test chain_alloc --locked' ;;
+            fmt) echo 'cargo xtask fmt --check' ;;
+            *) echo "cargo xtask ${1/-/ }" ;;
             esac
           }
+          # A sentence that opens with $1 and names the other gates whose outcome
+          # passes the jq filter $2, or nothing when none does.
+          others() {
+            local id outcome list=
+            while read -r id outcome; do
+              case "$id" in '' | setup | "$first") continue ;; esac
+              list="$list, \`$(command_of "$id")\`"
+              case "$outcome" in failure | success) ;; *) list="$list ($outcome)" ;; esac
+            done <<<"$(jq -r "to_entries[] | select(.value.outcome | $2) | \"\(.key) \(.value.outcome)\"" <<<"$OUTCOMES")"
+            if [ -n "$list" ]; then
+              echo " $1: ${list#, }."
+            fi
+          }
+          rest="$(others 'Also failed on the same run' '. == "failure"')"
+          rest="$rest$(others 'Passed on the same run' '. == "success"')"
+          rest="$rest$(others 'Neither passed nor failed' 'IN("failure", "success") | not')"
+
+          log="$RUNNER_TEMP/$first.log"
           incomplete=
-          if [ "$CLIPPY_FAILED" = "true" ]; then
+          case "$first" in
+          setup)
+            title='[bug] Setup fails on the beta toolchain'
+            why='The toolchain, one of its components or a tool did not install, so no gate ran. The run log has the output.'
+            ;;
+          clippy)
             title='[bug] Clippy fails on the beta toolchain'
-            log="$RUNNER_TEMP/clippy.log"
-            what="\`cargo xtask clippy\` failed on beta, on the [weekly run]($RUN_URL). Once beta becomes stable this blocks every pull request, because the lint job denies warnings."
-            others="$(also test "$TEST_OUTCOME")$(also doc "$DOC_OUTCOME")"
+            why='The lint job denies warnings.'
             # Cargo prints one of these for a compile error, a lint at `deny` or
             # a failed build script, and neither for a denied warning.
             if grep -qE 'could not compile|failed to run custom build command' "$log"; then
               incomplete=' At least one target did not build, so this list of lints may be incomplete.'
             fi
-          elif [ "$DOC_OUTCOME" = "failure" ]; then
+            ;;
+          doc)
             title='[bug] Rustdoc fails on the beta toolchain'
-            log="$RUNNER_TEMP/doc.log"
-            what="\`cargo xtask doc\` failed on beta while \`cargo xtask clippy\` passed, on the [weekly run]($RUN_URL). Once beta becomes stable this blocks every pull request, because the rustdoc job denies warnings."
-            others=$(also test "$TEST_OUTCOME")
-          else
+            why='The rustdoc job denies warnings.'
+            ;;
+          test)
             title='[bug] Tests fail on the beta toolchain'
-            log="$RUNNER_TEMP/test.log"
-            what="\`cargo xtask test\` failed on beta while \`cargo xtask clippy\` passed, on the [weekly run]($RUN_URL). Clippy stops at the check build, so this is codegen, linking or behavior."
-            others=$(also doc "$DOC_OUTCOME")
-          fi
+            why='Clippy stops at the check build, so a failure in the tests alone is codegen, linking or behavior.'
+            ;;
+          doctest)
+            title='[bug] Doctests fail on the beta toolchain'
+            why='The test suite leaves out the documentation examples, and this gate runs them.'
+            ;;
+          loom)
+            title='[bug] Loom models fail on the beta toolchain'
+            why="No other gate builds the code under \`--cfg loom\`."
+            ;;
+          alloc)
+            title='[bug] Allocation assertions fail on the beta toolchain'
+            why='The bounds are calibrated against optimized code, so a change in codegen can cross one.'
+            ;;
+          hack-*)
+            title='[bug] The feature matrix fails on the beta toolchain'
+            why='Clippy, rustdoc, the tests and the doctests build with every feature on, and the matrix builds the other feature sets.'
+            ;;
+          fmt)
+            title='[bug] Formatting differs on the beta toolchain'
+            why='When stable rejects the format that beta writes, the fix waits for the release.'
+            ;;
+          *)
+            title="[bug] $first fails on the beta toolchain"
+            why=
+            ;;
+          esac
           # The title is written before xtask runs, so the filing step has it
           # when beta cannot build xtask.
           echo "title=$title" >>"$GITHUB_OUTPUT"
+          if [ "$first" = setup ]; then
+            what="The setup step failed on beta, on the [weekly run]($RUN_URL). $why"
+            logs=()
+          else
+            what="\`$(command_of "$first")\` failed on beta, on the [weekly run]($RUN_URL).${why:+ $why} Output that ends with no error, or that holds \`Cancelling due to signal\`, means the gate was cut at its time limit."
+            logs=(--answer-file logs="$log")
+          fi
           where=$'Build, CI, or the examples\n\nThe `Build and test on beta` job of the weekly scheduled run.'
           version="\`main\` at $SHA"
-          expected='Clippy, the tests and rustdoc pass on beta. Beta reaches stable within six weeks, at which point this blocks every open pull request at once. The run log names the release it was found on.'
+          expected='Every gate this job runs passes on beta. Beta reaches stable within six weeks, and a gate that still fails then blocks every open pull request at once. The run log names the release it was found on.'
           cargo xtask bug-report --out "$RUNNER_TEMP/body.md" \
             --answer components="$where" \
             --answer version="$version" \
-            --answer what="$what$others$incomplete" \
+            --answer what="$what$rest$incomplete" \
             --answer expected="$expected" \
-            --answer-file logs="$log"
-          again="Still failing at $SHA, in the [weekly run]($RUN_URL).$others$incomplete"
+            ${logs[@]+"${logs[@]}"}
+          again="Still failing at $SHA, in the [weekly run]($RUN_URL).$rest$incomplete"
           cargo xtask bug-report --out "$RUNNER_TEMP/comment.md" \
             --answer what="$again" \
-            --answer-file logs="$log"
+            ${logs[@]+"${logs[@]}"}
       - name: Report the failure as an issue
-        if: >-
-          always() &&
-          (steps.clippy.outcome == 'failure' ||
-           steps.test.outcome == 'failure' ||
-           steps.doc.outcome == 'failure')
+        if: always() && contains(steps.*.outcome, 'failure')
         uses: ./.github/actions/file-issue
         with:
           title: ${{ steps.body.outputs.title }}
@@ -141,11 +246,7 @@ jobs:
           comment-file: ${{ runner.temp }}/comment.md
 
       - name: Fail the job when any step failed
-        if: >-
-          always() &&
-          (steps.clippy.outcome == 'failure' ||
-           steps.test.outcome == 'failure' ||
-           steps.doc.outcome == 'failure')
+        if: always() && contains(steps.*.outcome, 'failure')
         run: exit 1
 
   # Every combination of features is more checks than one job's limit allows.

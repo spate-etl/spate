@@ -2114,14 +2114,21 @@ fn the_beta_issue_says_when_the_lint_list_may_be_incomplete() {
     let broken = "\u{1b}[1m\u{1b}[91merror\u{1b}[0m: could not compile `a` (lib)\n";
     let clippy = "[bug] Clippy fails on the beta toolchain";
     let tests = "[bug] Tests fail on the beta toolchain";
-    for (name, clippy_failed, clippy_log, test_log, title, incomplete) in [
-        ("lints", "true", lint, "", clippy, false),
-        ("no-build", "true", broken, "", clippy, true),
-        ("tests-no-build", "false", "", broken, tests, false),
-        ("lints-tests-no-build", "true", lint, broken, clippy, false),
+    for (name, failed, clippy_log, test_log, title, incomplete) in [
+        ("lints", &["clippy", "test"][..], lint, "", clippy, false),
+        ("no-build", &["clippy", "test"], broken, "", clippy, true),
+        ("tests-no-build", &["test"], "", broken, tests, false),
+        (
+            "lints-tests-no-build",
+            &["clippy", "test"],
+            lint,
+            broken,
+            clippy,
+            false,
+        ),
         (
             "build-script",
-            "true",
+            &["clippy", "test"],
             "error: failed to run custom build command for `a v0.1.0`\n",
             "",
             clippy,
@@ -2133,11 +2140,7 @@ fn the_beta_issue_says_when_the_lint_list_may_be_incomplete() {
         beta.write("test.log", test_log);
         let out = beta.run(
             "Write the issue body",
-            &[
-                ("CLIPPY_FAILED", clippy_failed),
-                ("TEST_OUTCOME", "failure"),
-                ("DOC_OUTCOME", "success"),
-            ],
+            &[("OUTCOMES", &outcomes(&beta_ids(), failed, "success"))],
         );
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(0), "{name}: {stderr}");
@@ -2154,117 +2157,206 @@ fn the_beta_issue_says_when_the_lint_list_may_be_incomplete() {
     }
 }
 
-/// The issue about a beta failure takes its title and its log from the first of
-/// clippy, rustdoc and the tests that failed, and says how the others ended.
+/// The beta job's gates, in the order they run.
+const BETA_GATES: [&str; 10] = [
+    "clippy",
+    "doc",
+    "test",
+    "doctest",
+    "loom",
+    "alloc",
+    "hack-targets",
+    "hack-tests",
+    "hack-features",
+    "fmt",
+];
+
+/// The id of each step of the beta job that runs before its issue is written.
+#[cfg(unix)]
+fn beta_ids() -> Vec<String> {
+    let weekly = yaml(&read_workflow("weekly.yml"));
+    steps(&weekly["jobs"]["beta"])
+        .iter()
+        .take_while(|s| s["name"].as_str() != Some("Write the issue body"))
+        .filter_map(|s| s["id"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// The `steps` context as `toJSON` prints it for steps that ended `failure`
+/// when `failed` names them and `other` when it does not.
+#[cfg(unix)]
+fn outcomes(ids: &[String], failed: &[&str], other: &str) -> String {
+    let steps: Vec<String> = ids
+        .iter()
+        .map(|id| {
+            let outcome = if failed.contains(&id.as_str()) {
+                "failure"
+            } else {
+                other
+            };
+            format!("\"{id}\": {{\"outputs\": {{}}, \"outcome\": \"{outcome}\"}}")
+        })
+        .collect();
+    format!("{{{}}}", steps.join(", "))
+}
+
+/// The minutes a beta gate may run and the command it runs, read from its step.
+fn beta_gate(steps: &[serde_yaml::Value], id: &str) -> (u64, String) {
+    let run = step_named(steps, id)["run"].as_str().unwrap();
+    let tee = format!(" 2>&1 | tee \"$RUNNER_TEMP/{id}.log\" || rc=$?");
+    let line = run
+        .lines()
+        .find_map(|line| line.trim().strip_suffix(tee.as_str()))
+        .unwrap_or_else(|| panic!("{id} writes no {id}.log: {run}"));
+    line.strip_prefix("timeout --kill-after=30s ")
+        .and_then(|rest| rest.split_once("m "))
+        .and_then(|(minutes, command)| Some((minutes.parse().ok()?, command.to_owned())))
+        .unwrap_or_else(|| panic!("{id} runs under no limit: {line}"))
+}
+
+/// The issue about a beta failure takes its title, its command and its log
+/// from the first gate that failed, and names every other gate by how it
+/// ended.
 #[cfg(unix)]
 #[test]
 fn the_beta_issue_reports_the_outcome_of_every_step() {
+    let weekly = yaml(&read_workflow("weekly.yml"));
+    let steps = steps(&weekly["jobs"]["beta"]);
+    let ids = beta_ids();
     let body = "Write the issue body";
-    let clippy = "[bug] Clippy fails on the beta toolchain";
-    let rustdoc = "[bug] Rustdoc fails on the beta toolchain";
-    let tests = "[bug] Tests fail on the beta toolchain";
-    let test_passed = "`cargo xtask test` passed on the same run.";
-    let doc_passed = "`cargo xtask doc` passed on the same run.";
-    let doc_failed = "`cargo xtask doc` also failed on the same run.";
-    let logs = ["clippy.log", "doc.log", "test.log"];
-    for (name, clippy_failed, doc, test, title, log, says) in [
-        (
-            "doc",
-            "false",
-            "failure",
-            "success",
-            rustdoc,
-            "doc.log",
-            &[test_passed][..],
-        ),
-        (
-            "doc-tests",
-            "false",
-            "failure",
-            "failure",
-            rustdoc,
-            "doc.log",
-            &["`cargo xtask test` also failed on the same run."],
-        ),
-        (
-            "doc-cancelled",
-            "false",
-            "failure",
-            "cancelled",
-            rustdoc,
-            "doc.log",
-            &["`cargo xtask test` outcome on the same run: `cancelled`."],
-        ),
-        (
-            "clippy-doc",
-            "true",
-            "failure",
-            "success",
-            clippy,
-            "clippy.log",
-            &[test_passed, doc_failed],
-        ),
-        (
-            "tests",
-            "false",
-            "success",
-            "failure",
-            tests,
-            "test.log",
-            &[doc_passed],
-        ),
-    ] {
-        let beta = JobScripts::new(BETA, name, &real_xtask());
-        for log in logs {
-            beta.write(log, &format!("output of {log}\n"));
+    let titles = [
+        "Clippy fails",
+        "Rustdoc fails",
+        "Tests fail",
+        "Doctests fail",
+        "Loom models fail",
+        "Allocation assertions fail",
+        "The feature matrix fails",
+        "The feature matrix fails",
+        "The feature matrix fails",
+        "Formatting differs",
+    ];
+    let titled = |what: &str| format!("title=[bug] {what} on the beta toolchain\n");
+    let list = |gates: &[&str]| -> String {
+        let named: Vec<String> = gates
+            .iter()
+            .map(|id| format!("`{}`", beta_gate(steps, id).1))
+            .collect();
+        named.join(", ")
+    };
+    let job = |name: &str, cargo: &str| {
+        let beta = JobScripts::new(BETA, name, cargo);
+        for id in BETA_GATES {
+            beta.write(&format!("{id}.log"), &format!("output of {id}.\n"));
         }
-        let env = [
-            ("CLIPPY_FAILED", clippy_failed),
-            ("DOC_OUTCOME", doc),
-            ("TEST_OUTCOME", test),
-        ];
-        let out = beta.run(body, &env);
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(out.status.code(), Some(0), "{name}: {stderr}");
-        assert_eq!(beta.read("output"), format!("title={title}\n"), "{name}");
-        for file in ["body.md", "comment.md"] {
-            let text = beta.read(file);
-            let shown: Vec<&str> = logs
+        beta
+    };
+    let shown = |text: &str| -> Vec<&str> {
+        BETA_GATES
+            .into_iter()
+            .filter(|id| text.contains(&format!("output of {id}.")))
+            .collect()
+    };
+
+    for (at, (gate, title)) in BETA_GATES.into_iter().zip(titles).enumerate() {
+        // The gate alone, then with every gate after it.
+        for (name, failed) in [
+            ("alone", &BETA_GATES[at..=at]),
+            ("first", &BETA_GATES[at..]),
+        ] {
+            let name = format!("{gate}-{name}");
+            let beta = job(&name, &real_xtask());
+            let out = beta.run(body, &[("OUTCOMES", &outcomes(&ids, failed, "success"))]);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(0), "{name}: {stderr}");
+            assert_eq!(beta.read("output"), titled(title), "{name}");
+
+            let passed: Vec<&str> = BETA_GATES
                 .into_iter()
-                .filter(|l| text.contains(&format!("output of {l}")))
+                .filter(|id| !failed.contains(id))
                 .collect();
-            assert_eq!(shown, [log], "{name} {file}: {text}");
-            for part in says {
-                assert!(text.contains(part), "{name} {file}: {part}: {text}");
+            let mut rest = String::new();
+            if failed.len() > 1 {
+                rest += &format!(" Also failed on the same run: {}.", list(&failed[1..]));
             }
-            assert_eq!(
-                text.matches("on the same run").count(),
-                says.len(),
-                "{name} {file}: {text}"
-            );
+            if !passed.is_empty() {
+                rest += &format!(" Passed on the same run: {}.", list(&passed));
+            }
+            for file in ["body.md", "comment.md"] {
+                let text = beta.read(file);
+                assert_eq!(shown(&text), [gate], "{name} {file}: {text}");
+                assert!(text.contains(&rest), "{name} {file}: {rest}: {text}");
+                assert_eq!(
+                    text.matches("on the same run").count(),
+                    rest.matches("on the same run").count(),
+                    "{name} {file}: {text}"
+                );
+                assert!(!text.contains("Neither passed"), "{name} {file}: {text}");
+            }
+            let text = beta.read("body.md");
+            let failure = format!("`{}` failed on beta", beta_gate(steps, gate).1);
+            assert!(text.contains(&failure), "{name}: {text}");
         }
-        let text = beta.read("body.md");
-        assert!(
-            text.contains("Clippy, the tests and rustdoc pass on beta."),
-            "{name}: {text}"
-        );
+    }
+
+    // An outcome that is neither is shown as it is.
+    let beta = job("cancelled", &real_xtask());
+    let cut = outcomes(&ids[..3], &["doc"], "success").replace(
+        "\"clippy\": {\"outputs\": {}, \"outcome\": \"success\"}",
+        "\"clippy\": {\"outputs\": {}, \"outcome\": \"cancelled\"}",
+    );
+    assert_eq!(beta.run(body, &[("OUTCOMES", &cut)]).status.code(), Some(0));
+    for file in ["body.md", "comment.md"] {
+        let text = beta.read(file);
+        let rest = " Neither passed nor failed: `cargo xtask clippy` (cancelled).";
+        assert!(text.contains(rest), "{file}: {text}");
+    }
+
+    // A gate the script has no title for is named by its id.
+    let beta = job("untitled", &real_xtask());
+    beta.write("later.log", "output of a later gate\n");
+    let later = [ids.clone(), vec!["later".to_owned()]].concat();
+    let env = outcomes(&later, &["later"], "success");
+    assert_eq!(beta.run(body, &[("OUTCOMES", &env)]).status.code(), Some(0));
+    assert_eq!(beta.read("output"), titled("later fails"));
+    let text = beta.read("body.md");
+    assert!(text.contains("output of a later gate"), "{text}");
+
+    // A failed setup skips every gate and leaves no log.
+    let skipped = outcomes(&ids, &["setup"], "skipped");
+    let beta = JobScripts::new(BETA, "setup", &real_xtask());
+    let out = beta.run(body, &[("OUTCOMES", &skipped)]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "setup: {stderr}");
+    assert_eq!(beta.read("output"), titled("Setup fails"));
+    let text = beta.read("body.md");
+    assert!(text.contains("The setup step failed on beta"), "{text}");
+    assert!(!text.contains("### Output"), "{text}");
+    for file in ["body.md", "comment.md"] {
+        let text = beta.read(file);
+        assert_eq!(text.matches("(skipped)").count(), 10, "{file}: {text}");
     }
 
     // A beta that cannot build xtask leaves no body, and the title still names
-    // the step that failed.
-    let beta = JobScripts::new(BETA, "no-xtask", "exit 101\n");
-    let env = [
-        ("CLIPPY_FAILED", "false"),
-        ("DOC_OUTCOME", "failure"),
-        ("TEST_OUTCOME", "failure"),
-    ];
-    assert_eq!(beta.run(body, &env).status.code(), Some(101));
-    assert_eq!(beta.read("output"), format!("title={rustdoc}\n"));
+    // what failed.
+    for (name, env, title) in [
+        (
+            "gate",
+            outcomes(&ids, &["doc", "test"], "success"),
+            "Rustdoc fails",
+        ),
+        ("setup", skipped, "Setup fails"),
+    ] {
+        let beta = job(&format!("no-xtask-{name}"), "exit 101\n");
+        let out = beta.run(body, &[("OUTCOMES", &env)]);
+        assert_eq!(out.status.code(), Some(101), "{name}");
+        assert_eq!(beta.read("output"), titled(title), "{name}");
+    }
 }
 
 /// Each step of the beta job that runs a gate keeps the gate's exit status and
-/// lets the next one run. Its failure writes the issue, files it and fails the
-/// job, and the issue's script reads that step's own outcome.
+/// lets the next one run. A step that fails, the setup included, writes the
+/// issue, files it and fails the job.
 #[test]
 fn every_beta_gate_reaches_the_issue_and_the_verdict() {
     let weekly = yaml(&read_workflow("weekly.yml"));
@@ -2274,39 +2366,64 @@ fn every_beta_gate_reaches_the_issue_and_the_verdict() {
         .filter(|s| s["continue-on-error"].as_bool() == Some(true))
         .map(|s| s["id"].as_str().expect("a gate has an id"))
         .collect();
-    assert_eq!(gates, ["clippy", "test", "doc"]);
-    for id in &gates {
+    assert_eq!(gates, BETA_GATES);
+    for id in gates {
         let run = step_named(steps, id)["run"].as_str().unwrap();
-        let command = format!("cargo xtask {id} 2>&1 | tee \"$RUNNER_TEMP/{id}.log\" || rc=$?");
-        assert!(run.contains(&command), "{id}: {run}");
         // Without these the step reports `tee`'s status.
         assert!(run.starts_with("set -o pipefail\n"), "{id}: {run}");
         assert!(run.trim_end().ends_with("exit \"$rc\""), "{id}: {run}");
     }
 
-    let failed: Vec<String> = gates
-        .iter()
-        .map(|id| format!("steps.{id}.outcome == 'failure'"))
-        .collect();
-    let any = format!("always() && ({})", failed.join(" || "));
+    // A component or a tool left out would fail its gate every week.
+    let setup = step_named(steps, "setup");
+    assert_eq!(setup["uses"].as_str(), Some("./.github/actions/setup-rust"));
+    for (key, value) in [
+        ("toolchain", "beta"),
+        ("components", "rustfmt, clippy"),
+        ("tools", "nextest,cargo-hack"),
+    ] {
+        assert_eq!(setup["with"][key].as_str(), Some(value), "{key}");
+    }
+
     for name in [
         "Write the issue body",
         "Report the failure as an issue",
         "Fail the job when any step failed",
     ] {
-        let cond = step_named(steps, name)["if"].as_str().unwrap();
-        let cond = cond.split_whitespace().collect::<Vec<_>>().join(" ");
-        assert_eq!(cond, any, "{name}");
+        assert_eq!(
+            step_named(steps, name)["if"].as_str(),
+            Some("always() && contains(steps.*.outcome, 'failure')"),
+            "{name}"
+        );
     }
+    assert_eq!(
+        step_named(steps, "Write the issue body")["env"]["OUTCOMES"].as_str(),
+        Some("${{ toJSON(steps) }}")
+    );
+}
 
-    let env = &step_named(steps, "Write the issue body")["env"];
-    for (key, value) in [
-        ("CLIPPY_FAILED", "${{ steps.clippy.outcome == 'failure' }}"),
-        ("TEST_OUTCOME", "${{ steps.test.outcome }}"),
-        ("DOC_OUTCOME", "${{ steps.doc.outcome }}"),
-    ] {
-        assert_eq!(env[key].as_str(), Some(value), "{key}");
-    }
+/// Every gate of the beta job can run to its own limit, and the script that
+/// writes the issue to its own, inside the job's. `timeout` holds a gate's
+/// limit, since the runner's own stops the shell and leaves cargo holding the
+/// build lock.
+#[test]
+fn the_beta_gates_limits_fit_in_the_job() {
+    let weekly = yaml(&read_workflow("weekly.yml"));
+    let job = &weekly["jobs"]["beta"];
+    let steps = steps(job);
+    // A gate that ignores the first signal is killed 30 seconds later.
+    let gates: u64 = BETA_GATES
+        .into_iter()
+        .map(|id| beta_gate(steps, id).0 + 1)
+        .sum();
+    let body = step_named(steps, "Write the issue body")["timeout-minutes"]
+        .as_u64()
+        .expect("the issue body has a limit");
+    let setup = 10;
+    assert_step_inside_job(
+        setup + gates + body,
+        job["timeout-minutes"].as_u64().unwrap(),
+    );
 }
 
 /// The macOS lane runs the arm64 lane's workspace suite on its own runner,

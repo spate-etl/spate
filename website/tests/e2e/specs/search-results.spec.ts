@@ -357,6 +357,8 @@ test.describe('search results: height', () => {
     const mouse = {x: box.x + 150, y: box.y + box.height / 2};
     const under = () => page.evaluate(({x, y}) => document.elementFromPoint(x, y)!.closest('[role="option"]')?.id, mouse);
     const selected = async () => (await selection(page)).selected;
+    // It stops at a different place in the result from where it entered.
+    await page.mouse.move(mouse.x - 4, mouse.y);
     await page.mouse.move(mouse.x, mouse.y);
     await expect.poll(selected).not.toEqual([0]);
     const [start] = await selected();
@@ -382,7 +384,7 @@ test.describe('search results: height', () => {
     }
     expect(entered, 'a result moved under the mouse').toBeGreaterThan(0);
 
-    // The mouse selects again once its wheel turns or it moves.
+    // The mouse selects again once its wheel turns or it enters another result.
     const isUnder = (y: number) =>
       page.evaluate(({x, y}) => document.elementFromPoint(x, y)!.closest('[role="option"]')?.getAttribute('aria-selected') === 'true', {x: mouse.x, y});
     await page.mouse.wheel(0, 3000);

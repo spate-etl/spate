@@ -69,7 +69,7 @@ for (const colorMode of ['light', 'dark'] as const) {
       await expect(allResults(page)).toHaveAttribute('aria-selected', 'true');
 
       expect((await link()).ground).not.toBe(before.ground);
-      // The text changes colour through a transition.
+      // The text changes color through a transition.
       await expect
         .poll(async () => {
           const {colour, ground} = await link();
@@ -168,6 +168,33 @@ test.describe('search without results', () => {
   });
 });
 
+test.describe('search box', () => {
+  test.use({colorMode: 'light'});
+
+  // The plugin says the list is open whenever the box gets the focus.
+  test('an empty box does not say that a list is open', async ({page, colorMode}) => {
+    await page.setViewportSize(VIEWPORTS.desktop);
+    await gotoRoute(page, 'kafkaSource', colorMode);
+    const input = await searchHeader(page, 'offset');
+    await input.fill('');
+    await input.press('Escape');
+    await expect(input).not.toBeFocused();
+    await input.focus();
+    await expect(input).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  test('a query left in the closed box on a phone does not widen it', async ({page, colorMode}) => {
+    await page.setViewportSize(VIEWPORTS.phone);
+    await gotoRoute(page, 'kafkaSource', colorMode);
+    const box = page.locator('.navbar__search-input');
+    const closed = (await box.boundingBox())!.width;
+    const input = await searchHeader(page, 'offset');
+    await input.press('Escape');
+    await expect(input).toHaveValue('offset');
+    await expect.poll(async () => (await box.boundingBox())!.width).toBe(closed);
+  });
+});
+
 test.describe('clear button', () => {
   test.use({colorMode: 'light'});
 
@@ -177,13 +204,23 @@ test.describe('clear button', () => {
       await gotoRoute(page, 'kafkaSource', colorMode);
       const input = await searchHeader(page, 'offset');
       const clear = page.getByRole('button', {name: 'Clear search'});
-      const textEnd = await input.evaluate((el) => {
-        const {right} = el.getBoundingClientRect();
-        const style = getComputedStyle(el);
-        return right - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight);
-      });
-      // The box widens with a transition on a phone, so the button is read after it.
-      await expect.poll(async () => (await clear.boundingBox())!.x).toBeGreaterThanOrEqual(textEnd);
+      const gap = async () => {
+        const textEnd = await input.evaluate((el) => {
+          const {right} = el.getBoundingClientRect();
+          const style = getComputedStyle(el);
+          return right - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight);
+        });
+        return (await clear.boundingBox())!.x - textEnd;
+      };
+      // The box widens with a transition on a phone.
+      await expect.poll(gap).toBeGreaterThanOrEqual(0);
+      if (viewport === 'desktop') {
+        // The button stays when the box loses the focus.
+        await input.press('Escape');
+        await expect(input).not.toBeFocused();
+        expect(await gap()).toBeGreaterThanOrEqual(0);
+        await input.focus();
+      }
 
       // On a phone the button hides when the box loses focus, so a press must not move it.
       await clear.click();

@@ -55,7 +55,7 @@ export default function AccessibleSearchBar(props: React.ComponentProps<typeof S
       setAnnouncement(hasOptions ? '' : (list.textContent ?? ''));
     };
     const observer = new MutationObserver(correct);
-    observer.observe(el, {childList: true, subtree: true, attributeFilter: ['aria-expanded', 'aria-owns']});
+    observer.observe(el, {childList: true, subtree: true, attributeFilter: ['aria-expanded']});
     correct();
 
     // The plugin's arrow keys pass from the last result to the first through a
@@ -66,8 +66,7 @@ export default function AccessibleSearchBar(props: React.ComponentProps<typeof S
       arrowKey = event.key === 'ArrowDown' || event.key === 'ArrowUp';
       const link = allResults();
       if (link?.getAttribute('aria-selected') !== 'true') return;
-      const plainTab = event.key === 'Tab' && !(event.shiftKey || event.ctrlKey || event.altKey || event.metaKey);
-      if (event.key === 'Enter' || plainTab) link.click();
+      if (event.key === 'Enter' || (event.key === 'Tab' && !event.shiftKey)) link.click();
     };
     const onKeyDown = () => {
       arrowKey = false;

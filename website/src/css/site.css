@@ -131,13 +131,20 @@ html.docs-wrapper .main-wrapper > div {
   margin-right: -7px;
 }
 
-/* A long query stops short of the clear button. The closed box on a phone has no
- * room for the padding, and shows no button. */
-.navbar__search:has(> button) .navbar__search-input:focus {
+/* A long query stops short of the clear button. */
+.navbar__search:has(> button) .navbar__search-input {
   padding-right: 2rem;
 }
 
-/* The colours of a selected result. */
+/* The closed box on a phone has no room for the padding, and shows no button.
+ * The plugin closes it up to this width. */
+@media (max-width: 576px) {
+  .navbar__search:has(> button) .navbar__search-input:not(:focus) {
+    padding-right: 0.5rem;
+  }
+}
+
+/* The colors of a selected result. */
 .navbar__search a[aria-selected='true'] {
   padding: 0.25rem 0.5rem;
   border-radius: 4px;

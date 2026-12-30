@@ -187,6 +187,16 @@ html.docs-wrapper .main-wrapper > div {
   }
 }
 
+/* The search plugin lines its results up with the right edge of the search box.
+ * The Menu button is to the right of the box, so the results move right by its
+ * width and the gap. With large text that would pass the page margin, and they
+ * stop there. 100% is the width of the box and 16px is the margin before it. */
+@media (max-width: 996px) {
+  .navbar .navbar__search [class*='dropdownMenu_'] {
+    right: max(-3.5rem, 100% + 16px + 2 * var(--spate-gutter) - 100vw) !important;
+  }
+}
+
 /* The search box widens on focus. On a narrow phone it would come closer to the
  * wordmark than the header's 16px gap, so the wordmark steps aside until the box
  * closes. */

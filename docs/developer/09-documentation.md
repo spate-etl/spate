@@ -14,7 +14,8 @@ Some pages follow only part of this one:
 - The developer guide is contributor documentation, and its subject is this repository and its crates by name.
   It is written as a how-to, and its reader has the checkout, so a repository path may stand in prose and label a link.
   [Keep framework pages vendor-neutral](#keep-framework-pages-vendor-neutral) and [Keep each page to one purpose](#keep-each-page-to-one-purpose) do not reach it.
-  Its category is curated in `website/sidebars.ts`, so the category-folder rule does not reach it either.
+  [Spate invariants](11-invariants.md) is the one reference page in it.
+  The sidebar lists its pages by the number in the file name, with no category folder, so the category-folder rule does not reach it either.
 - Decision records and the site's own pages skip the rules that [Know which rules a decision record or a site page skips](#know-which-rules-a-decision-record-or-a-site-page-skips) names.
 
 One rule reaches past `docs/`.

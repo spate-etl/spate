@@ -166,7 +166,7 @@ Write each test to pass under both.
 
 Three kinds of state are process-wide:
 
-- A metric gauge series has one live owner per process ([INV-10](invariants.md)).
+- A metric gauge series has one live owner per process ([INV-10](11-invariants.md)).
   The `render_metrics` helper renders under a recorder local to the calling thread, and the gauge claim still spans the process.
 - A listener's port and a `tracing` subscriber belong to the process.
   [Testing pipelines](../user/03-guides/testing-pipelines.mdx) says how to take a kernel-chosen port, or no port, and when a subscriber needs a binary of its own.

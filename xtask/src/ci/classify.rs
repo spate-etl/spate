@@ -713,7 +713,7 @@ mod tests {
     #[test]
     fn documentation_moves_no_published_api() {
         assert!(
-            run(&["docs/developer/invariants.md"])
+            run(&["docs/developer/11-invariants.md"])
                 .semver_pkgs
                 .is_empty()
         );

@@ -10,7 +10,7 @@ The list also tells you what a review comment asks for.
 
 ## Cite the invariants by number
 
-When a change touches a property in [Spate invariants](invariants.md), cite its number in the pull request body and say how the property still holds.
+When a change touches a property in [Spate invariants](11-invariants.md), cite its number in the pull request body and say how the property still holds.
 The pull request template asks for each number.
 
 Most changes touch none of the invariants, and "None" is then the answer.

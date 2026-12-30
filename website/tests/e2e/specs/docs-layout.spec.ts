@@ -52,19 +52,16 @@ test('the sidebar groups its entries by reader', async ({page, colorMode}) => {
   const entries = await sidebar(page)
     .locator(':scope > li')
     .evaluateAll((items) => items.map((li) => (li.querySelector('.menu__link') ?? li).textContent!.trim()));
-  const [use, reference, built, invariants, decisions] = [
-    'Use Spate',
-    'Reference',
-    'How Spate is built',
-    'Spate invariants',
-    'Decisions',
-  ].map((label) => entries.indexOf(label));
-  expect(use, entries.join(', ')).toBe(0);
-  expect(reference).toBeGreaterThan(use);
-  expect(built).toBeGreaterThan(reference);
-  expect(invariants).toBe(built + 1);
-  expect(decisions).toBeGreaterThan(invariants);
-  expect(entries.filter((label) => label === 'Introduction')).toHaveLength(1);
+  expect(entries).toContain('Develop Spate');
+  const develop = entries.indexOf('Develop Spate');
+  const use = entries.slice(0, develop);
+  const guide = entries.slice(develop);
+  expect(use.slice(0, 2)).toEqual(['Use Spate', 'Introduction']);
+  expect(use.at(-1)).toBe('Reference');
+  expect(guide.slice(0, 3)).toEqual(['Develop Spate', 'Introduction', 'Set up your clone']);
+  expect(guide.slice(-2)).toEqual(['Spate invariants', 'Decisions']);
+  // A page listed twice, or two pages under one name, repeats a label.
+  for (const group of [use, guide]) expect(new Set(group).size).toBe(group.length);
   expect(entries).not.toContain('Metrics');
 });
 

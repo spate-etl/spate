@@ -4,7 +4,7 @@ description: "How this repository is built, tested and reviewed, for a Rust engi
 
 # Developer guide
 
-This guide says how this repository is built, tested and reviewed.
+This guide says how this repository is built, tested and reviewed, and states the properties that the engine holds to.
 
 ## Who this guide is for
 
@@ -16,7 +16,7 @@ This guide says how the work is done.
 
 ## Read in this order
 
-1. [Getting started](01-getting-started.md) — install the toolchain and the tools the gates call, and run the gates once.
+1. [Set up your clone](01-getting-started.md) — install the toolchain and the tools the gates call, and run the gates once.
 2. [The workspace](02-workspace.md) — the crates, what belongs in `spate-core`, and where the rest of the repository lives.
 3. [Commands and CI](03-commands.md) — the working loop, what `cargo xtask ci` runs, what CI adds, and how CI picks what to run.
 4. [Writing a test](04-writing-a-test.md) — where a test lives, which harness to use, and the tools that check a test reaches the code.
@@ -26,6 +26,7 @@ This guide says how the work is done.
 8. [Code and comments](08-code-and-comments.md) — what rustdoc and a comment state, the sentence rules for docs, rustdoc and comments, and the reuse rule.
 9. [Documentation](09-documentation.md) — where a page under `docs/` belongs, how it is written, and how its code examples are rendered.
 10. [Before you open a pull request](10-before-review.md) — the checks a review runs, so you can run them first.
+11. [Spate invariants](11-invariants.md) — the numbered properties the engine holds to, which the other pages cite.
 
 ## Where the rest lives
 
@@ -40,4 +41,3 @@ A page here links the document that owns a fact, and does not restate it.
 | [`SECURITY.md`](repo:SECURITY.md) | The threat model and the disclosure route |
 | [`ci/README.md`](repo:ci/README.md) | The pinned service images and their lanes |
 | [`changelog.d/README.md`](repo:changelog.d/README.md) | When a change needs a changelog fragment, and how to write one |
-| [Spate invariants](invariants.md) | The numbered properties the engine holds to |

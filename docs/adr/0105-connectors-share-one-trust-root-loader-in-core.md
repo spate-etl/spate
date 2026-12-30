@@ -23,7 +23,7 @@ had drifted: #1444 and #1445 were one bug, filed once per copy. The S3 source
 (#1550) and a `root_ca` key for SQS (#1549) need the same loader.
 
 Two things had to be decided together. Where can one loader live, when
-[INV-6](../developer/invariants.md#inv-6) keeps 0.x dependency types out of
+[INV-6](../developer/11-invariants.md#inv-6) keeps 0.x dependency types out of
 `spate-core`'s public API and rustls is 0.x? And what does it do when the
 system store yields no usable certificate?
 
@@ -119,7 +119,7 @@ stay one version. The behaviour is pinned by the unit tests in
 - [ADR-0081](0081-a-rejected-credential-or-tls-handshake-is-fatal-unless-throttled.md)
   — a rejected TLS handshake is fatal, and carries the `tls_reason!` text.
 - [ADR-0011](0011-msrv-and-dependency-policy.md) and
-  [INV-6](../developer/invariants.md#inv-6) — where a dependency type may appear
-  in a public signature.
+  [INV-6](../developer/11-invariants.md#inv-6) — where a dependency type may
+  appear in a public signature.
 - [Building a vendor client](../user/06-extending/vendor-clients.mdx#trust-roots)
   — the trust-root rule for a connector author.

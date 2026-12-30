@@ -48,7 +48,7 @@ tested.
 ## How it works
 
 One process runs one pipeline, in four stages. The property each stage holds
-to is stated and numbered in [docs/developer/invariants.md](docs/developer/invariants.md).
+to is stated and numbered in [docs/developer/11-invariants.md](docs/developer/11-invariants.md).
 
 **Extract** — one consumer per process by default. Partitions fan out across pipeline
 threads as lanes. A Kafka lane hands each record to the chain straight from the
@@ -209,7 +209,7 @@ The user guide is published at **<https://spate.kainth.dev/>** (source in
 [`website/`](website), content in [`docs/`](docs)). The API reference is on
 [docs.rs](https://docs.rs/spate).
 
-- [docs/developer/invariants.md](docs/developer/invariants.md) — the numbered properties the
+- [docs/developer/11-invariants.md](docs/developer/11-invariants.md) — the numbered properties the
   engine is arranged around.
 - [docs/adr/](docs/adr/README.mdx) — one record per architectural decision,
   with the alternatives that were rejected and why.

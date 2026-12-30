@@ -36,7 +36,7 @@ These members set `publish = false`:
 
 ## Put shared code in `spate-core`, unless its API names a connector type
 
-When two crates need the same mechanism, it lives in `spate-core`, within the limits [INV-6](invariants.md) sets on its public API.
+When two crates need the same mechanism, it lives in `spate-core`, within the limits [INV-6](11-invariants.md) sets on its public API.
 A mechanism whose API names a vendor client's types is shared through `#[doc(hidden)]` items, outside the semver promise.
 `spate-object-store` holds those items for `object_store` clients beside its object-storage sources.
 A helper that only this repository's tests and benches need goes in `test-support/`.
@@ -51,7 +51,7 @@ A change that would add a second copy moves the first one to `spate-core`, the h
 
 ## Where the engine's properties are written down
 
-- [`docs/developer/invariants.md`](invariants.md) numbers the properties the engine holds to, and is the only place they are stated in full.
+- [`docs/developer/11-invariants.md`](11-invariants.md) numbers the properties the engine holds to, and is the only place they are stated in full.
   Cite a property by its number, such as INV-6.
   The pull request template asks which numbers a change touches.
 - [`docs/adr/`](../adr/README.mdx) holds the architecture decision records, one file per decision.

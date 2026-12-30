@@ -739,10 +739,10 @@ impl KafkaSource {
     }
 
     /// Accept one consumer's assignment from its settled `start` offsets:
-    /// split → pause → assign → pause → seek → lanes → resume. An empty `tpl`
-    /// acknowledges an empty assignment, which the rebalance protocol still
-    /// requires. A partition whose seek is refused stays paused until a later
-    /// seek is accepted.
+    /// clear a held one → split → pause → assign → pause → seek → lanes →
+    /// resume. An empty `tpl` acknowledges an empty assignment, which the
+    /// rebalance protocol still requires. A partition whose seek is refused
+    /// stays paused until a later seek is accepted.
     fn accept_assignment(
         &mut self,
         k: usize,

@@ -70,7 +70,7 @@ pub(crate) async fn sdk_queue(
 }
 
 /// [`sdk_queue`], trusting what `system` yields as the system trust store.
-async fn sdk_queue_with(
+pub(crate) async fn sdk_queue_with(
     config: &SqsFeedConfig,
     store: &SqsStoreConfig,
     at: &SectionPath,

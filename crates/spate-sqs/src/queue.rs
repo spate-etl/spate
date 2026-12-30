@@ -391,12 +391,13 @@ mod tests {
     async fn queue_for(config: &SqsFeedConfig, store: &SqsStoreConfig) -> SdkQueue {
         let credentials = Credentials::new("x", "x", None, None, "test");
         let step = std::sync::Mutex::new("starting");
-        crate::client::sdk_queue(
+        crate::client::sdk_queue_with(
             config,
             store,
             &SectionPath::unplaced("sqs"),
             Some(SharedCredentialsProvider::new(credentials)),
             &step,
+            crate::test_stub::system_roots,
         )
         .await
         .unwrap()
@@ -1307,12 +1308,13 @@ mod tests {
         let given = Credentials::new("x", "x", None, None, "test");
         for credentials in [None, Some(SharedCredentialsProvider::new(given))] {
             let explicit = credentials.is_some();
-            let queue = crate::client::sdk_queue(
+            let queue = crate::client::sdk_queue_with(
                 &config,
                 &store,
                 &SectionPath::unplaced("sqs"),
                 credentials,
                 &step,
+                crate::test_stub::system_roots,
             )
             .await
             .unwrap();

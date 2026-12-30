@@ -436,7 +436,7 @@ An example that goes stale fails to compile in someone else's editor.
   Example code is copied verbatim into places where a panic is not acceptable, so error handling in an example is a correctness matter.
   Where `?` needs a signature to return into, show the signature.
 - **A snippet names what it needs to build**: the facade features it requires, and the runtime if it is async.
-  One that compiles only under a feature the reader has not enabled reads as a bug in the framework.
+  One that compiles only under a feature the reader did not enable reads as a bug in the framework.
 
 ### Render Rust from a source that compiles
 
@@ -617,7 +617,7 @@ Search the crate READMEs and the rustdoc for the section's anchor.
 Run `cargo xtask docs`, and check its exit code explicitly.
 It is the correctness gate for any move or rename: a stale link or a stale `#anchor` fails the build.
 
-**Why:** a piped `grep` or `tail` reports its own exit code, and has masked failures here.
+**Why:** a piped `grep` or `tail` reports its own exit code, and it masked failures here before.
 
 ## Know which rules a decision record or a site page skips
 

@@ -37,7 +37,7 @@ It skips the type check, `cargo deny`, the fuzz harness and the packages outside
 CI still runs all of them.
 
 A diff runs the full `ci` when it touches a manifest, `Cargo.lock`, or any file under `xtask/`, `bench/`, `fuzz/` or `scripts/`.
-Any other file outside `crates/` has the same effect.
+With a few exceptions, any other file outside `crates/` has the same effect.
 The exceptions are Markdown, `docs/`, `website/`, and a few files that reach no Rust job, such as `.gitignore`, `LICENSE`, `.node-version` and the issue templates under `.github/`.
 If git cannot produce the diff, the full `ci` runs too.
 A change to the root `README.md` selects `spate`, which compiles it as a doctest.
@@ -51,7 +51,7 @@ A compile error or a lint at `deny` stops the crates that depend on the failed o
 
 Check a command's exit code, never the last lines of its output.
 
-**Why:** a pipeline such as `cargo test | tail` exits with the status of its last command, and pipelines like it have hidden failures in this repository.
+**Why:** a pipeline such as `cargo test | tail` exits with the status of its last command, and pipelines like it hid failures in this repository.
 No `xtask` command contains a pipe.
 
 ## What `cargo xtask ci` runs

@@ -135,7 +135,7 @@ Check every sentence you add:
 - The phrasing is full.
   "Then checks the result once" names what is checked, where "then looks once" leaves the reader to fill it in.
 - The concrete case comes first.
-  "To check that something did not happen, wait for an event that shows the code has gone past that point" opens on the case, and the principle follows.
+  "To check that something did not happen, wait for an event that shows the code is past that point" opens on the case, and the principle follows.
 - "It" and "this" point at one noun.
   Where two nouns could match, name the one you mean.
 - Words are literal.
@@ -186,7 +186,7 @@ Put at most three nouns in a row, unless they are an identifier or a glossary te
 
 Write "If the sink is remote, raise the timeout", and never "raise the timeout if the sink is remote".
 
-**Why:** a reader who acts on the first half of the second sentence has already acted wrongly.
+**Why:** a reader who acts on the first half of the second sentence acts wrongly.
 
 ### Write American English
 

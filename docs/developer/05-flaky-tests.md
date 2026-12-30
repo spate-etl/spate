@@ -32,7 +32,7 @@ pipeline.stop(); // the gauge also reads 1 under a healthy sink
 ```
 
 A total can also be reached early.
-One partition can write 10,000 rows before another has started, so a test that needs rows on every partition waits for both the count and the partitions:
+One partition can write 10,000 rows before another starts, so a test that needs rows on every partition waits for both the count and the partitions:
 
 ```rust
 wait_until(HANG, "mid-stream rows on every partition", || {
@@ -81,7 +81,7 @@ For an async read, `spate_test::wait_for_value_async` also bounds each read, so 
 Outside a wait, read again until `HANG` passes, so one failed answer does not fail the test.
 
 After you create a topic, wait until the broker lists it.
-A broker can report a topic it has just created as missing for a while.
+A broker can report a topic it just created as missing for a while.
 The Kafka test support's `create_visible` creates the topics and waits for each one.
 
 ### Store the state before you send the signal
@@ -106,7 +106,7 @@ self.closes.lock().unwrap().push(within);
 
 ### Check that something did not happen by waiting past it
 
-To check that something did not happen, wait for an event that shows the code has gone past the point where it would have happened.
+To check that something did not happen, wait for an event that shows the code is past the point where it would have happened.
 Then check the result once.
 
 **Why:** a fixed wait proves nothing on a slow machine.
@@ -114,7 +114,7 @@ The thing the test rules out may not have had time to happen.
 
 The Kafka test [`pause_stops_delivery_and_resume_recovers_gapless`](repo:crates/spate-kafka/tests/mock_cluster.rs) counts the Fetch requests the mock cluster receives.
 Each broker connection in librdkafka sends one Fetch at a time and handles its reply before it sends the next.
-This means that once two more Fetch requests arrive after the test produces its records, at least one fetch has completed in full.
+This means that once two more Fetch requests arrive after the test produces its records, at least one fetch is complete.
 The test can then check that the paused lane received nothing:
 
 ```rust
@@ -181,7 +181,7 @@ Examples are `session.timeout.ms`, a broker's `segment.ms` and an SQS queue's vi
 No test clock controls those timers, so the test has to let real time pass.
 It may wait past the timer, and a comment that starts with `Elapsed time is the property` names the timer.
 
-If the server times the period on a monotonic clock, the test may also assert that at least that much time has passed.
+If the server times the period on a monotonic clock, the test may also assert that at least that much time passed.
 A slow machine can only make elapsed time longer.
 This means that such a minimum fails only when the code is wrong.
 
@@ -213,7 +213,7 @@ When the code under test has a deadline of its own, set it far beyond `HANG`.
 There are two exceptions: the deadline is what the test checks, or the test checks nothing that changes when the deadline runs out.
 
 **Why:** the code's deadline can end the wait first.
-Its error can then look like the one the test waits for, so the test passes and has checked nothing.
+Its error can then look like the one the test waits for, so the test passes and checks nothing.
 
 The Kafka source's startup deadline reports the last consumer error, so the TLS handshake tests in [`spate-kafka/src/source.rs`](repo:crates/spate-kafka/src/source.rs) set the deadline to an hour:
 
@@ -235,10 +235,10 @@ While the reader's buffer has room, a read that times out puts the unit back, an
 
 ### Move a test clock only after the code has read it
 
-Before you advance a test clock, wait until the code has armed the timer you mean to move.
+Before you advance a test clock, wait until the code arms the timer you mean to move.
 
 **Why:** the code reads the clock when it arms a timer.
-An advance that lands before that read moves a deadline the code has not set yet.
+If the advance lands before that read, the code sets its deadline from the later time, and the timer does not fire.
 
 On the tokio clock, `has_slept_until` says the timer is armed, so check it before you advance:
 
@@ -268,7 +268,7 @@ clock.advance(window);
 
 Code that restarts can set its next deadline from the time after your advance, and one step then never reaches it.
 A unit delivered to a bounded job restarts its end check this way.
-The harness method `Worker::step_to_read` in [`test-support/s3-feed/src/lib.rs`](repo:test-support/s3-feed/src/lib.rs) therefore moves the clock one more step each time it finds the worker has taken a delivery.
+The harness method `Worker::step_to_read` in [`test-support/s3-feed/src/lib.rs`](repo:test-support/s3-feed/src/lib.rs) therefore moves the clock one more step each time it finds that the worker took a delivery.
 
 Under paused tokio time, `tokio::time::advance` moves every timer at once.
 The SQS feed tests in [`spate-sqs/src/feed/tests.rs`](repo:crates/spate-sqs/src/feed/tests.rs) wait for the code's step, then advance:
@@ -288,7 +288,7 @@ Under paused tokio time, answer the client under test in process, through the tr
 The one exception is a test with a result that does not depend on when the reply arrives, at the end of this section.
 
 **Why:** when no task can run, paused tokio moves its clock to the next timer.
-A reply still crossing a socket does not count as work, so the clock can reach the client's timeout before the reply arrives.
+A reply that is still on its way through a socket does not count as work, so the clock can reach the client's timeout before the reply arrives.
 A loaded runner delays the reply further, so the test fails there more often than on your machine.
 
 The SQS tests hand the SDK a client built by `in_process` in [`spate-sqs/src/test_stub.rs`](repo:crates/spate-sqs/src/test_stub.rs).

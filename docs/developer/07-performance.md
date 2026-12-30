@@ -364,8 +364,8 @@ The bench probes one sink.
 A pipeline probes its sinks at the same time, so a pipeline with `n` sinks holds up to `32 × n` probe requests in flight.
 
 A re-read that takes longer than 30 seconds ends as it would in production, and the outcome column shows its error.
-A probe that takes longer than 30 seconds shows `Bound`, even when every shard had a replica that answered before then.
-A pipeline reads such a sink as ready.
+A probe that takes longer than 30 seconds shows `Bound`, even when every shard had a replica that answered in time.
+If every shard had an answer by then, a pipeline reads the sink as ready.
 Nothing bounds `connect` as a whole, so it runs to its end however long that takes.
 
 | Column | What it shows |

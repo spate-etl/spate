@@ -97,7 +97,7 @@ A double you add, in `spate-test` or in a crate's own tests, follows the names i
 
 Use `#[tokio::test(start_paused = true)]` for code on a current-thread runtime that reads `tokio::time`.
 The clock moves only when the test advances it, or when the runtime has no work and jumps to the next timer.
-A reply crossing a socket is not work.
+A reply that is still on its way through a socket is not work.
 For a test that calls a server, [Answer a client in process under paused tokio time](05-flaky-tests.md#answer-a-client-in-process-under-paused-tokio-time) gives the rule.
 
 Tokio's `time::advance` completes every timer it moves past at once, in no fixed order.
@@ -137,7 +137,7 @@ The `MockKafka` helper turns that wait off.
 The first consumer then forms the group alone, and each later consumer rebalances it.
 If a test needs its consumers to join one generation, it turns the wait back on with `hold_first_rebalance`.
 The wait lasts 3 s of real time.
-A consumer that joins after the wait has ended starts another rebalance and joins a later generation.
+A consumer that joins after the wait ends starts another rebalance and joins a later generation.
 
 Use one consumer in a mock test unless the test is about several members of one group.
 The mock refuses a follower's `SyncGroup` that arrives after the leader's.
@@ -148,7 +148,7 @@ When a test needs several members, write its waits to accept a stable group in a
 
 When a test's path depends on which member's offer arrives first, lead the group from the test with `MockKafka::lead_group` in [`support/group.rs`](repo:crates/spate-kafka/tests/support/group.rs).
 The test's member joins before the consumers, so the mock elects it leader.
-In each generation it sends its own `SyncGroup` only after the mock has received one from every other member.
+In each generation it waits until the mock receives a `SyncGroup` from every other member, and then sends its own.
 None of theirs therefore arrives after the leader's.
 
 The ClickHouse sink's harness at this step is the `clickhouse` crate's mock server, `clickhouse::test::Mock`.

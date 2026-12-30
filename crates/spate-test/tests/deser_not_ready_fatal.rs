@@ -33,8 +33,7 @@ sink: {{ capture: {{}} }}
 }
 
 /// A marked payload answers `NotReady` three times. The pipeline replays it
-/// until it decodes, delivers every row once and in order, and counts the
-/// three replays.
+/// until it decodes, delivers every row once, and counts the three replays.
 #[test]
 fn a_not_ready_payload_is_replayed_and_delivered() {
     let name = unique_name("deser-not-ready");

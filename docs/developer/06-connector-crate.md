@@ -10,7 +10,7 @@ The second part covers what the crate carries beyond its `src/`.
 
 Each convention states what to do, then why, then code that follows it where some does.
 A **Checked by** line names the test, lint or compiler check that fails when a change breaks the convention, and what is left to review.
-A convention with no such line is checked by review alone.
+A convention with no such line is checked by review, and by any command that its text names.
 
 Some shipped code departs from a convention.
 The convention then lists the departures under **Departs:**, with the issue that brings them in line.
@@ -309,7 +309,8 @@ Mark every public config struct and enum `#[non_exhaustive]`.
 A later release can therefore add a key or a variant without breaking it.
 
 **Follow:** [`crates/spate-datagen/src/config.rs`](repo:crates/spate-datagen/src/config.rs).
-The `cargo xtask semver-checks` command fails the later change that adds a field to a struct without the attribute.
+
+**Checked by:** review, and `cargo xtask semver-checks`, which fails the later change that adds a field to a struct without the attribute.
 
 ### Read durations with `humantime_serde`, in flat `_timeout` keys
 
@@ -527,6 +528,8 @@ The framework's own names follow the same rules.
 **Why:** a dashboard or alert written against one connector's families then reads the same way against another's.
 
 **Follow:** [`crates/spate-json/src/metrics.rs`](repo:crates/spate-json/src/metrics.rs).
+
+**Checked by:** review.
 The test `names_follow_prometheus_conventions` in [`crates/spate-core/src/metrics/names.rs`](repo:crates/spate-core/src/metrics/names.rs) holds the framework's own names to the suffix rules, and reads no connector's names.
 
 ### Resolve metric handles in `attach_metrics`
@@ -721,6 +724,7 @@ Change the entry when its row in [#2092](https://github.com/spate-etl/spate/issu
 
 Add a fragment under `changelog.d/` for the new crate.
 [`changelog.d/README.md`](repo:changelog.d/README.md) says which later changes need one, and how to write it.
+The `cargo xtask tidy changelog` command fails when a change that needs one has none.
 
 ## Related
 

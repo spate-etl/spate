@@ -2119,6 +2119,14 @@ fn the_beta_issue_says_when_the_lint_list_may_be_incomplete() {
         ("no-build", "true", broken, "", clippy, true),
         ("tests-no-build", "false", "", broken, tests, false),
         ("lints-tests-no-build", "true", lint, broken, clippy, false),
+        (
+            "build-script",
+            "true",
+            "error: failed to run custom build command for `a v0.1.0`\n",
+            "",
+            clippy,
+            true,
+        ),
     ] {
         let beta = JobScripts::new(BETA, name, &real_xtask());
         beta.write("clippy.log", clippy_log);

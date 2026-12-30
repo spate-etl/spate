@@ -54,7 +54,8 @@ pub(crate) enum Command {
         check: bool,
     },
 
-    /// Lint the workspace, listing every lint and failing on any
+    /// Lint the workspace and fail on any warning, without stopping at the
+    /// first
     Clippy,
 
     /// Type-check the workspace

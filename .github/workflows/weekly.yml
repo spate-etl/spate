@@ -85,9 +85,9 @@ jobs:
             else
               what="$what \`cargo xtask test\` outcome on the same run: \`${TEST_OUTCOME}\`."
             fi
-            # Cargo prints this for a compile error or a deny-by-default lint,
-            # and never for a denied warning.
-            if grep -q 'could not compile' "$log"; then
+            # Cargo prints one of these for a compile error, a lint at `deny` or
+            # a failed build script, and neither for a denied warning.
+            if grep -qE 'could not compile|failed to run custom build command' "$log"; then
               incomplete=' At least one target did not build, so this list of lints may be incomplete.'
             fi
           else

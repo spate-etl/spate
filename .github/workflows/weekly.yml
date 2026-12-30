@@ -21,7 +21,7 @@ jobs:
   beta:
     name: Build and test on beta
     runs-on: ubuntu-latest
-    # Uncached, so both steps build from cold, librdkafka and OpenSSL included.
+    # Uncached, so the steps build from cold, librdkafka and OpenSSL included.
     timeout-minutes: 60
     # Every other Rust job takes whatever `stable` resolves to on the day, so a
     # toolchain regression reaches `main` and every open pull request in the
@@ -42,7 +42,7 @@ jobs:
           # No shared key. An entry keyed on beta's compiler shares nothing
           # with the stable trees and would evict them from the 10 GB budget.
 
-      # Both steps always run, so one report covers both.
+      # Every step always runs, so one report covers them all.
       - id: clippy
         run: |
           set -o pipefail
@@ -57,6 +57,13 @@ jobs:
           cargo xtask test 2>&1 | tee "$RUNNER_TEMP/test.log" || rc=$?
           exit "$rc"
         continue-on-error: true
+      - id: doc
+        run: |
+          set -o pipefail
+          rc=0
+          cargo xtask doc 2>&1 | tee "$RUNNER_TEMP/doc.log" || rc=$?
+          exit "$rc"
+        continue-on-error: true
 
       # continue-on-error reports a failed step's `conclusion` as `success`,
       # so the real result is in `outcome`.
@@ -65,49 +72,59 @@ jobs:
         if: >-
           always() &&
           (steps.clippy.outcome == 'failure' ||
-           steps.test.outcome == 'failure')
+           steps.test.outcome == 'failure' ||
+           steps.doc.outcome == 'failure')
         env:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           SHA: ${{ github.sha }}
           CLIPPY_FAILED: ${{ steps.clippy.outcome == 'failure' }}
           TEST_OUTCOME: ${{ steps.test.outcome }}
+          DOC_OUTCOME: ${{ steps.doc.outcome }}
         run: |
           set -euo pipefail
+          # What another step of this run did, as a sentence to append.
+          also() {
+            case "$2" in
+            failure) echo " \`cargo xtask $1\` also failed on the same run." ;;
+            success) echo " \`cargo xtask $1\` passed on the same run." ;;
+            *) echo " \`cargo xtask $1\` outcome on the same run: \`$2\`." ;;
+            esac
+          }
           incomplete=
           if [ "$CLIPPY_FAILED" = "true" ]; then
             title='[bug] Clippy fails on the beta toolchain'
             log="$RUNNER_TEMP/clippy.log"
             what="\`cargo xtask clippy\` failed on beta, on the [weekly run]($RUN_URL). Once beta becomes stable this blocks every pull request, because the lint job denies warnings."
-            if [ "$TEST_OUTCOME" = "failure" ]; then
-              what="$what \`cargo xtask test\` also failed on the same run."
-            elif [ "$TEST_OUTCOME" = "success" ]; then
-              what="$what \`cargo xtask test\` passed on the same run."
-            else
-              what="$what \`cargo xtask test\` outcome on the same run: \`${TEST_OUTCOME}\`."
-            fi
+            others="$(also test "$TEST_OUTCOME")$(also doc "$DOC_OUTCOME")"
             # Cargo prints one of these for a compile error, a lint at `deny` or
             # a failed build script, and neither for a denied warning.
             if grep -qE 'could not compile|failed to run custom build command' "$log"; then
               incomplete=' At least one target did not build, so this list of lints may be incomplete.'
             fi
+          elif [ "$DOC_OUTCOME" = "failure" ]; then
+            title='[bug] Rustdoc fails on the beta toolchain'
+            log="$RUNNER_TEMP/doc.log"
+            what="\`cargo xtask doc\` failed on beta while \`cargo xtask clippy\` passed, on the [weekly run]($RUN_URL). Once beta becomes stable this blocks every pull request, because the rustdoc job denies warnings."
+            others=$(also test "$TEST_OUTCOME")
           else
             title='[bug] Tests fail on the beta toolchain'
             log="$RUNNER_TEMP/test.log"
             what="\`cargo xtask test\` failed on beta while \`cargo xtask clippy\` passed, on the [weekly run]($RUN_URL). Clippy stops at the check build, so this is codegen, linking or behavior."
+            others=$(also doc "$DOC_OUTCOME")
           fi
           # The title is written before xtask runs, so the filing step has it
           # when beta cannot build xtask.
           echo "title=$title" >>"$GITHUB_OUTPUT"
           where=$'Build, CI, or the examples\n\nThe `Build and test on beta` job of the weekly scheduled run.'
           version="\`main\` at $SHA"
-          expected='Clippy and the tests pass on beta. Beta reaches stable within six weeks, at which point this blocks every open pull request at once. The run log names the release it was found on.'
+          expected='Clippy, the tests and rustdoc pass on beta. Beta reaches stable within six weeks, at which point this blocks every open pull request at once. The run log names the release it was found on.'
           cargo xtask bug-report --out "$RUNNER_TEMP/body.md" \
             --answer components="$where" \
             --answer version="$version" \
-            --answer what="$what$incomplete" \
+            --answer what="$what$others$incomplete" \
             --answer expected="$expected" \
             --answer-file logs="$log"
-          again="Still failing at $SHA, in the [weekly run]($RUN_URL).$incomplete"
+          again="Still failing at $SHA, in the [weekly run]($RUN_URL).$others$incomplete"
           cargo xtask bug-report --out "$RUNNER_TEMP/comment.md" \
             --answer what="$again" \
             --answer-file logs="$log"
@@ -115,18 +132,20 @@ jobs:
         if: >-
           always() &&
           (steps.clippy.outcome == 'failure' ||
-           steps.test.outcome == 'failure')
+           steps.test.outcome == 'failure' ||
+           steps.doc.outcome == 'failure')
         uses: ./.github/actions/file-issue
         with:
           title: ${{ steps.body.outputs.title }}
           body-file: ${{ runner.temp }}/body.md
           comment-file: ${{ runner.temp }}/comment.md
 
-      - name: Fail the job on either outcome
+      - name: Fail the job when any step failed
         if: >-
           always() &&
           (steps.clippy.outcome == 'failure' ||
-           steps.test.outcome == 'failure')
+           steps.test.outcome == 'failure' ||
+           steps.doc.outcome == 'failure')
         run: exit 1
 
   # Every combination of features is more checks than one job's limit allows.

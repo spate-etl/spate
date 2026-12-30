@@ -283,8 +283,10 @@ impl Source for FakeSource {
     }
 
     fn poll_events(&mut self, timeout: Duration) -> Result<SourceEvent<FakeLane>, SourceError> {
-        let next = self.script.lock().unwrap().pop_front();
-        {
+        let next = {
+            // A test takes an empty script as its signal that the poll is recorded.
+            let mut script = self.script.lock().unwrap();
+            let next = script.pop_front();
             let mut log = self.shared.lock().unwrap();
             if matches!(next, Some(Script::CommitReady(_))) {
                 log.hinted_at = Some(log.poll_timeouts.len());
@@ -293,7 +295,8 @@ impl Source for FakeSource {
                 log.released_at = Some(log.poll_timeouts.len());
             }
             log.poll_timeouts.push(timeout);
-        }
+            next
+        };
         match next {
             Some(Script::Assign(specs)) => {
                 let issuer = self.issuer.as_ref().expect("open before assign");

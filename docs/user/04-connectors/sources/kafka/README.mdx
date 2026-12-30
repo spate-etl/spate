@@ -269,7 +269,7 @@ Set an alert for each of these conditions:
 
 | Error or symptom | Cause | Solution |
 |---|---|---|
-| `no partition assignment within …` | The source cannot connect to the brokers, or the topic does not exist. | Read the end of the message, which has the last connection error. |
+| `no partition assignment within …` | The source cannot connect to the brokers, the topic does not exist, or the group refused the source. | Read the end of the message, which has the last consumer error. If the group refused the source, correct `session.timeout.ms` or `partition.assignment.strategy`. |
 | `no partition assignment for … after joining the group` | Another consumer kept its partitions for longer than `assignment_timeout`. | Find the consumer that does not leave the group, or increase `assignment_timeout`. |
 | `no partition assignment for … after a revocation`, or `… after a rebalance error` | The source lost its partitions and got none within `assignment_timeout`. | Read the end of the message, which has the last consumer error. |
 | `Static consumer fenced` | Two consumers have the same `group.instance.id`. | Give each replica its own value, and set `consumers` to 1. |

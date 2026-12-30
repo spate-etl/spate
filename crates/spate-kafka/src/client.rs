@@ -1140,7 +1140,9 @@ impl JoinAnswer {
     /// The answer for a group in `state` that has the member when `listed`.
     ///
     /// A process that stopped without leaving keeps its entry until its session
-    /// times out, so an entry in any other state can be an earlier process's.
+    /// times out. In a group that is not waiting for joins, the entry can be that
+    /// process's, so it does not count. In a group that is, the two look the same
+    /// and the earlier entry reads as `Held`.
     fn of(state: rdkafka::bindings::rd_kafka_consumer_group_state_t, listed: bool) -> Self {
         use rdkafka::bindings::rd_kafka_consumer_group_state_t::RD_KAFKA_CONSUMER_GROUP_STATE_PREPARING_REBALANCE;
         if listed && state == RD_KAFKA_CONSUMER_GROUP_STATE_PREPARING_REBALANCE {

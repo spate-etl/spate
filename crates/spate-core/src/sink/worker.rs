@@ -184,7 +184,7 @@ pub(crate) struct ShardName {
 pub(crate) struct ShardWorker<W: ShardWriter> {
     pub(crate) name: Arc<ShardName>,
     pub(crate) failures: SinkFailures,
-    /// Set when the sink's check finds the remote changed. Each write
+    /// Set when the sink's check finds that only a restart helps. Each write
     /// attempt reads it first.
     pub(crate) refusal: SinkRefusal,
     pub(crate) writer: Arc<W>,

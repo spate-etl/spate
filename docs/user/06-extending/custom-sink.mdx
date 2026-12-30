@@ -233,21 +233,22 @@ workers, their queues and their metric labels from the topology it carries.
   client, `shared_endpoint_probe` probes that client once a round and answers
   for each shard the round asks. Call a probe outside a pipeline with
   `ProbeRound::unreported()`, which asks every shard.
-- `.with_check(...)` — an optional repeatable check that something the sink
-  read from its remote when it was built still holds, such as the layout it
-  places rows by. The runtime runs it with the probes, at startup and
-  periodically. `Ok` means it still holds. An error of class `Fatal` means
-  the sink must not write again: it starts no further write, every batch it
-  holds or receives is abandoned without another attempt so its data
-  replays after a restart, the run fails with the error's text, and
-  `/readyz` reports ``sink `<name>` refused by its check`` until the run
-  ends. A write already in progress runs to its end. Any other error, a
-  panic, or no answer within 30 seconds means the check could not tell: the
-  sink goes on writing and `/readyz` reads as the sink's shards leave it. The
-  runtime then logs a warning on the first such round, sets
-  `spate_sink_check_failing` to 1, and runs a round every 5 seconds until
-  one passes. Use it for a change that writing on would get wrong, and the
-  probe for whether the sink can write at all.
+- `.with_check(...)` — an optional repeatable check that the sink can still
+  write correctly without a restart. Use it when something the sink read from
+  its remote at build can change, such as the layout it places rows by. Use it
+  too when the sink's own client can stop writing and not recover. The check can
+  ask the remote, or read state that the client's callbacks keep. The runtime
+  runs it with the probes, at startup and periodically. `Ok` means the sink can
+  write on. An error of class `Fatal` means only a restart helps: the sink
+  starts no further write, every batch it holds or receives is abandoned without
+  another attempt so its data replays after a restart, the run fails with the
+  error's text, and `/readyz` reports ``sink `<name>` refused by its check``
+  until the run ends. A write already in progress runs to its end. Any other
+  error, a panic, or no answer within 30 seconds means the check could not tell:
+  the sink goes on writing and `/readyz` reads as the sink's shards leave it.
+  The runtime then logs a warning on the first such round, sets
+  `spate_sink_check_failing` to 1, and runs a round every 5 seconds until one
+  passes. If the sink can recover without a restart, use the probe instead.
 - `.with_frame_codec(...)` — an optional `FrameCodecFactory`. The builder
   gives every chain its own codec instance, and each chunk passes through
   it once, on the pipeline thread, when it seals. Each output must decode on

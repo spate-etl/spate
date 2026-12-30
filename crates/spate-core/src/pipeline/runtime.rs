@@ -1600,8 +1600,8 @@ impl SinkCheckRun {
                 tracing::error!(
                     sink = %self.sink,
                     reason = %reason,
-                    "sink check found its remote changed; the sink starts no further write \
-                     and the run fails"
+                    "sink check found that the sink needs a restart; the sink starts no further \
+                     write and the run fails"
                 );
                 // The gauge keeps the last round's answer: the condition, this
                 // ERROR and the run's failure carry the refusal.

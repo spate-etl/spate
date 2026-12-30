@@ -3,7 +3,7 @@
 //! topic's partitions.
 
 use super::Core;
-use crate::misplaced::LeaderWatch;
+use crate::misplaced::{LeaderWatch, WRITES_TIME_OUT, WRITTEN};
 use rdkafka::statistics::Statistics;
 use spate_core::feed::{FeedError, FeedErrorKind};
 use std::sync::Arc;
@@ -86,8 +86,8 @@ impl LeaderCheck {
             limit,
             Named {
                 client: "the feed's producer",
-                served: "written through",
-                effect: "writes to the partition time out, and a restart connects again",
+                served: WRITTEN,
+                effect: WRITES_TIME_OUT,
             },
         )
     }

@@ -8,7 +8,7 @@ description: "On a seeded S3 run, a unit whose batch the sink abandons is failed
 - **Date:** 2026-11-10
 - **Supersedes:** —
 - **Superseded by:**
-  [ADR-0134](0134-a-sink-reads-ready-by-shard-and-its-check-fails-the-run-only-on-a-change.md),
+  [ADR-0134](0134-a-sink-reads-ready-by-shard-and-its-check-fails-the-run-when-only-a-restart-helps.md),
   for a batch a sink check abandons
 
 ## Context and problem statement

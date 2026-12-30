@@ -1,11 +1,11 @@
 ---
-description: "A sink shard reads its breakers while it writes and its probe while idle. A check fails the run on a change and leaves /readyz alone when it cannot tell."
+description: "A sink shard reads its breakers while it writes and its probe while idle. A check fails the run when only a restart helps and leaves /readyz alone otherwise."
 ---
 
-# ADR-0134 — A sink reads ready by shard, and its check fails the run only on a change
+# ADR-0134 — A sink reads ready by shard, and its check fails the run when only a restart helps
 
 - **Status:** accepted
-- **Date:** 2026-12-21
+- **Date:** 2026-12-29
 - **Supersedes:**
   [ADR-0006](0006-per-shard-sink-workers.md) (in part: readiness confirmed by
   the sink's probe alone),
@@ -38,9 +38,15 @@ from the server. Under cluster discovery a restarting node drops out of
 `system.clusters` until it registers again, and a node that leaves while
 another joins can renumber the shards with the count unchanged.
 
+librdkafka can leave a producer's partition on a broker that no longer leads it
+after a leader move, and does not move it back
+(confluentinc/librdkafka#5629). Each write of the Kafka sink to that partition
+then times out as retryable, so the sink writes the batch again without end on
+the client that cannot deliver it. A new client writes to the leader.
+
 The questions are what `/readyz` reads for a sink with replicas, where a sink
-notices a changed placement while it runs, and what a check that cannot tell
-does.
+notices a changed placement while it runs, what a check that cannot tell does,
+and how a sink ends its run when its own client cannot recover.
 
 ## Considered options
 
@@ -74,12 +80,19 @@ For a check that cannot tell:
 - A marker on a check's error that asks for the 5-second pace only while the
   check decides within a bound.
 
+For a client that cannot recover:
+
+- The sink's check answers `Fatal` for it, as for a changed placement.
+- `write_batch` returns a `Fatal` error once the partition is stuck.
+- The sink replaces its producer while it runs.
+
 ## Decision outcome
 
 Chosen options: "each shard reads its breakers while it writes, and its probe
 once no write has ended for 30 seconds", with "every shard has a replica that
 answers" as the probe's rule, "a sink check in `spate-core` that fails the run
-on a change", and "leave `/readyz` alone".
+on a change", "leave `/readyz` alone", and "the sink's check answers `Fatal`"
+for a client that cannot recover.
 
 ### Readiness
 
@@ -177,7 +190,12 @@ attach one and none repeats the loop. A changed layout cannot be written
 correctly by the old one, so the sink has to stop writing, and a sink only
 reported not ready goes on misplacing rows.
 
-- `Ok`: the read still holds.
+The check answers whether the sink can still write correctly without a restart.
+A changed layout is one reason it cannot, and a client that has stopped writing
+and does not recover is the other. Both end the same way: the batches the sink
+holds cannot be written by this process, and a restart reads them again.
+
+- `Ok`: the sink can.
 - `Fatal`: the sink is refused. It starts no further write, each batch it holds
   or receives is abandoned without another attempt so its data replays after a
   restart, and the run fails with the check's error. A condition,
@@ -201,6 +219,21 @@ On a seeded feed
 batch the check abandons fails the run, and no unit fails back. Each later
 batch of the run would be abandoned too, so failing back its units would read
 each one again into the same refusal before dead-lettering it.
+
+### The Kafka sink's client
+
+The Kafka sink's check reports a partition stuck off its leader. The producer's
+statistics callback judges each snapshot by the rule the Kafka source and feed
+follow under `misplaced_partition_timeout`, and leaves its verdict where the
+check reads it. The check sends no request, so it can always tell. A partition
+back on its leader before a round clears the verdict, and the sink writes on.
+
+A `Fatal` error from `write_batch` abandons one batch, and the run fails only
+once the watermark has stalled for `checkpoint.stalled_fail_after`. On a seeded
+feed the run does not fail at all, and each unit fails back into the same stuck
+client until it is dead-lettered. The check ends the run at once in both cases.
+Replacing the producer in place would need the old one to give up its messages
+first, and a restart already does that.
 
 ### The ClickHouse re-read
 
@@ -286,6 +319,10 @@ silent, a store reads in time while one listing takes at most 20 s ÷ ⌈N / 32�
 - Good, because every phase starts at most 32 requests and timing threads at
   once, whatever the store's size, and each re-read ends within the core's
   round whatever `startup_timeout` is set to.
+- Good, because a Kafka sink with a stuck partition ends its run with an error
+  that names the partition and both brokers, on a seeded feed as well.
+- Bad, because a stuck partition is reported only while librdkafka emits
+  statistics, so the check does not see a client that has stopped altogether.
 - Bad, because `SinkProbeFn` takes a `ProbeRound`, which breaks every probe
   closure and every caller.
 - Bad, because the sinks' probes run at once, so a pipeline with `n` sinks
@@ -394,6 +431,15 @@ the 30-second window and the wake. `crates/spate-core/src/sink/pool_tests.rs`:
 `a_sink_check_gauge_starts_at_zero_and_has_one_owner` (INV-10).
 `crates/spate-core/src/pipeline/builder.rs`:
 `only_a_checked_sink_publishes_its_check_gauge`.
+
+`crates/spate-kafka/src/sink/context.rs`:
+`a_partition_stuck_off_its_leader_fills_the_slot` and
+`a_partition_back_on_its_leader_clears_the_slot`.
+`crates/spate-kafka/src/sink/config.rs`:
+`the_check_refuses_the_sink_for_a_stuck_partition`,
+`a_zero_in_either_key_attaches_no_check`,
+`the_check_does_not_keep_the_producer` and
+`a_stuck_partition_fails_the_run`.
 
 `crates/spate-clickhouse/src/config.rs`:
 `fewer_shards_fail_the_check_once_past_the_bound`,

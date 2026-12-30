@@ -8,7 +8,7 @@ description: "Core names the replica in every failure of a sink probe built by e
 - **Date:** 2026-12-19
 - **Supersedes:** —
 - **Superseded by:**
-  [ADR-0134](0134-a-sink-reads-ready-by-shard-and-its-check-fails-the-run-only-on-a-change.md)
+  [ADR-0134](0134-a-sink-reads-ready-by-shard-and-its-check-fails-the-run-when-only-a-restart-helps.md)
   (in part: a silent replica failing the probe at 10 seconds, and the
   `sink probe failed` warning naming a failed replica each round)
 
@@ -63,7 +63,7 @@ nothing drives, such as a `connect` under `Handle::block_on`. The probe has no
 such case: the runtime already bounds each sink's probe with its own timer,
 `CHECK_TIMEOUT`, so a thread per replica would add up to 32 threads for no bound
 the timer cannot give.
-[ADR-0134](0134-a-sink-reads-ready-by-shard-and-its-check-fails-the-run-only-on-a-change.md)
+[ADR-0134](0134-a-sink-reads-ready-by-shard-and-its-check-fails-the-run-when-only-a-restart-helps.md)
 keeps the timing thread for the ClickHouse requests, which also run at startup.
 
 ### Consequences
@@ -103,7 +103,7 @@ A const assert in `crates/spate-core/src/sink/mod.rs` holds
 
 - Landed in the pull request that is part of
   [#2806](https://github.com/spate-etl/spate/issues/2806).
-- [ADR-0134](0134-a-sink-reads-ready-by-shard-and-its-check-fails-the-run-only-on-a-change.md)
+- [ADR-0134](0134-a-sink-reads-ready-by-shard-and-its-check-fails-the-run-when-only-a-restart-helps.md)
   bounds the ClickHouse re-read, which this probe does not run.
 - [Custom sinks](../user/06-extending/custom-sink.mdx)
   describes `endpoint_probe` and its labels.

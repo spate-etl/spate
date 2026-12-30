@@ -18,7 +18,9 @@
 //! the batch is abandoned, the watermark stalls, and the pipeline fails
 //! fast instead of spinning. A timed-out delivery is fatal too while the
 //! producer's latest SASL or TLS rejection by a broker is inside the
-//! rejection window, and its reason carries the rejection's text.
+//! rejection window, and its reason carries the rejection's text. A delivery
+//! that times out on a partition stuck off its leader is retryable here, and
+//! the sink's check ends the run for it.
 
 use crate::error::classify_producer_error;
 use crate::sink::context::{BatchInflight, SinkContext};
@@ -70,6 +72,11 @@ impl KafkaEndpoint {
 
     pub(crate) fn label(&self) -> &str {
         &self.label
+    }
+
+    #[cfg(test)]
+    pub(crate) fn producer(&self) -> &ThreadedProducer<SinkContext> {
+        &self.producer
     }
 }
 

@@ -77,8 +77,8 @@ The admin server binds `admin.listen` (default `0.0.0.0:9090`) when the pipeline
 is built, before any connector is built. The server serves:
 
 - `GET /readyz` — 200 once the source has received an assignment (lanes are
-  live), every shard of each sink reads ready, no sink check has found a change
-  and refused its sink, and every condition the program registered with
+  live), every shard of each sink reads ready, no sink check has refused its
+  sink, and every condition the program registered with
   `Pipeline::readiness_input` is met.
   Otherwise it answers 503, and the body names each condition not met, one per
   line, for example `awaiting sink connection`. Wire this to `readinessProbe`,

@@ -171,6 +171,7 @@ sink:
     shards: 1                 # workers, all sharing one producer
     delivery_timeout: 30s     # how long a batch waits for its delivery reports
     max_message_bytes: 1MB    # key + payload + headers, per message
+    misplaced_partition_timeout: 60s  # time off a partition's leader before failing; 0s off
     statistics_interval: 5s   # librdkafka statistics; 0s turns them off
     compression: lz4          # none | gzip | snappy | lz4 | zstd; unset by default
     rdkafka: {}               # raw librdkafka producer properties
@@ -204,6 +205,9 @@ lists the framework's keys.
 - A fatal failure, such as an unknown topic, a topic the broker refuses, a
   refused authorization or a message over the broker's size limit, abandons the
   batch. The partition's watermark stops advancing.
+- librdkafka can leave a partition on a broker that no longer leads it, where
+  every write times out. The sink ends the run once this has lasted longer than
+  `misplaced_partition_timeout`, and a restart writes to the leader.
 - Idempotence removes duplicates only from librdkafka's own retries within one
   session. A crash replays records in new batches, and the sink produces them
   again.

@@ -3,7 +3,7 @@
 
 const connectors = '/docs/user/connectors';
 const clickhouse = `${connectors}/sinks/clickhouse`;
-const readiness = '/docs/adr/a-sink-reads-ready-by-shard-and-its-check-fails-the-run-only-on-a-change';
+const readiness = '/docs/adr/a-sink-reads-ready-by-shard-and-its-check-fails-the-run-when-only-a-restart-helps';
 
 /** One page each. */
 const moved = [
@@ -61,6 +61,7 @@ const moved = [
   {from: '/docs/adr/a-clickhouse-re-read-ends-within-the-check-round', to: readiness},
   {from: '/docs/adr/a-clickhouse-sink-asks-its-replicas-up-to-32-at-once', to: readiness},
   {from: '/docs/adr/a-sink-reads-ready-while-every-shard-has-a-replica-that-answers', to: readiness},
+  {from: '/docs/adr/a-sink-reads-ready-by-shard-and-its-check-fails-the-run-only-on-a-change', to: readiness},
 ];
 
 /**

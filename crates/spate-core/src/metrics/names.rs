@@ -220,8 +220,8 @@ metric_names! {
         /// shard because writes reach it. [`SINK_REPLICA_HEALTHY`] covers a
         /// shard that writes. Only a sink with a probe publishes it.
         SINK_REPLICA_PROBE_FAILING = "spate_sink_replica_probe_failing",
-        /// 1 while the sink's check cannot tell whether its remote still matches
-        /// what the sink read at build, 0 once a round passes. Only a sink that
+        /// 1 while the sink's check cannot tell whether the sink can still write
+        /// correctly without a restart, 0 once a round passes. Only a sink that
         /// attaches a check publishes it.
         SINK_CHECK_FAILING = "spate_sink_check_failing",
 

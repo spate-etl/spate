@@ -2,9 +2,11 @@
 description: "The CSV and TSV formats decode delimited text into records, and write records as lines of text. Settings, field rules, bad records and limits."
 ---
 
-import BadRecords from '../../_shared/formats/bad-records.mdx';
-
 # CSV and TSV format
+
+import CsvOptions from '../../../../_options/CsvFormatConfig.mdx';
+import TsvOptions from '../../../../_options/TsvFormatConfig.mdx';
+import BadRecords from '../../_shared/formats/bad-records.mdx';
 
 The CSV format decodes text with a delimiter and quotes. The TSV format decodes
 text with tabs and backslash escapes. Each one also writes a record as one line
@@ -46,37 +48,14 @@ The two formats take no `store`. Writing refuses some of the keys marked
 These keys go under `deserializer.csv`, or `csv` in the `encoder:` block of a
 sink:
 
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `delimiter` | char | `,` | The character between fields. It must be ASCII, and not the quote, CR or LF. |
-| `quote` | char or `none` | `"` | The character that quotes a field. With `none`, quotes are data. |
-| `escape` | char or `none` | `none` | A character that makes the next one data, inside quotes only. Set it to `\` for data with `\"`. Two quotes always mean one quote. |
-| `header` | bool | `false` | The first record is a header. Reading only. See [Names and the header](#names-and-the-header). |
-| `columns` | string list | `none` | The names of the columns, in order. A name cannot occur two times. Reading only. |
-| `null_marker` | string or `none` | `\N` | A field with this text, without quotes, is null. Put it in quotes in YAML, because YAML reads `NULL` as its own null. It cannot be empty, or contain the delimiter, the quote or a line ending. |
-| `empty_as` | `null` \| `default` \| `empty_string` | `null` | What an empty field is. See [Empty and null fields](#empty-and-null-fields). |
-| `quoted_newlines` | bool | `true` | A quoted field can contain a line feed. Set `false` to let the S3 source [split objects](#splitting-objects). |
-| `ragged` | `strict` \| `pad` | `strict` | What to do with a record that has too few fields. `strict` makes it a bad record. `pad` makes the missing fields null. A record with too many fields is always bad. Reading only. |
-| `trim` | bool | `false` | Removes the spaces and tabs around a field, outside its quotes. It cannot be used with a space or tab as the delimiter or the quote. |
-| `lazy_quotes` | bool | `false` | A quote inside a field without quotes is data. With `false`, the record is bad. Reading only. |
-| `on_error` | `skip` \| `fail` | `skip` | What to do with a bad record. Reading only. See [Delivery](#delivery). |
+<CsvOptions />
 
 ### TSV settings
 
 These keys go under `deserializer.tsv`, or `tsv` in the `encoder:` block of a
 sink:
 
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `delimiter` | char | `\t` | The character between fields. It must be ASCII, and not a backslash, CR or LF. |
-| `escapes` | bool | `true` | Reads and writes [backslash escapes](#tsv-escapes). With `false`, a backslash is data. |
-| `escaped_newlines` | bool | `false` | A backslash before a line feed keeps the line feed in the field. With `false`, the record ends there. Reading only. |
-| `null_marker` | string or `none` | `\N` | As for CSV. With `escapes`, it also cannot end in an odd number of backslashes. |
-| `empty_as` | `null` \| `default` \| `empty_string` | `empty_string` | As for CSV, with a different default. |
-| `header` | bool | `false` | As for CSV. Reading only. |
-| `columns` | string list | `none` | As for CSV. Reading only. |
-| `ragged` | `strict` \| `pad` | `strict` | As for CSV. Reading only. |
-| `on_error` | `skip` \| `fail` | `skip` | As for CSV. Reading only. |
+<TsvOptions />
 
 ## Delivery
 

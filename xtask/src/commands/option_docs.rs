@@ -273,7 +273,9 @@ fn trait_fn<'a>(name: &str, of: &str, items: &'a [Item]) -> Option<&'a syn::Impl
             let (path, _) = i.trait_.as_ref()?;
             path.segments.last().filter(|s| s.ident == of)?;
             i.items.iter().find_map(|item| match item {
-                // `Default` and `FromStr` have no other method.
+                // `Default` and `FromStr` have one method. `Deserialize` also has
+                // `deserialize_in_place`. If an `impl` writes that one first, the
+                // caller finds no `visit_str`, and the command fails.
                 syn::ImplItem::Fn(f) => Some(f),
                 _ => None,
             })
@@ -296,7 +298,7 @@ fn row(
         match (arg.as_str(), value) {
             ("skip", None) => return Ok(None),
             ("default", value) => default = Some(value),
-            ("with", Some(value)) => with = Some(value),
+            ("with" | "deserialize_with", Some(value)) => with = Some(value),
             _ => return Err(unread(&format!("`#[serde({arg})]`"))),
         }
     }
@@ -351,8 +353,12 @@ fn type_word(ty: &Type, with: Option<&str>, source: &Source<'_>) -> Result<Strin
     let args: Vec<&str> = args.iter().flatten().map(String::as_str).collect();
     let word = match (name.as_str(), with, args.as_slice()) {
         ("Duration", Some("humantime_serde"), _) => "duration",
+        // Both functions read the word `none` as `None`.
+        ("char", Some("char_or_none"), _) => "char or `none`",
+        ("String", Some("text_or_none"), _) => "string or `none`",
         (_, Some(with), _) => return Err(unread(&format!("`{name}` with `{with}`"))),
         ("String" | "Secret", ..) => "string",
+        ("char", ..) => "char",
         ("bool", ..) => "bool",
         ("usize", ..) => "integer",
         ("ByteSize", ..) => "bytes",
@@ -361,8 +367,12 @@ fn type_word(ty: &Type, with: Option<&str>, source: &Source<'_>) -> Result<Strin
         ("Vec", ..) => {
             let element = generic(ty, "Vec").and_then(|args| args.first().and_then(ident));
             let element = element.ok_or_else(|| unread("the element of a `Vec`"))?;
-            section(&element, source)?;
-            "list"
+            if element == "String" {
+                "string list"
+            } else {
+                section(&element, source)?;
+                "list"
+            }
         }
         _ => match declared_enum(ty, source)? {
             Some((item, items)) => {
@@ -470,13 +480,36 @@ fn variant_word(variant: &str, item: &ItemEnum, items: &[Item]) -> Result<Option
         .map(|value| value.word))
 }
 
+/// `text`, if a code span in a table cell can show it.
+fn code(text: &str) -> Option<String> {
+    let shown = |c: char| c.is_ascii_graphic() && !matches!(c, '`' | '|');
+    (!text.is_empty() && text.chars().all(shown)).then(|| text.to_owned())
+}
+
 /// The value `expr` of a field of the type `ty`, as a config file writes it.
+/// For an `Option`, `ty` is the type inside it.
 fn literal(expr: &Expr, ty: &Type, source: &Source<'_>) -> Result<String, String> {
     let word = match expr {
-        Expr::Lit(syn::ExprLit {
-            lit: Lit::Bool(value),
-            ..
-        }) => Some(value.value.to_string()),
+        Expr::Lit(lit) => match &lit.lit {
+            Lit::Bool(value) => Some(value.value.to_string()),
+            Lit::Char(value) if value.value() == '\t' => Some("\\t".to_owned()),
+            Lit::Char(value) => code(&value.value().to_string()),
+            _ => None,
+        },
+        Expr::MethodCall(call) if call.method == "to_owned" => match &*call.receiver {
+            Expr::Lit(syn::ExprLit {
+                lit: Lit::Str(value),
+                ..
+            }) => code(&value.value()),
+            _ => None,
+        },
+        Expr::Call(call) => match (&*call.func, call.args.first()) {
+            (Expr::Path(some), Some(value)) if some.path.is_ident("Some") => {
+                return literal(value, ty, source);
+            }
+            _ => None,
+        },
+        Expr::Path(path) if path.path.is_ident("None") => Some("none".to_owned()),
         Expr::Path(path) => {
             let segments: Vec<String> = path
                 .path
@@ -547,23 +580,27 @@ fn enum_values(item: &ItemEnum, items: &[Item]) -> Result<Vec<Value>, String> {
     Ok(values)
 }
 
-/// The words that the `FromStr` of the enum `name` matches. An enum that
-/// derives no `Deserialize` is taken to read its value through it.
+/// The words that the parser of the enum `name` matches. The parser is its
+/// `FromStr`, or the `visit_str` in its own `impl Deserialize`.
 ///
 /// A last arm that binds the rest is left out, because its words cannot be
-/// listed. The doc comment of the field states them.
+/// listed. So is any other method of the visitor. The doc comment of the field
+/// states what they accept.
 fn parsed_values(name: &str, items: &[Item]) -> Result<Vec<Value>, String> {
-    let from_str = trait_fn(name, "FromStr", items).ok_or_else(|| {
-        format!(
-            "{name} derives no `Deserialize` and has no `FromStr` in the same file, so \
-                 its values are unknown"
-        )
-    })?;
-    let refused = |what: &str| unread(&format!("{what} in the `from_str` of {name}"));
-    let [syn::Stmt::Expr(Expr::Match(body), None)] = from_str.block.stmts.as_slice() else {
+    let parser = trait_fn(name, "FromStr", items)
+        .or_else(|| visit_str(trait_fn(name, "Deserialize", items)?))
+        .ok_or_else(|| {
+            format!(
+                "{name} derives no `Deserialize` and has no `FromStr` or `visit_str` in the same \
+                 file, so its values are unknown"
+            )
+        })?;
+    let method = &parser.sig.ident;
+    let refused = |what: &str| unread(&format!("{what} in the `{method}` of {name}"));
+    let [syn::Stmt::Expr(Expr::Match(body), None)] = parser.block.stmts.as_slice() else {
         return Err(refused("a body that is not one `match`"));
     };
-    let on_parameter = match (from_str.sig.inputs.first(), &*body.expr) {
+    let on_parameter = match (parser.sig.inputs.last(), &*body.expr) {
         (Some(syn::FnArg::Typed(parameter)), Expr::Path(on)) => match &*parameter.pat {
             syn::Pat::Ident(parameter) => on.path.is_ident(&parameter.ident),
             _ => false,
@@ -582,6 +619,7 @@ fn parsed_values(name: &str, items: &[Item]) -> Result<Vec<Value>, String> {
             }) => word.value(),
             // A constant looks like a binding here, but cannot be the last arm.
             syn::Pat::Ident(rest) if rest.subpat.is_none() && i + 1 == body.arms.len() => break,
+            syn::Pat::Wild(_) if i + 1 == body.arms.len() && is_err(&arm.body) => break,
             _ => return Err(refused("a pattern that is not one word")),
         };
         let variant = ok_variant(&arm.body, name)
@@ -589,6 +627,23 @@ fn parsed_values(name: &str, items: &[Item]) -> Result<Vec<Value>, String> {
         values.push(Value { variant, word });
     }
     Ok(values)
+}
+
+/// The `visit_str` of the visitor that the function `deserialize` declares.
+fn visit_str(deserialize: &syn::ImplItemFn) -> Option<&syn::ImplItemFn> {
+    deserialize.block.stmts.iter().find_map(|stmt| match stmt {
+        syn::Stmt::Item(Item::Impl(visitor)) => visitor.items.iter().find_map(|item| match item {
+            syn::ImplItem::Fn(f) if f.sig.ident == "visit_str" => Some(f),
+            _ => None,
+        }),
+        _ => None,
+    })
+}
+
+/// Whether `expr` is a call of `Err`.
+fn is_err(expr: &Expr) -> bool {
+    matches!(expr, Expr::Call(call)
+        if matches!(&*call.func, Expr::Path(function) if function.path.is_ident("Err")))
 }
 
 /// The variant in `Ok(name::Variant)` or `Ok(name::Variant(…))`.
@@ -1134,6 +1189,162 @@ mod tests {
     }
 
     #[test]
+    fn a_struct_default_renders_text_as_a_config_file_writes_it() {
+        assert_eq!(
+            declared(
+                r#"
+                #[derive(Deserialize)]
+                #[serde(default)]
+                struct Demo {
+                    /// A.
+                    a: char,
+                    /// B.
+                    b: char,
+                    /// C.
+                    #[serde(deserialize_with = "char_or_none")]
+                    c: Option<char>,
+                    /// D.
+                    #[serde(deserialize_with = "char_or_none")]
+                    d: Option<char>,
+                    /// E.
+                    #[serde(deserialize_with = "text_or_none")]
+                    e: Option<String>,
+                    /// F.
+                    f: String,
+                    /// G.
+                    g: Option<Vec<String>>,
+                }
+                "#,
+                r#"
+                impl Default for Demo {
+                    fn default() -> Self {
+                        Demo {
+                            a: ',',
+                            b: '\t',
+                            c: Some('"'),
+                            d: None,
+                            e: Some("\\N".to_owned()),
+                            f: "utf8".to_owned(),
+                            g: None,
+                        }
+                    }
+                }
+                "#
+            ),
+            Ok(
+                "| Key | Type | Default | Description |\n|---|---|---|---|\n\
+                 | `a` | char | `,` | A. |\n\
+                 | `b` | char | `\\t` | B. |\n\
+                 | `c` | char or `none` | `\"` | C. |\n\
+                 | `d` | char or `none` | `none` | D. |\n\
+                 | `e` | string or `none` | `\\N` | E. |\n\
+                 | `f` | string | `utf8` | F. |\n\
+                 | `g` | string list | `none` | G. |\n"
+                    .to_owned()
+            )
+        );
+    }
+
+    /// A code span in a table cell cannot show most of these values.
+    #[test]
+    fn a_text_default_the_generator_cannot_show_is_an_error() {
+        let demo = |value: &str| {
+            declared(
+                "#[derive(Deserialize)]\n#[serde(default)]\nstruct Demo {\n/// A.\na: String,\n}",
+                &format!(
+                    "impl Default for Demo {{ fn default() -> Self {{ Demo {{ a: {value} }} }} }}"
+                ),
+            )
+        };
+        assert!(demo(r#""a".to_owned()"#).is_ok());
+        for value in [
+            r#""".to_owned()"#,
+            r#""a b".to_owned()"#,
+            r#""a\n".to_owned()"#,
+            r#""a`".to_owned()"#,
+            r#""a|b".to_owned()"#,
+            r#""\u{e9}".to_owned()"#,
+            "' '",
+            "'\\n'",
+            "'`'",
+            "'|'",
+            r#""a".repeat(2)"#,
+            "NAME.to_owned()",
+            r#"Box("a".to_owned())"#,
+            "Some()",
+        ] {
+            assert_eq!(
+                demo(value),
+                Err(
+                    "Demo::a: the value in the `impl Default` of the struct is not read; extend \
+                     xtask/src/commands/option_docs.rs"
+                        .to_owned()
+                ),
+                "{value}"
+            );
+        }
+    }
+
+    /// The words differ from the variants' names, and another method of the
+    /// visitor stands before `visit_str`.
+    #[test]
+    fn an_enum_with_its_own_deserialize_renders_the_words_it_matches() {
+        let visitor = r#"
+            enum Codec { None, Lz4 }
+            impl<'de> Deserialize<'de> for Codec {
+                fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                    struct Name;
+                    impl Visitor<'_> for Name {
+                        type Value = Codec;
+                        fn visit_unit<E: Error>(self) -> Result<Codec, E> { Ok(Codec::None) }
+                        fn visit_str<E: Error>(self, v: &str) -> Result<Codec, E> {
+                            match v {
+                                "off" => Ok(Codec::None),
+                                "fast" => Ok(Codec::Lz4),
+                                _ => Err(E::unknown_variant(v, &["off", "fast"])),
+                            }
+                        }
+                    }
+                    d.deserialize_any(Name)
+                }
+            }
+        "#;
+        assert_eq!(
+            rows("/// A.\na: Codec,", visitor),
+            "| `a` | `off` \\| `fast` | `required` | A. |\n"
+        );
+        let from_str = r#"
+            impl FromStr for Codec {
+                fn from_str(s: &str) -> Result<Self, String> {
+                    match s { "lz4" => Ok(Codec::Lz4), rest => Err(rest.to_owned()) }
+                }
+            }
+        "#;
+        assert_eq!(
+            rows("/// A.\na: Codec,", &format!("{visitor}{from_str}")),
+            "| `a` | `lz4` | `required` | A. |\n"
+        );
+        let renamed = visitor.replace("fn visit_str", "fn visit_bytes");
+        assert_eq!(
+            demo("/// A.\na: Codec,", &renamed),
+            Err(
+                "Demo::a: Codec derives no `Deserialize` and has no `FromStr` or `visit_str` in \
+                 the same file, so its values are unknown"
+                    .to_owned()
+            )
+        );
+        let guarded = visitor.replace(r#""off" =>"#, r#""off" if on() =>"#);
+        assert_eq!(
+            demo("/// A.\na: Codec,", &guarded),
+            Err(
+                "Demo::a: a pattern that is not one word in the `visit_str` of Codec is not read; \
+                 extend xtask/src/commands/option_docs.rs"
+                    .to_owned()
+            )
+        );
+    }
+
+    #[test]
     fn an_enum_is_read_from_another_file() {
         let words = |word: &str| {
             format!(
@@ -1277,6 +1488,11 @@ mod tests {
                 pattern,
             ),
             ("match s { \"a\" => Ok(Codec::A), _ => no() }", pattern),
+            (
+                "match s { \"a\" => Ok(Codec::A), _ => Ok(Codec::A) }",
+                pattern,
+            ),
+            ("match s { _ => Err(no()), \"a\" => Ok(Codec::A) }", pattern),
             ("match s { A => Ok(Codec::A), o => no(o) }", pattern),
             (
                 "match s { \"a\" => Ok(Codec::A), o @ \"b\" => no(o) }",
@@ -1475,11 +1691,7 @@ mod tests {
                 "",
                 format!("the type `PathBuf` {extend}"),
             ),
-            (
-                "/// D.\na: Vec<String>,",
-                "",
-                format!("the type `String` {extend}"),
-            ),
+            ("/// D.\na: Vec<u8>,", "", format!("the type `u8` {extend}")),
             (
                 "/// D.\na: Vec<(u8, u8)>,",
                 "",
@@ -1528,6 +1740,21 @@ mod tests {
                 format!("`String` with `hex` {extend}"),
             ),
             (
+                "/// D.\n#[serde(deserialize_with = \"hex\")]\na: String,",
+                "",
+                format!("`String` with `hex` {extend}"),
+            ),
+            (
+                "/// D.\n#[serde(deserialize_with = \"char_or_none\")]\na: Option<String>,",
+                "",
+                format!("`String` with `char_or_none` {extend}"),
+            ),
+            (
+                "/// D.\n#[serde(deserialize_with = \"text_or_none\")]\na: Option<char>,",
+                "",
+                format!("`char` with `text_or_none` {extend}"),
+            ),
+            (
                 "/// D.\n#[serde(default)]\na: usize,",
                 "",
                 format!("the default of the type integer {extend}"),
@@ -1565,8 +1792,8 @@ mod tests {
             (
                 "/// D.\na: Codec,",
                 "#[serde(rename_all = \"snake_case\")]\nenum Codec { A }",
-                "Codec derives no `Deserialize` and has no `FromStr` in the same file, so its \
-                 values are unknown"
+                "Codec derives no `Deserialize` and has no `FromStr` or `visit_str` in the same \
+                 file, so its values are unknown"
                     .to_owned(),
             ),
             (
@@ -1619,9 +1846,9 @@ mod tests {
                 format!("`#[serde(flatten)]` {extend}"),
             ),
             (
-                "/// D.\n#[serde(deserialize_with = \"f\")]\na: String,",
+                "/// D.\n#[serde(alias = \"f\")]\na: String,",
                 "",
-                format!("`#[serde(deserialize_with)]` {extend}"),
+                format!("`#[serde(alias)]` {extend}"),
             ),
             (
                 "a: String,",
@@ -1822,6 +2049,7 @@ mod tests {
             "ClickHouseDistributedSection",
             "ClickHouseSinkConfig",
             "ClickHouseStoreConfig",
+            "CsvFormatConfig",
             "JsonFormatConfig",
             "KafkaFeedConfig",
             "KafkaSinkConfig",
@@ -1830,6 +2058,7 @@ mod tests {
             "S3StoreConfig",
             "SqsFeedConfig",
             "SqsStoreConfig",
+            "TsvFormatConfig",
         ] {
             assert!(tables.contains_key(name), "{name}: {tables:?}");
         }

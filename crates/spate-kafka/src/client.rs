@@ -722,7 +722,7 @@ pub(crate) fn serve_passes<C: ConsumerContext>(
         counted();
         for _ in 0..queued {
             // A served message stores no offset, since the caller owns
-            // `enable.auto.offset.store`, so it is dropped with no rewind. The
+            // `enable.auto.offset.store`, so it is dropped. The
             // error hook has logged an error.
             let _ = consumer.poll(Duration::ZERO);
         }

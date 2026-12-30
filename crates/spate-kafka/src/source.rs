@@ -47,7 +47,10 @@
 //!    librdkafka files a partition's offset reset under `auto.offset.reset:
 //!    error` on its fetch queue, and until the split that queue forwards to the
 //!    main queue, where the error loses its partition. The split also creates
-//!    the partition's client object, which `pause` needs;
+//!    the partition's client object, which `pause` needs. A consumer that
+//!    still holds an assignment is given an empty one first, because `assign`
+//!    replaces the object of a partition the client has no metadata for, such
+//!    as one just added to the topic, and the new object is not split;
 //! 3. `pause(tpl)` — before `assign`, so no partition fetches before its lane
 //!    exists and no fetch is discarded and made again;
 //! 4. `assign(tpl)` — accept the partitions. With concrete offsets the
@@ -108,9 +111,9 @@
 //! sets `RD_KAFKA_Q_F_FWD_APP` on the partition's fetch queue, librdkafka
 //! refuses to re-forward a queue carrying that flag, and nothing clears
 //! it, so neither dropping the `PartitionQueue` nor a later unassign
-//! restores main-queue forwarding. The rewind in
-//! [`Source::poll_events`] stands against a librdkafka that stops holding
-//! the contract.
+//! restores main-queue forwarding while the client keeps that partition's
+//! object. If a record does reach the main queue, [`Source::poll_events`] fails
+//! with a fatal error.
 //!
 //! # A client that stops for good
 //!
@@ -119,9 +122,8 @@
 //! The client then reports no error. A pipeline thread blocks once one of its
 //! lanes reads the partition's position from the client, so its heartbeat goes
 //! stale and `/healthz` answers 503. A lane skips that read while its last read
-//! of the partition returned an error. It also skips it for the client's whole
-//! life once the source has logged `message on the main queue; rewinding
-//! partition`. A deadlock in either state can leave `/healthz` at 200.
+//! of the partition returned an error. A deadlock in that state can leave
+//! `/healthz` at 200.
 
 use crate::KafkaStoreConfig;
 use crate::client::{
@@ -251,7 +253,9 @@ struct Member {
     /// The consumer's connector-owned `spate_kafka_source_*` translator.
     /// `None` when statistics are off or the runtime provides no Meter.
     stats: Option<KafkaConsumerStatsMetrics>,
-    /// Live lanes of this consumer's partitions, by id.
+    /// Live lanes of this consumer's partitions, by id. A partition given up
+    /// by [`disown`](Self::disown) is absent while the runtime still holds its
+    /// lane.
     assignment: FastMap<LaneId, i32>,
     /// Lanes surfaced as revoked whose partitions this consumer still owns:
     /// `unassign` has not released them, so the post-drain commit may still
@@ -335,6 +339,13 @@ impl Member {
         self.revoking.clear();
         self.revoke_arrived = false;
         self.phase = Phase::Joining;
+    }
+
+    /// Give up `partition`, so that `commit` refuses its watermarks from here
+    /// on. The consumer stays assigned to it.
+    fn disown(&mut self, partition: i32) {
+        self.assignment.retain(|_, p| *p != partition);
+        self.revoking.retain(|_, p| *p != partition);
     }
 
     /// The generation this consumer last joined with, or `-1` for none.
@@ -486,8 +497,6 @@ pub struct KafkaSource {
     /// every partition. Cleared with `assignment_wait` by an accepted
     /// assignment.
     last_consumer_error: Option<(Stopwatch, SourceError)>,
-    /// Messages that leaked onto a main queue and were rewound.
-    main_queue_rewinds: u64,
     /// Bound on the committed-offset reads made before one assignment, shared
     /// by every consumer it accepts. Set from the client configuration at
     /// `open`.
@@ -654,7 +663,6 @@ impl KafkaSource {
             poll_start: 0,
             assignment_wait: None,
             last_consumer_error: None,
-            main_queue_rewinds: 0,
             lookup_timeout: crate::client::COMMITTED_LOOKUP_MAX,
             clock: SyncClock::system(),
             client_pause_due: None,
@@ -800,10 +808,10 @@ impl KafkaSource {
     }
 
     /// Accept one consumer's assignment from its settled `start` offsets:
-    /// split → pause → assign → pause → seek → lanes → resume. An empty `tpl`
-    /// acknowledges an empty assignment, which the rebalance protocol still
-    /// requires. A partition whose seek is refused stays paused until a later
-    /// seek is accepted.
+    /// clear a held one → split → pause → assign → pause → seek → lanes →
+    /// resume. An empty `tpl` acknowledges an empty assignment, which the
+    /// rebalance protocol still requires. A partition whose seek is refused
+    /// stays paused until a later seek is accepted.
     fn accept_assignment(
         &mut self,
         k: usize,
@@ -826,6 +834,17 @@ impl KafkaSource {
             .clone()
             .ok_or_else(|| SourceError::fatal("assignment before open()"))?;
 
+        // A reassignment clears the old one before the split. `assign` drops
+        // the client object of a partition the client has no metadata for, and
+        // the object it makes in its place is unsplit. An empty list leaves a
+        // revocation the client is waiting on unanswered, where `unassign`
+        // answers it before the source has seen it.
+        let held = consumer.assignment().map_err(fatal("read assignment"))?;
+        if held.count() != 0 {
+            consumer
+                .assign(&TopicPartitionList::new())
+                .map_err(fatal("clear assignment"))?;
+        }
         // Split before `assign`: librdkafka files a partition's offset reset
         // on its fetch queue, which forwards to the main queue until the split,
         // and the main queue's error does not name the partition. Getting the
@@ -1704,11 +1723,10 @@ impl KafkaSource {
         Ok(())
     }
 
-    /// Poll every consumer once, rewinding any message that reached a main
-    /// queue. The first fatal poll error, else the first poll error, is
-    /// returned after every consumer has been served, so a failing one does
-    /// not starve the others of their rebalance callbacks and
-    /// `max.poll.interval.ms`.
+    /// Poll every consumer once. A record that reaches a main queue is a fatal
+    /// error. The first fatal error, else the first poll error, is returned
+    /// after every consumer has been served, so a failing one does not starve
+    /// the others of their rebalance callbacks and `max.poll.interval.ms`.
     fn poll_consumers(&mut self, timeout: Duration) -> Result<(), SourceError> {
         let n = self.members.len();
         let start = self.poll_start;
@@ -1716,10 +1734,6 @@ impl KafkaSource {
         let mut first_error = None;
         for (k, wait) in poll_order(start, n, timeout) {
             let consumer = Arc::clone(&self.members[k].consumer);
-            // With all partitions split and choreographed correctly no
-            // message should ever surface here. If one does, rewind so it is
-            // refetched through its split queue; dropping it would let the
-            // watermark commit past an unprocessed record.
             #[cfg(test)]
             let polled = match self.take_injected_poll_error(k) {
                 Some(e) => Some(Err(e)),
@@ -1730,35 +1744,28 @@ impl KafkaSource {
             match polled {
                 None => {}
                 Some(Ok(msg)) => {
-                    self.main_queue_rewinds += 1;
-                    tracing::warn!(
-                        consumer = k,
-                        partition = msg.partition(),
-                        offset = msg.offset(),
-                        total = self.main_queue_rewinds,
-                        "message on the main queue; rewinding partition; this client passes no more transaction markers until it restarts"
+                    // `accept_assignment` leaves no assigned partition unsplit, so
+                    // no record should arrive here. No lane has this one, and taking it moved the
+                    // position past it, where an idle lane could retire its
+                    // offset. The runtime still commits on its way out, so
+                    // `commit` has to refuse the partition.
+                    //
+                    // INV-1 exemption: an offset past this record that was stored
+                    // before this poll is still committed, and a restart then
+                    // skips the record. The client commits stored offsets on its
+                    // own, and `disown` does not remove one. Only a queue split
+                    // after its records were fetched gives that order. Nothing
+                    // counts it.
+                    let (partition, offset) = (msg.partition(), msg.offset());
+                    self.members[k].disown(partition);
+                    keep_reported(
+                        &mut first_error,
+                        SourceError::fatal(format!(
+                            "consumer {k}: the client delivered offset {offset} of partition \
+                             {partition} outside its lane, so the pipeline did not read it, and a \
+                             restart resumes the partition from its committed offset"
+                        )),
                     );
-                    let tpl = self.tpl_for([msg.partition()]);
-                    // Ahead of the seek, and however it ends: the popped record
-                    // moved the position, and no lane issued it.
-                    consumer.context().mark_rewound();
-                    if let Err(e) = consumer.pause(&tpl) {
-                        tracing::error!(error = %e, "pause for main-queue rewind failed");
-                    }
-                    if let Err(e) = consumer.seek(
-                        &self.config.topic,
-                        msg.partition(),
-                        Offset::Offset(msg.offset()),
-                        Duration::from_secs(5),
-                    ) {
-                        tracing::error!(error = %e, "seek for main-queue rewind failed");
-                    }
-                    // The rewind leaves a partition whose pause reached the
-                    // client, or one waiting for its seek, paused.
-                    let resume = self.members[k].resumable([msg.partition()]);
-                    if let Err(e) = consumer.resume(&self.tpl_for(resume)) {
-                        tracing::error!(error = %e, "resume for main-queue rewind failed");
-                    }
                 }
                 Some(Err(e)) => {
                     let error = self.poll_error(k, &consumer, &e);
@@ -2444,11 +2451,13 @@ impl Source for KafkaSource {
             }
         }
         if refused > 0 {
-            // Normal in one situation: a drain after a consumer's ownership
-            // was already released (a rebalance-error revocation), where the
-            // drained work replays. The other consumers' watermarks ride in
-            // the same call and are stored, so the call succeeds, and without
-            // this line the refusal is invisible outside per-partition DEBUG.
+            // Normal in two situations, where the drained work replays: a drain
+            // after a consumer's ownership was already released (a
+            // rebalance-error revocation), and the exit after a record on the
+            // main queue, which disowned its partition. The other watermarks
+            // ride in the same call and are stored, so the call succeeds, and
+            // without this line the refusal is invisible outside per-partition
+            // DEBUG.
             tracing::warn!(
                 refused,
                 "refusing to store watermarks for partitions no longer owned; \
@@ -5266,151 +5275,278 @@ mod tests {
             assert_eq!(held, [0]);
         }
 
-        /// A message polled off the main queue latches the client against
-        /// retiring offsets, since it moved the position with no lane issuing it.
-        /// A partition that was never split delivers there.
-        #[test]
-        fn a_main_queue_message_latches_the_rewind() {
+        /// Produce one record to partition 0 of `topic` on `cluster`.
+        fn produce_one(cluster: &MockKafka, topic: &str) {
+            produce_to(cluster.bootstrap_servers(), topic, 0);
+        }
+
+        /// Writes one record to `partition` of `topic`.
+        fn produce_to(brokers: impl Into<String>, topic: &str, partition: i32) {
             use crate::testutil::raw::{Raw as _, raw_config};
-            let (cluster, mut source, _lanes) = assigned_on_mock(0);
-            cluster.create_topic("unsplit", 1, 1).expect("create topic");
             let producer: rdkafka::producer::BaseProducer = raw_config()
-                .set("bootstrap.servers", cluster.bootstrap_servers())
+                .set("bootstrap.servers", brokers)
                 .build()
                 .expect("producer");
             producer
                 .send(
-                    rdkafka::producer::BaseRecord::<(), _>::to("unsplit")
-                        .partition(0)
-                        .payload(&b"leak"[..]),
+                    rdkafka::producer::BaseRecord::<(), _>::to(topic)
+                        .partition(partition)
+                        .payload("x"),
                 )
                 .expect("enqueue");
-            rdkafka::producer::Producer::flush(&producer, Duration::from_secs(30)).expect("flush");
-            assert!(!source.members[0].consumer.context().rewound());
+            rdkafka::producer::Producer::flush(&producer, HANG).expect("flush");
+        }
 
-            let mut unsplit = TopicPartitionList::new();
-            unsplit
-                .add_partition_offset("unsplit", 0, Offset::Beginning)
+        /// Partition 0 of `topic`, from its start.
+        fn from_the_start(topic: &str) -> TopicPartitionList {
+            let mut list = TopicPartitionList::new();
+            list.add_partition_offset(topic, 0, Offset::Beginning)
                 .expect("list entry");
-            source.members[0].consumer.assign(&unsplit).expect("assign");
-            spate_test::wait_until(HANG, "the rewind", || {
-                let _ = source.poll_events(Duration::from_millis(100));
-                source.main_queue_rewinds > 0
-            });
-            assert!(source.members[0].consumer.context().rewound());
+            list
         }
 
-        /// A main-queue rewind leaves a partition waiting for its seek paused,
-        /// so its lane reads nothing from the rewound offset unchecked while
-        /// another partition reads.
+        /// A record on the main queue ends the source, and the commits that
+        /// follow store nothing for its partition, even for a later record that
+        /// a lane read. A partition whose queue was never split delivers on the
+        /// main queue. Regression for #3087.
         #[test]
-        fn a_rewind_leaves_a_partition_waiting_for_its_seek_paused() {
-            use crate::testutil::raw::{Raw as _, raw_config};
-            use spate_core::source::SourceLane as _;
-            let cluster = MockKafka::new();
-            cluster.create_topic("t", 2, 1).expect("create topic");
+        fn a_main_queue_record_ends_the_source() {
+            use spate_core::checkpoint::AckSet;
+            use spate_core::source::{PayloadBatch as _, SourceLane as _};
+            let (cluster, mut source, _lanes) = assigned_on_mock(0);
             cluster.create_topic("unsplit", 1, 1).expect("create topic");
-            let producer: rdkafka::producer::BaseProducer = raw_config()
-                .set("bootstrap.servers", cluster.bootstrap_servers())
-                .build()
-                .expect("producer");
-            let send = |topic: &str, partition: i32| {
-                producer
-                    .send(
-                        rdkafka::producer::BaseRecord::<(), _>::to(topic)
-                            .partition(partition)
-                            .payload("x"),
-                    )
-                    .expect("enqueue");
-                rdkafka::producer::Producer::flush(&producer, Duration::from_secs(30))
-                    .expect("flush");
-            };
-            for _ in 0..5 {
-                send("t", 0);
-            }
-            commit_positions(&cluster, 2);
-            // Partition 0's seek is refused; partition 1 has no commit and
-            // is not sought.
-            let seek: crate::epoch::SeekWith =
-                Box::new(|_, _| Err(KafkaError::Seek("refused".to_owned())));
-            let (mut source, mut lanes) = assigned_seeking(&cluster, "earliest", &[], Some(seek));
-            assert!(source.members[0].validating.contains(&0));
-            let at = |p: u32| {
-                lanes
-                    .iter()
-                    .position(|l| l.partition() == PartitionId(p))
-                    .expect("lane")
-            };
-            let (i0, i1) = (at(0), at(1));
-            // An application pause outlives the assignment, so partition 0
-            // stays paused, and a message on the never-split partition
-            // rewinds partition 0 of `t`.
-            let mut all = TopicPartitionList::new();
-            for (topic, partition, offset) in [
-                ("t", 0, Offset::Offset(2)),
-                ("t", 1, Offset::Beginning),
-                ("unsplit", 0, Offset::Beginning),
-            ] {
-                all.add_partition_offset(topic, partition, offset)
-                    .expect("list entry");
-            }
-            source.members[0].consumer.assign(&all).expect("assign");
-            send("unsplit", 0);
-            spate_test::wait_until(HANG, "the rewind", || {
-                source
-                    .poll_events(Duration::from_millis(100))
-                    .expect("poll_events");
-                source.main_queue_rewinds > 0
+            produce_one(&cluster, "unsplit");
+            source.config.topic = "unsplit".to_owned();
+            let consumer = Arc::clone(&source.members[0].consumer);
+            consumer.assign(&from_the_start("unsplit")).expect("assign");
+
+            let mut failed = None;
+            spate_test::wait_until(HANG, "the fatal error", || {
+                failed = source.poll_events(Duration::from_millis(100)).err();
+                failed.is_some()
             });
-            // Two rounds on partition 1: the fetch after the first carries
-            // partition 0 too when the rewind resumed it.
-            for round in 0..2 {
-                send("t", 1);
-                spate_test::wait_until(HANG, "partition 1 delivers", || {
-                    source
-                        .poll_events(Duration::from_millis(10))
-                        .expect("poll_events");
-                    lanes[i1]
-                        .poll(1, Duration::from_millis(100))
-                        .expect("lane 1 poll")
-                        .is_some()
-                });
-                assert!(
-                    lanes[i0]
-                        .poll(1, Duration::ZERO)
-                        .expect("lane 0 poll")
-                        .is_none(),
-                    "round {round}: a partition waiting for its seek was read"
-                );
-            }
-            assert!(source.members[0].validating.contains(&0));
+            let e = failed.expect("wait_until returned");
+            assert_eq!(e.class(), ErrorClass::Fatal, "{e}");
+            assert!(e.reason().contains("offset 0 of partition 0"), "{e}");
+
+            let queue = consumer
+                .split_partition_queue("unsplit", 0)
+                .expect("partition queue");
+            produce_one(&cluster, "unsplit");
+            let mut cp = Checkpointer::new();
+            cp.begin_epoch(&[PartitionId(0)], 1);
+            let mut position = TopicPartitionList::new();
+            position.add_partition("unsplit", 0);
+            let mut lane = KafkaLane::new(
+                LaneId(0),
+                PartitionId(0),
+                queue,
+                Arc::clone(&consumer),
+                cp.handle(),
+                position,
+                Arc::new(Shared::new(None, -1)),
+                Report::new(false, "unsplit"),
+            );
+            let mut read = None;
+            spate_test::wait_until(HANG, "the later record", || {
+                // Ahead of the record, the lane can return a batch with no
+                // payload that retires offset 0. It is acknowledged too.
+                if let Some(mut batch) = lane.poll(1, Duration::from_millis(100)).expect("poll") {
+                    read = batch.next_payload().map(|p| p.offset);
+                    batch.ack().accept_for_test();
+                    let mut acks = AckSet::new();
+                    acks.push(batch.ack().clone());
+                    acks.deliver();
+                }
+                read.is_some()
+            });
+            assert_eq!(read, Some(1));
+            cp.drain();
+            let watermarks = cp.take_watermarks();
+            assert_eq!(watermarks, [(PartitionId(0), 2)]);
+
+            source.commit(&watermarks).expect("commit");
+            source.flush_commits().expect("flush");
+            let committed = consumer
+                .committed_offsets(from_the_start("unsplit"), HANG)
+                .expect("committed offsets");
+            assert_eq!(committed.elements()[0].offset(), Offset::Invalid);
         }
 
-        /// A rewound client's lanes retire nothing, where the same lane on an
-        /// unrewound client does: the position may hold a record no lane issued.
+        /// The call that takes a record off one consumer's main queue still
+        /// polls the consumers after it.
         #[test]
-        fn a_rewound_client_retires_no_offsets() {
-            let (_cluster, mut source, mut lanes) = assigned_on_mock(1);
-            read_the_record(&mut source, &mut lanes[0]);
+        fn a_main_queue_record_leaves_the_next_consumer_served() {
+            let cluster = MockKafka::new();
+            cluster.create_topic("orders", 1, 1).expect("create topic");
+            cluster.refuse_joins();
+            produce_one(&cluster, "orders");
+            let store = KafkaStoreConfig::new(cluster.bootstrap_servers());
+            let (mut source, _clock) = opened_unassigned_over(test_config(), store, 2);
+            source.members[0]
+                .consumer
+                .assign(&from_the_start("orders"))
+                .expect("assign");
 
-            lanes[0].forget_issued();
+            spate_test::wait_until(HANG, "the fatal error", || {
+                source.poll_start = 0;
+                source.injected_poll_error = Some((1, transport_failure()));
+                source
+                    .poll_events(Duration::from_millis(10))
+                    .is_err_and(|e| e.class() == ErrorClass::Fatal)
+            });
             assert!(
-                lanes[0]
-                    .poll(1, Duration::from_millis(10))
-                    .expect("lane poll")
-                    .is_some(),
-                "an unrewound client retires"
+                source.injected_poll_error.is_none(),
+                "consumer 1 was not polled"
             );
+        }
 
-            lanes[0].forget_issued();
-            source.members[0].consumer.context().mark_rewound();
+        /// Leaves the group, so the test delivers the assignments itself, and
+        /// discards what each client reported while it was subscribed.
+        fn leave_the_group(source: &KafkaSource) {
+            for member in &source.members {
+                member.consumer.unsubscribe();
+                while member.consumer.poll(Duration::ZERO).is_some() {}
+            }
+        }
+
+        /// Assigns partition 0 to consumer 0 and `partition` to consumer 1,
+        /// whose offer is accepted first and then drained and assigned again.
+        /// Returns consumer 1's lane.
+        fn reassigned(source: &mut KafkaSource, clock: &TestClock, partition: i32) -> KafkaLane {
+            use spate_core::source::SourceLane as _;
+            push_intent_to(source, 1, Intent::Assign(tpl_of(&[partition])));
+            let _ = source.poll_events(Duration::ZERO);
+            clock.advance(ASSIGN_HOLD);
+            let first = source.poll_events(Duration::ZERO);
+            let Ok(SourceEvent::LanesAssigned(first)) = first else {
+                panic!("expected the held assignment, got {first:?}");
+            };
+            push_intent_to(source, 0, Intent::Assign(tpl_of(&[0])));
+            let revoked = source.poll_events(Duration::ZERO);
             assert!(
-                lanes[0]
-                    .poll(1, Duration::from_millis(10))
-                    .expect("lane poll")
-                    .is_none(),
-                "a rewound client retired"
+                matches!(revoked, Ok(SourceEvent::LanesRevoked { .. })),
+                "{revoked:?}"
             );
+            drop(first);
+            let second = source.poll_events(Duration::ZERO);
+            let Ok(SourceEvent::LanesAssigned(lanes)) = second else {
+                panic!("expected the reassignment, got {second:?}");
+            };
+            lanes
+                .into_iter()
+                .find(|l| l.partition() == PartitionId(partition as u32))
+                .expect("consumer 1's lane")
+        }
+
+        /// [`first_offset`], where a client with no metadata for the partition
+        /// reports retryable errors first.
+        fn first_offset_past_errors(source: &mut KafkaSource, lane: &mut KafkaLane) -> i64 {
+            use spate_core::source::{PayloadBatch as _, SourceLane as _};
+            let mut read = None;
+            spate_test::wait_until(HANG, "the lane's first record", || {
+                if let Err(e) = source.poll_events(Duration::from_millis(20)) {
+                    assert_ne!(e.class(), ErrorClass::Fatal, "{e}");
+                }
+                if let Ok(Some(mut batch)) = lane.poll(1, Duration::from_millis(20)) {
+                    read = batch.next_payload().map(|p| p.offset);
+                }
+                read.is_some()
+            });
+            read.expect("wait_until returned")
+        }
+
+        /// A partition assigned twice before the client has its metadata is
+        /// read through its lane. The mock answers the topic's metadata with an
+        /// error until the second assignment, so the client knows no partition
+        /// of it before then.
+        #[test]
+        fn a_reassigned_partition_without_metadata_reaches_its_lane() {
+            use rdkafka::types::RDKafkaRespErr;
+            let cluster = MockKafka::new();
+            cluster.refuse_joins();
+            cluster.create_topic("orders", 2, 1).expect("create topic");
+            cluster
+                .topic_error(
+                    "orders",
+                    RDKafkaRespErr::RD_KAFKA_RESP_ERR_LEADER_NOT_AVAILABLE,
+                )
+                .expect("topic error");
+            let store = KafkaStoreConfig::new(cluster.bootstrap_servers());
+            let (mut source, clock) = opened_unassigned_over(test_config(), store, 2);
+            leave_the_group(&source);
+            let mut lane = reassigned(&mut source, &clock, 1);
+            cluster
+                .topic_error("orders", RDKafkaRespErr::RD_KAFKA_RESP_ERR_NO_ERROR)
+                .expect("clear the topic error");
+            produce_to(cluster.bootstrap_servers(), "orders", 1);
+            assert_eq!(first_offset_past_errors(&mut source, &mut lane), 0);
+        }
+
+        /// A partition added to a topic the client already knows, and assigned
+        /// twice before the client has metadata for it, is read through its
+        /// lane. The mock cannot add a partition to a topic.
+        #[test]
+        #[ignore = "requires Docker"]
+        fn real_broker_an_added_partition_reaches_its_lane_after_a_reassign() {
+            use crate::testutil::raw::{Raw as _, raw_config};
+            use rdkafka::admin::{
+                AdminClient, AdminOptions, NewPartitions, NewTopic, TopicReplication,
+            };
+            use rdkafka::client::DefaultClientContext;
+            use spate_test_support::{KafkaBroker, SingleBroker, create_topics};
+            let kafka = SingleBroker::start(KafkaBroker::selected()).expect("broker");
+            let brokers = kafka.bootstrap().to_owned();
+            let topic = NewTopic::new("orders", 1, TopicReplication::Fixed(1));
+            create_topics(&brokers, &[topic], HANG).unwrap_or_else(|e| panic!("{e}"));
+            let (mut source, clock) =
+                opened_unassigned_over(test_config(), KafkaStoreConfig::new(&brokers), 2);
+            leave_the_group(&source);
+            for member in &source.members {
+                member
+                    .consumer
+                    .client()
+                    .fetch_metadata(Some("orders"), HANG)
+                    .expect("metadata");
+                spate_test::wait_until(HANG, "the group coordinator", || {
+                    member
+                        .consumer
+                        .committed_offsets(from_the_start("orders"), Duration::from_secs(5))
+                        .is_ok()
+                });
+            }
+            let admin: AdminClient<DefaultClientContext> = raw_config()
+                .set("bootstrap.servers", &brokers)
+                .build()
+                .expect("admin");
+            let io = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("runtime");
+            let added = io
+                .block_on(
+                    admin.create_partitions(
+                        &[NewPartitions::new("orders", 2)],
+                        &AdminOptions::new(),
+                    ),
+                )
+                .expect("add a partition");
+            assert!(added.iter().all(Result::is_ok), "{added:?}");
+
+            let mut lane = reassigned(&mut source, &clock, 1);
+            produce_to(&brokers, "orders", 1);
+            assert_eq!(first_offset_past_errors(&mut source, &mut lane), 0);
+        }
+
+        /// A disowned partition leaves both sets that `commit` reads, and the
+        /// other partitions stay.
+        #[test]
+        fn a_disowned_partition_is_not_committable() {
+            let mut source = opened_source(&[(0, 0), (1, 1)]);
+            source.members[0].revoking.insert(LaneId(2), 0);
+            source.members[0].revoking.insert(LaneId(3), 2);
+            source.members[0].disown(0);
+            assert_eq!(sorted(source.committable_partitions(0)), [1, 2]);
         }
 
         /// A store that librdkafka refuses for one partition of the list,
@@ -6441,6 +6577,99 @@ mod tests {
                 }
             });
             assert_eq!(assigned, Some(2), "every consumer's lanes arrive together");
+        }
+
+        /// A reassign that runs while each client holds a revocation the source
+        /// has not seen leaves it unanswered. The source then surfaces it, and
+        /// the group gives the source lanes again. `unassign` in the reassign
+        /// would answer it.
+        #[test]
+        fn a_reassign_leaves_an_unseen_revocation_unanswered() {
+            let cluster = mock();
+            cluster.hold_first_rebalance();
+            let group = "unseen-revocation";
+            let (mut source, members) = open(&cluster, config(group, 2));
+            let mut lanes = Vec::new();
+            wait_until(HANG, "a lane on each consumer", || {
+                if let Ok(SourceEvent::LanesAssigned(new)) =
+                    source.poll_events(Duration::from_millis(50))
+                {
+                    lanes = new;
+                }
+                source.members.iter().all(|m| !m.assignment.is_empty())
+            });
+            let mine = *source.members[0].assignment.values().next().expect("one");
+            push_intent_to(&source, 0, Intent::Assign(tpl_of(&[mine])));
+            wait_until(HANG, "the drain", || {
+                matches!(
+                    source.poll_events(Duration::from_millis(10)),
+                    Ok(SourceEvent::LanesRevoked { .. })
+                )
+            });
+            drop(lanes);
+            assert_eq!(source.after_drain, Some(AfterDrain::Reassign));
+            let joiner = joiner(&cluster, group);
+            stop_at(&members[0], REBALANCE_STOP);
+            stop_at(&members[1], REBALANCE_STOP);
+            assert_no_intents(&members);
+            let mut lanes = Vec::new();
+            let lines = capture_logs(Level::DEBUG, || {
+                let event = source.poll_events(Duration::ZERO);
+                let Ok(SourceEvent::LanesAssigned(new)) = event else {
+                    panic!("expected the reassignment, got {event:?}");
+                };
+                lanes = new;
+                for m in &members {
+                    assert_eq!(m.assignment().expect("assignment").count(), 1);
+                }
+                // Serve each client up to its revocation, which the source
+                // has still not acted on.
+                wait_until(HANG, "both revocations queued", || {
+                    members.iter().all(|m| {
+                        let _ = m.poll(Duration::from_millis(5));
+                        !m.context().intents.lock().expect("lock").is_empty()
+                    })
+                });
+            });
+            assert!(
+                !lines
+                    .iter()
+                    .any(|l| l.contains("wait-unassign-to-complete")),
+                "the client answered the revocation: {lines:#?}"
+            );
+            // The capture holds the group's own lines, so the check above read them.
+            assert!(
+                lines.iter().any(|l| l.contains("new assignment of 0")),
+                "{lines:#?}"
+            );
+            assert_eq!(lanes.len(), 2);
+            let mut lanes = Some(lanes);
+            let (mut revoked, mut again) = (false, false);
+            wait_until(HANG, "the revocation, then lanes again", || {
+                match source.poll_events(Duration::from_millis(20)) {
+                    Ok(SourceEvent::LanesRevoked { lanes: ids, .. }) => {
+                        if !revoked {
+                            assert_eq!(ids.len(), 2);
+                        }
+                        drop(lanes.take());
+                        revoked = true;
+                    }
+                    Ok(SourceEvent::LanesAssigned(new)) => {
+                        assert!(revoked, "lanes before the revocation");
+                        lanes = Some(new);
+                        again = true;
+                    }
+                    Err(e) => assert_ne!(e.class(), ErrorClass::Fatal, "{e}"),
+                    _ => {}
+                }
+                again
+            });
+            drop(lanes);
+            drop(source);
+            assert_closes(cluster, move || {
+                drop(members);
+                drop(joiner);
+            });
         }
 
         /// A retry outside a reassign leaves no reassign behind, so the next

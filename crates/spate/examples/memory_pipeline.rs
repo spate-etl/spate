@@ -140,15 +140,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // What the sink captured, decoded back to rows.
     // ANCHOR: capture
-    let rows: Vec<String> = script
+    let mut rows: Vec<String> = script
         .writes()
         .iter()
         .flat_map(|w| spate_test::decode_rows(&w.payload))
         .map(|r| String::from_utf8_lossy(&r).into_owned())
         .collect();
+    // Two batches can be written at once, so their order is not fixed.
+    rows.sort();
 
-    assert_eq!(rows.len(), 8, "nine words minus one filtered empty");
-    assert!(rows.contains(&"ALPHA".to_string()));
+    // Nine words minus the filtered empty one.
+    assert_eq!(
+        rows,
+        [
+            "ALPHA", "BETA", "DELTA", "EPSILON", "ETA", "GAMMA", "THETA", "ZETA"
+        ]
+    );
     // ANCHOR_END: capture
 
     println!("\npipeline exit: {:?}", report.state);

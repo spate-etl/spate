@@ -84,6 +84,8 @@ async function sameElement(page: Page, a: ElementHandle, b: ElementHandle): Prom
  * (the defect was fixed, or the page changed under it) is a signal, not
  * something to pass silently.
  *
+ * `include` limits the scan to the element a selector names, and everything in it.
+ *
  * An entry matches what axe reports as a violation, and text in the same color
  * as its background. webkit files some
  * results under `incomplete` where chromium and firefox file them under
@@ -93,9 +95,11 @@ async function sameElement(page: Page, a: ElementHandle, b: ElementHandle): Prom
 export async function expectNoAxeViolations(
   page: Page,
   testInfo: TestInfo,
-  options?: {knownViolations?: KnownViolation[]},
+  options?: {knownViolations?: KnownViolation[]; include?: string},
 ): Promise<void> {
-  const results = await new AxeBuilder({page}).withTags(WCAG_TAGS).analyze();
+  const builder = new AxeBuilder({page}).withTags(WCAG_TAGS);
+  if (options?.include) builder.include(options.include);
+  const results = await builder.analyze();
 
   await testInfo.attach('axe-results', {
     body: JSON.stringify(results, null, 2),

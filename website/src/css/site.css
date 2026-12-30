@@ -122,6 +122,37 @@ html.docs-wrapper .main-wrapper > div {
   box-shadow: inset 0 -1px 0 var(--spate-muted);
 }
 
+/* The clear button, at the 24px that WCAG 2.2 SC 2.5.8 asks of a target. The
+ * margin keeps its mark where the plugin puts it. The size can go with
+ * https://github.com/easyops-cn/docusaurus-search-local/pull/588. */
+.navbar__search > button {
+  min-width: 24px;
+  min-height: 24px;
+  margin-right: -7px;
+}
+
+/* A long query stops short of the clear button. The closed box on a phone has no
+ * room for the padding, and shows no button. */
+.navbar__search:has(> button) .navbar__search-input:focus {
+  padding-right: 2rem;
+}
+
+/* The colours of a selected result. */
+.navbar__search a[aria-selected='true'] {
+  padding: 0.25rem 0.5rem;
+  border-radius: 4px;
+  background: var(--spate-ink);
+  color: var(--spate-bg);
+}
+
+.search-status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
 /* The open menu covers the header, whose search box sets a layer of its own. */
 .navbar-sidebar,
 .navbar-sidebar__backdrop {

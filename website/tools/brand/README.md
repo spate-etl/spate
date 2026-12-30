@@ -48,9 +48,8 @@ A change to a colour is measured by hand against its floor, 4.5:1 for text and
 3:1 for graphics; the site's accessibility sweep covers the text pairs on the
 routes it visits and no graphic pair anywhere. `control-contrast.spec.ts`
 measures the `flood` pair, because the sweep cannot read text over a drawing.
-`search-results.spec.ts` measures the text of the search results, because the
-sweep does not open them and axe leaves a result undecided when its text is cut
-short.
+`search-results.spec.ts` measures the text of the search results, because axe
+leaves a result undecided when its text is cut short.
 
 ## Typeface
 

@@ -225,6 +225,22 @@ html.docs-wrapper .main-wrapper > div {
   }
 }
 
+/* The results start 8px below the search box, which is inside the header. With
+ * the header's height and the 8px left out, they end on screen, and the rest
+ * scrolls. src/theme/SearchBar measures the part of the window that a phone's
+ * keyboard leaves free. 6rem keeps one result usable where that is very little. */
+.navbar .navbar__search [class*='dropdownMenu_'] {
+  max-height: max(6rem, var(--search-visible-height) - var(--ifm-navbar-height) - 8px);
+  overflow-y: auto;
+  scroll-padding-block: var(--search-local-spacing, 12px);
+}
+
+/* The lines that join the results of one page. The plugin draws them as high as
+ * the row but in a fixed width, so in a taller row they would come apart. */
+.navbar .navbar__search [class*='hitTree_'] > svg {
+  width: 1.5rem;
+}
+
 /* The search plugin lines its results up with the right edge of the search box.
  * The Menu button is to the right of the box, so the results move right by its
  * width and the gap. With large text that would pass the page margin, and they

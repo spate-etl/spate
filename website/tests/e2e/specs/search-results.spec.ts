@@ -13,11 +13,13 @@ const FLOOR = 4.5;
 
 const options = (page: Page) => headerSearch(page).getByRole('option');
 
+const panel = (page: Page) => headerSearch(page).locator('[class*="dropdownMenu_"]');
+
 const allResults = (page: Page) => page.getByRole('option', {name: 'See all results'});
 
 /** Each piece of text in the open results, with its colour and the ground painted behind it. */
 async function resultText(page: Page) {
-  return page.locator('.navbar__search [class*="dropdownMenu_"]').evaluate((menu) =>
+  return panel(page).evaluate((menu) =>
     Array.from(menu.querySelectorAll('span, mark, a'))
       .filter((el) => Array.from(el.childNodes).some((node) => node.nodeType === Node.TEXT_NODE && node.textContent!.trim()))
       .map((el) => {
@@ -47,8 +49,37 @@ async function selection(page: Page) {
 
 /** How far the open results pass each side of the window, in pixels. */
 async function cutOff(page: Page) {
-  const {x, width} = (await page.locator('.navbar__search [class*="dropdownMenu_"]').boundingBox())!;
+  const {x, width} = (await panel(page).boundingBox())!;
   return {left: Math.max(0, -x), right: Math.max(0, x + width - page.viewportSize()!.width)};
+}
+
+/** How far the text of any result passes its own row, in pixels. */
+async function spill(page: Page) {
+  return panel(page).evaluate((menu) =>
+    Math.max(
+      ...Array.from(menu.querySelectorAll('[class*="suggestion_"]')).flatMap((row) => {
+        const {top, bottom} = row.getBoundingClientRect();
+        return Array.from(row.querySelectorAll('[class*="hitTitle_"], [class*="hitPath_"]')).flatMap((text) => {
+          const box = text.getBoundingClientRect();
+          return [top - box.top, box.bottom - bottom];
+        });
+      }),
+    ),
+  );
+}
+
+/** How far the first match is outside the part of the results that is in the window, in pixels. */
+async function hidden(page: Page, selector: string) {
+  return panel(page).evaluate((menu, css) => {
+    const box = menu.getBoundingClientRect();
+    const {top, bottom} = menu.querySelector(css)!.getBoundingClientRect();
+    return Math.max(0, box.top - top, bottom - Math.min(box.bottom, innerHeight));
+  }, selector);
+}
+
+/** How far the results can scroll up and down from where they are, in pixels. */
+async function scrollRoom(page: Page) {
+  return panel(page).evaluate((menu) => ({up: menu.scrollTop, down: menu.scrollHeight - menu.clientHeight - menu.scrollTop}));
 }
 
 for (const colorMode of ['light', 'dark'] as const) {
@@ -275,5 +306,67 @@ test.describe('search results: position', () => {
     const box = await right('.navbar__search-input');
     expect(await right('.navbar__search [class*="dropdownMenu_"]')).toBeCloseTo(box, 0);
     expect(await cutOff(page)).toEqual({left: 0, right: 0});
+  });
+});
+
+// Regression for #3106.
+test.describe('search results: height', () => {
+  test.use({colorMode: 'light'});
+
+  for (const {width, height, text} of [
+    {width: 844, height: 390, text: 16},
+    {width: 390, height: 844, text: 24},
+    {width: 390, height: 844, text: 32},
+    // The links take three rows here, and the header is taller.
+    {width: 997, height: 600, text: 32},
+    {width: 1121, height: 600, text: 32},
+  ]) {
+    test(`every result is whole and can be reached at ${width}x${height} with ${text}px text`, async ({page, colorMode}) => {
+      await page.setViewportSize({width, height});
+      await gotoRoute(page, 'kafkaSource', colorMode);
+      if (text !== 16) await setBrowserText(page, text);
+      const input = await searchHeader(page, 'offset');
+      expect(await spill(page)).toBeLessThanOrEqual(0);
+
+      const count = await options(page).count();
+      for (const key of ['ArrowDown', 'ArrowUp']) {
+        for (let i = 1; i <= count; i++) {
+          await input.press(key);
+          expect(await hidden(page, '[aria-selected="true"]'), `${key} ${i}`).toBeLessThan(1);
+          // The space round the results is 12px, and shows beside the last option and the first.
+          if (key === 'ArrowUp' && i === 1) expect((await scrollRoom(page)).down).toBeLessThan(6);
+          if (key === 'ArrowUp' && i === count) expect((await scrollRoom(page)).up).toBe(0);
+        }
+      }
+
+      const {x, y} = (await panel(page).boundingBox())!;
+      await page.mouse.move(x + 60, y + 40);
+      await page.mouse.wheel(0, 3000);
+      await expect.poll(() => hidden(page, 'a')).toBeLessThan(1);
+
+      await searchHeader(page, 'offse');
+      await expect.poll(() => hidden(page, '[class*="suggestion_"]')).toBeLessThan(1);
+    });
+  }
+
+  test('the results end above the keyboard of a phone', async ({page, colorMode}) => {
+    await page.setViewportSize({width: 390, height: 844});
+    await gotoRoute(page, 'kafkaSource', colorMode);
+    await searchHeader(page, 'offset');
+    // No browser here can open a keyboard, so this reports the size one leaves.
+    const visible = async (height: number, scale: number) => {
+      await page.evaluate((view) => {
+        for (const [name, value] of Object.entries(view)) Object.defineProperty(visualViewport, name, {value, configurable: true});
+        visualViewport!.dispatchEvent(new Event('resize'));
+      }, {height, scale});
+      const box = (await panel(page).boundingBox())!;
+      return {end: box.y + box.height, height: box.height};
+    };
+    expect((await visible(480, 1)).end).toBeLessThanOrEqual(480);
+    expect((await visible(844, 1)).end).toBeGreaterThan(480);
+    // Zooming in with two fingers leaves the results as they are.
+    expect((await visible(422, 2)).end).toBeGreaterThan(480);
+    // Held sideways, a phone can have less room above its keyboard than the header takes.
+    expect((await visible(70, 1)).height).toBeGreaterThan(56);
   });
 });

@@ -25,6 +25,9 @@ function setAttribute(el: Element, name: string, value: string): void {
  *   announce. Pull request 588 leaves this as it is.
  * - The clear button on a phone, which hides when the box loses focus, before
  *   the click reaches it. Nothing upstream covers this.
+ * - The scrolling of the results, which `site.css` limits in height. The plugin
+ *   sets no limit, and its arrow keys leave part of a selected result hidden.
+ *   Nothing upstream covers this.
  */
 export default function AccessibleSearchBar(props: React.ComponentProps<typeof SearchBar>): React.JSX.Element {
   const root = useRef<HTMLDivElement>(null);
@@ -71,6 +74,7 @@ export default function AccessibleSearchBar(props: React.ComponentProps<typeof S
       if (event.key === 'Enter' || plainTab) link.click();
     };
     const onKeyDown = () => {
+      if (arrowKey) menu()?.querySelector('[aria-selected="true"]')?.scrollIntoView({block: 'nearest'});
       arrowKey = false;
     };
     const onCursorRemoved = () => {
@@ -81,11 +85,22 @@ export default function AccessibleSearchBar(props: React.ComponentProps<typeof S
     };
     const onCursorChanged = () => allResults()?.removeAttribute('aria-selected');
 
+    // A new query starts at its first result.
+    const onUpdated = () => menu()?.scrollTo(0, 0);
+
+    // The keyboard of a phone shrinks the visual viewport and no CSS length.
+    // Zooming with two fingers shrinks it too, and `scale` takes that out.
+    const view = window.visualViewport!;
+    const onViewResize = () => el.style.setProperty('--search-visible-height', `${view.height * view.scale}px`);
+    onViewResize();
+
     // Pressing the clear button leaves the focus in the box.
     const onMouseDown = (event: MouseEvent) => {
       if ((event.target as Element).closest('button')) event.preventDefault();
     };
 
+    view.addEventListener('resize', onViewResize);
+    el.addEventListener('autocomplete:updated', onUpdated);
     el.addEventListener('mousedown', onMouseDown);
     el.addEventListener('keydown', onKeyDownCapture, true);
     el.addEventListener('keydown', onKeyDown);
@@ -93,6 +108,8 @@ export default function AccessibleSearchBar(props: React.ComponentProps<typeof S
     el.addEventListener('autocomplete:cursorchanged', onCursorChanged);
     return () => {
       observer.disconnect();
+      view.removeEventListener('resize', onViewResize);
+      el.removeEventListener('autocomplete:updated', onUpdated);
       el.removeEventListener('mousedown', onMouseDown);
       el.removeEventListener('keydown', onKeyDownCapture, true);
       el.removeEventListener('keydown', onKeyDown);

@@ -81,24 +81,26 @@ because the source does not make up for the intervals that it missed.
   events of one order to one shard.
 - There are 5 regions, 32 SKUs and 1,024 customers.
 
+The record type for both encodings is `spate::datagen::StorefrontEvent`.
+
 With `encoding: json`, each event is one JSON object, and its field `type` has
 the name of the event. Use the [JSON format](../../formats/json/README.mdx) with
-its default framing. `spate::datagen::StorefrontEvent` is a record type for it.
+its default framing.
 
 With `encoding: avro`, each payload is one record with no header. Its schema is
-a union of the three events. To read it:
+a union of the three events. Use the
+[Avro format](../../formats/avro/README.mdx) with `mode: raw` and the schema
+`spate::datagen::EVENT_SCHEMA_JSON`.
 
-1. Use the [Avro format](../../formats/avro/README.mdx) with `mode: raw` and the
-   schema `spate::datagen::EVENT_SCHEMA_JSON`.
-2. Define an `enum` of your own with the variants `OrderPlaced`,
-   `PaymentCaptured` and `RefundIssued`, in this order.
-   [`clickhouse_load.rs`](repo:crates/spate/examples/clickhouse_load.rs) shows
-   one.
+To read only some of the fields from Avro, define an `enum` of your own with the
+variants `OrderPlaced`, `PaymentCaptured` and `RefundIssued`, in this order.
+[`clickhouse_load.rs`](repo:crates/spate/examples/clickhouse_load.rs) shows one.
 
-:::danger Do not read Avro into `StorefrontEvent`
-That type is for JSON only. With Avro, every event is a bad record. With the
-default `on_error`, the pipeline drops them all, and a run with `count` still
-ends as `Completed`.
+:::warning Keep the default of `set_serde_human_readable`
+If your application calls this `apache-avro` function with `true`,
+`serde_deserializer` cannot read an Avro event into `StorefrontEvent`. With the
+default `on_error`, the pipeline then drops every event, and a run with `count`
+still ends as `Completed`.
 :::
 
 With `clock: fixed`, two runs with the same `seed`, `partitions`, `encoding` and

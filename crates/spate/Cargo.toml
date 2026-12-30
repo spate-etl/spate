@@ -58,6 +58,10 @@ name = "avro_registry_config"
 required-features = ["avro"]
 
 [[test]]
+name = "datagen_avro"
+required-features = ["avro", "datagen-apache-avro"]
+
+[[test]]
 name = "json_framing_refusal"
 required-features = ["s3", "json"]
 

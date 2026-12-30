@@ -11,6 +11,8 @@
 
 use crate::config::DatagenEncoding;
 use crate::events::StorefrontEvent;
+#[cfg(feature = "apache-avro")]
+use crate::events::UnionBranch;
 use spate_core::error::SourceError;
 
 /// A resolved payload encoder. Built once at `open`, never on the record path.
@@ -58,9 +60,8 @@ impl Encoder {
     ) -> Result<(), SourceError> {
         let start = out.len();
         let result = match self {
-            // Infallible in practice, since the event model has no map
-            // keys, no non-finite floats and no custom `Serialize`, but the
-            // writer API is fallible.
+            // Infallible in practice, since the event model has no map keys and
+            // no non-finite floats, but the writer API is fallible.
             Encoder::Json => serde_json::to_writer(&mut *out, event)
                 .map_err(|e| format!("encoding a datagen event as JSON: {e}")),
             #[cfg(feature = "apache-avro")]
@@ -84,12 +85,11 @@ impl Encoder {
 /// An event in the shape `EVENT_SCHEMA_JSON`'s top-level union declares,
 /// serialized straight into the caller's buffer.
 ///
-/// [`StorefrontEvent`]'s own `Serialize` is the JSON contract, internally
-/// tagged by `type`, which is not a union. This view selects the branch by
-/// **index** instead, and those indices are the contract this crate publishes:
-/// they follow the union order in
-/// [`EVENT_SCHEMA_JSON`](crate::EVENT_SCHEMA_JSON) and cannot be reordered
-/// independently of it.
+/// [`StorefrontEvent`]'s own `Serialize` cannot write this datum. In a binary
+/// format it is a plain enum, but its records keep their `u64` fields, and
+/// `apache-avro` writes a `u64` as a `fixed` where the schema declares a
+/// `long`. This view writes each record in the declared types, and takes the
+/// index of its branch from [`UnionBranch`].
 #[cfg(feature = "apache-avro")]
 struct AvroDatum<'a>(&'a StorefrontEvent);
 
@@ -98,15 +98,24 @@ impl serde::Serialize for AvroDatum<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         const NAME: &str = "StorefrontEvent";
         match self.0 {
-            StorefrontEvent::OrderPlaced(e) => {
-                serializer.serialize_newtype_variant(NAME, 0, "OrderPlaced", &AvroRecord(e))
-            }
-            StorefrontEvent::PaymentCaptured(e) => {
-                serializer.serialize_newtype_variant(NAME, 1, "PaymentCaptured", &AvroRecord(e))
-            }
-            StorefrontEvent::RefundIssued(e) => {
-                serializer.serialize_newtype_variant(NAME, 2, "RefundIssued", &AvroRecord(e))
-            }
+            StorefrontEvent::OrderPlaced(e) => serializer.serialize_newtype_variant(
+                NAME,
+                UnionBranch::OrderPlaced as u32,
+                "OrderPlaced",
+                &AvroRecord(e),
+            ),
+            StorefrontEvent::PaymentCaptured(e) => serializer.serialize_newtype_variant(
+                NAME,
+                UnionBranch::PaymentCaptured as u32,
+                "PaymentCaptured",
+                &AvroRecord(e),
+            ),
+            StorefrontEvent::RefundIssued(e) => serializer.serialize_newtype_variant(
+                NAME,
+                UnionBranch::RefundIssued as u32,
+                "RefundIssued",
+                &AvroRecord(e),
+            ),
         }
     }
 }
@@ -383,6 +392,36 @@ mod tests {
         assert!(
             seen.iter().all(|&n| n > 0),
             "some union branch went untested: {seen:?}"
+        );
+    }
+
+    /// The event type reads what the source writes: each datum decodes into the
+    /// event that wrote it.
+    #[cfg(feature = "apache-avro")]
+    #[test]
+    fn every_avro_datum_decodes_into_the_event_that_wrote_it() {
+        let schema = apache_avro::Schema::parse_str(crate::EVENT_SCHEMA_JSON).unwrap();
+        let reader = apache_avro::reader::datum::GenericDatumReader::builder(&schema)
+            .build()
+            .unwrap();
+        let encoder = Encoder::new(DatagenEncoding::Avro).unwrap();
+        let mut seen = [0usize; 3];
+
+        for event in events(512) {
+            let mut buf = Vec::new();
+            encoder.encode(&event, &mut buf).unwrap();
+            let value = reader.read_value(&mut buf.as_slice()).unwrap();
+            let decoded: StorefrontEvent = apache_avro::from_value(&value).unwrap();
+            assert_eq!(decoded, event);
+            seen[match event {
+                StorefrontEvent::OrderPlaced(_) => 0,
+                StorefrontEvent::PaymentCaptured(_) => 1,
+                StorefrontEvent::RefundIssued(_) => 2,
+            }] += 1;
+        }
+        assert!(
+            seen.iter().all(|&n| n > 0),
+            "some kind went untested: {seen:?}"
         );
     }
 

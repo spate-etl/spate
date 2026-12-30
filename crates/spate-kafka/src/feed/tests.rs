@@ -4614,7 +4614,7 @@ mod cluster {
     #[test]
     fn a_refetch_job_stops_at_the_delivery_timeout() {
         let cluster = cluster_with(10);
-        let clock = TestClock::frozen();
+        let clock = FenceClock::frozen();
         let (config, core) = gate_parts(&cluster, "refetch-timeout", SyncClock::new(clock.clone()));
         let core = Arc::new(core);
         // A log-start read with no answer ends at the step, inside the wait
@@ -4627,20 +4627,21 @@ mod cluster {
                 .parked
                 .job(core.clock().now(), JOB_UNITS)
                 .expect("a job");
+            // The job reads its start, then the time before each poll. The clock
+            // moves after the second read, so one poll runs before the timeout.
+            clock.advance_after_reads(2, config.delivery_timeout);
             std::thread::scope(|scope| {
                 let run = scope.spawn(|| {
                     capture.during(tracing::Level::WARN, || refetch.run_job(job));
                 });
-                wait_until(HANG, "the job ends", || {
-                    clock.advance(Duration::from_millis(100));
-                    run.is_finished()
-                });
+                wait_until(HANG, "the job ends", || run.is_finished());
             });
             let now = core.clock().now();
             let st = core.lock();
             assert_eq!(st.parked.len(), 1);
+            let held = now + COMMIT_INTERVAL - Duration::from_nanos(1);
             assert!(
-                st.parked.job(now, JOB_UNITS).is_none(),
+                st.parked.job(held, JOB_UNITS).is_none(),
                 "the next job is not held back"
             );
             assert!(st.parked.job(now + COMMIT_INTERVAL, JOB_UNITS).is_some());
@@ -7930,20 +7931,35 @@ mod cluster {
     }
 
     /// A frozen clock that moves when the test advances it, or once just
-    /// after its next read.
+    /// after a read the test names.
     struct FenceClock {
         clock: Arc<TestClock>,
-        jump: std::sync::Mutex<Option<Duration>>,
+        /// The reads left before the clock moves, and how far it moves.
+        jump: std::sync::Mutex<Option<(usize, Duration)>>,
     }
 
     impl FenceClock {
+        fn frozen() -> Arc<FenceClock> {
+            Arc::new(FenceClock {
+                clock: TestClock::frozen(),
+                jump: std::sync::Mutex::new(None),
+            })
+        }
+
         fn advance(&self, by: Duration) {
             self.clock.advance(by);
         }
 
         /// Move the clock forward by `by` once its next read has returned.
         fn advance_after_next_read(&self, by: Duration) {
-            *self.jump.lock().unwrap() = Some(by);
+            self.advance_after_reads(1, by);
+        }
+
+        /// Move the clock forward by `by` once `reads` more reads have
+        /// returned.
+        fn advance_after_reads(&self, reads: usize, by: Duration) {
+            assert!(reads > 0, "the clock moves after a read");
+            *self.jump.lock().unwrap() = Some((reads, by));
         }
     }
 
@@ -7951,8 +7967,12 @@ mod cluster {
         fn now(&self) -> std::time::Instant {
             let mut jump = self.jump.lock().unwrap();
             let now = self.clock.now();
-            if let Some(by) = jump.take() {
-                self.clock.advance(by);
+            if let Some((reads, by)) = jump.take() {
+                if reads == 1 {
+                    self.clock.advance(by);
+                } else {
+                    *jump = Some((reads - 1, by));
+                }
             }
             now
         }
@@ -7997,10 +8017,7 @@ mod cluster {
         records.flush(Duration::from_secs(30)).unwrap();
         let group = spate_test::unique_name("fence");
         let config = Trusted::from_section(&section(&group), &brokers).unwrap();
-        let clock = Arc::new(FenceClock {
-            clock: TestClock::frozen(),
-            jump: std::sync::Mutex::new(None),
-        });
+        let clock = FenceClock::frozen();
         let core = Arc::new(Core::new(&config, attempts, SyncClock::new(clock.clone())));
         let producer: Producer = feed_producer(&config, &core);
         {

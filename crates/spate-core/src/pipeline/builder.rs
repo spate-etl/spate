@@ -3080,6 +3080,7 @@ mod tests {
                 std::future::pending().await
             }
         }
+        use crate::clock::tokio::Clock as _;
         let day = Duration::from_secs(24 * 60 * 60);
         let clock = IoTestClock::frozen();
         let mut pipeline = Pipeline::from_config(test_config(1))
@@ -3095,12 +3096,13 @@ mod tests {
         let (_, SinkAssembly { queues, drain, .. }) = pipeline.sinks.remove(0);
         queues.try_send(0, test_chunk()).expect("room for a chunk");
         drop(queues);
+        let t0 = clock.now();
         let drained = pipeline.io.spawn(drain(day));
-        // Stepped until the drain ends, since it reads its start on `clock`.
-        wait_until(HANG, "the drain to end on the test clock", || {
-            clock.advance(day);
-            drained.is_finished()
+        wait_until(HANG, "the worker arms its deadline", || {
+            clock.has_slept_until(t0 + day)
         });
+        clock.advance(day);
+        wait_until(HANG, "the drain returns", || drained.is_finished());
         let report = pipeline.block_on(drained).expect("the drain ends");
         assert_eq!(
             report,

@@ -1892,6 +1892,36 @@ fn drained_with_failing_commit_fails_instead_of_completing() {
     );
 }
 
+/// A drained source with a failed final flush fails the run, although its last
+/// commit succeeded.
+#[test]
+fn drained_with_only_a_failing_flush_fails_instead_of_completing() {
+    let h = start(|shared, log| FakeChain {
+        shared,
+        log,
+        mode: ChainMode::Ok,
+        batches_seen: 0,
+    });
+    h.shared.lock().unwrap().fail_flushes = true;
+    assign_one_lane(&h, &[0..10, 10..20]);
+    wait_until(HANG, "all payloads consumed", || {
+        h.chain.consumed.load(Ordering::Relaxed) == 20
+    });
+    h.script.lock().unwrap().push_back(Script::Drained);
+    let report = h.join.join().unwrap().unwrap();
+    let ExitState::Failed(failure) = report.state else {
+        panic!("drained exit with a failed flush must fail, not complete");
+    };
+    assert_eq!(failure.component, "source");
+    assert!(
+        failure
+            .reason
+            .contains("(0 partition(s) uncommitted, final flush failed)"),
+        "{}",
+        failure.reason
+    );
+}
+
 /// The last commit of a stop goes through `Source::commit`, once, after the
 /// drain.
 #[test]

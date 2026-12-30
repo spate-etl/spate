@@ -56,7 +56,7 @@ logs instead of the builder's JSON default. The why behind this ordering is in
 
 The `spate-test` mocks come paired with scripting handles. The source handle
 pushes records and reads back committed watermarks; the sink script reads
-back every durable write:
+back the rows of every write that succeeded:
 
 ```rust file=crates/spate/examples/memory_pipeline.rs region=mocks
 ```
@@ -101,7 +101,7 @@ counts as delivered too, since an intentional drop must not stall the commit.
 [Delivery guarantees](../02-concepts/02-delivery-guarantees.mdx) explains the
 machinery.
 
-Finally, read back what the sink captured:
+Finally, read back the rows the sink wrote:
 
 ```rust file=crates/spate/examples/memory_pipeline.rs region=capture
 ```

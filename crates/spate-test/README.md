@@ -27,7 +27,9 @@ dev-dependency beside the [`spate`](https://crates.io/crates/spate) facade.
 shard and replica: success, a retryable failure or a fatal one. An outcome can
 resolve after a delay on tokio time, or stay held until the test releases it.
 The script also fails and heals endpoint probes, and records every write
-attempt with its rows, bytes, dedup token, payload and result.
+attempt with its rows, bytes, dedup token, payload and result. `written_rows`
+returns the rows of the writes that succeeded, for a chain that ends in
+`TestEncoder`.
 
 ## Running a pipeline
 

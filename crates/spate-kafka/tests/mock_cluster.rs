@@ -2892,11 +2892,7 @@ fn a_pipeline_reaches_zero_lag_past_a_marker() {
         .expect("the pipeline exits")
         .expect("run");
     assert_eq!(report.final_watermarks, [(PartitionId(0), 6)]);
-    let rows: usize = script
-        .writes()
-        .iter()
-        .map(|w| spate_test::decode_rows(&w.payload).len())
-        .sum();
+    let rows = script.written_rows().len();
     assert_eq!(rows, 5, "each record reached the sink once");
 }
 

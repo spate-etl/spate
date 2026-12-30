@@ -289,12 +289,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .wait_exit(spate_test::HANG)
         .expect("the pipeline drains after shutdown")?;
 
-    let mut rows: Vec<String> = script
-        .writes()
-        .iter()
-        .flat_map(|w| spate_test::decode_rows(&w.payload))
-        .map(|r| String::from_utf8_lossy(&r).into_owned())
-        .collect();
+    let mut rows = script.written_rows();
     // Two batches can be written at once, so their order is not fixed.
     rows.sort();
 

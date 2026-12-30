@@ -113,12 +113,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     shutdown.trigger();
     let report = join.join().expect("pipeline thread")?;
 
-    let rows: Vec<String> = script
-        .writes()
-        .iter()
-        .flat_map(|w| spate_test::decode_rows(&w.payload))
-        .map(|r| String::from_utf8_lossy(&r).into_owned())
-        .collect();
+    let rows = script.written_rows();
 
     println!("\npipeline exit: {:?}", report.state);
     println!("rows written ({}): {rows:?}", rows.len());

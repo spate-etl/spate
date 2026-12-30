@@ -11,9 +11,7 @@ use spate_core::pipeline::{ExitState, Pipeline, RuntimeOptions};
 use spate_core::record::PartitionId;
 use spate_core::sink::KeyHashRouter;
 use spate_core::source::LaneId;
-use spate_test::{
-    BytesPassthrough, PipelineRun, TestEncoder, capture_sink, decode_rows, scripted_source,
-};
+use spate_test::{BytesPassthrough, PipelineRun, TestEncoder, capture_sink, scripted_source};
 
 // A drain that runs out of its deadline still exits clean, so the deadline
 // sits out of the exit wait's reach.
@@ -83,25 +81,19 @@ fn split_routes_to_named_sinks_and_commits_at_least_once() {
         .expect("run");
     assert_eq!(report.exit_code(), 0, "clean drain");
 
-    let rows_a: Vec<Vec<u8>> = script_a
-        .writes()
-        .iter()
-        .flat_map(|w| decode_rows(&w.payload))
-        .collect();
-    let rows_b: Vec<Vec<u8>> = script_b
-        .writes()
-        .iter()
-        .flat_map(|w| decode_rows(&w.payload))
-        .collect();
+    let mut rows_a = script_a.written_rows();
+    rows_a.sort();
+    let mut rows_b = script_b.written_rows();
+    rows_b.sort();
     assert_eq!(
         rows_a,
         vec![b"apple".to_vec(), b"avocado".to_vec()],
-        "a-prefixed rows routed to sink a, in order"
+        "a-prefixed rows routed to sink a"
     );
     assert_eq!(
         rows_b,
         vec![b"banana".to_vec(), b"berry".to_vec()],
-        "b-prefixed rows routed to sink b, in order"
+        "b-prefixed rows routed to sink b"
     );
     // "cherry" matched no branch and was Skipped, so it is in neither sink.
 }

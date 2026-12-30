@@ -68,7 +68,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // The scripted source pairs with a handle that scripts assignments and
     // pushes records; a Kafka source gets all of this from the broker. The
     // sink is one shard with one replica, captured in memory, and its script
-    // handle reads back every durable write.
+    // handle reads back the rows it wrote.
     // ANCHOR: mocks
     let (source, handle) = scripted_source();
 
@@ -138,14 +138,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let report = join.join().expect("pipeline thread")?;
     // ANCHOR_END: drive
 
-    // What the sink captured, decoded back to rows.
+    // The rows of every write that succeeded.
     // ANCHOR: capture
-    let mut rows: Vec<String> = script
-        .writes()
-        .iter()
-        .flat_map(|w| spate_test::decode_rows(&w.payload))
-        .map(|r| String::from_utf8_lossy(&r).into_owned())
-        .collect();
+    let mut rows = script.written_rows();
     // Two batches can be written at once, so their order is not fixed.
     rows.sort();
 

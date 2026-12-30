@@ -51,17 +51,6 @@ fn launch_on_feed(data: &Path, feed: Arc<dyn Feed>, pre: impl FnOnce(&SinkScript
     })
 }
 
-/// Rows the sink wrote successfully, decoded to strings.
-fn written_rows(script: &SinkScript) -> Vec<String> {
-    script
-        .writes()
-        .iter()
-        .filter(|w| w.result == spate_test::ScriptedResult::Ok)
-        .flat_map(|w| spate_test::decode_rows(&w.payload))
-        .map(|r| String::from_utf8(r).unwrap())
-        .collect()
-}
-
 fn renewals_of(script: &FeedScript, receipt: Receipt) -> usize {
     script.renewed().iter().filter(|r| **r == receipt).count()
 }
@@ -221,7 +210,7 @@ fn a_unit_is_acknowledged_only_after_its_last_record_is_acknowledged() {
     });
     // Read at once: an acknowledgment that came before the sink's first
     // successful write finds no rows here.
-    let written = written_rows(&l.script);
+    let written = captured_rows(&l.script);
     assert_eq!(
         sorted(written),
         sorted(rows),
@@ -820,7 +809,7 @@ fn a_unit_over_several_writes_is_acknowledged_with_every_row_written() {
         !script.acknowledged().is_empty()
     });
     assert_eq!(script.acknowledged(), vec![receipt]);
-    assert_eq!(sorted(written_rows(&l.script)), sorted(rows));
+    assert_eq!(sorted(captured_rows(&l.script)), sorted(rows));
     stop(&l);
 }
 
@@ -1012,7 +1001,7 @@ fn a_finished_unit_is_acknowledged_before_the_poll_timeout() {
     script.hold_publishes();
     let report = run.wait_exit(HANG).expect("the run exits").unwrap();
     assert_eq!(report.state, ExitState::Completed);
-    assert_eq!(sorted(written_rows(&sink_script)), sorted(recs("w", 30)));
+    assert_eq!(sorted(captured_rows(&sink_script)), sorted(recs("w", 30)));
 }
 
 /// Pins that a unit whose last sink write resolves after its partition's
@@ -1064,7 +1053,7 @@ fn a_unit_whose_write_outlasts_the_chase_is_acknowledged_before_the_tick() {
     shutdown.trigger();
     let report = run.wait_exit(HANG).expect("the run exits").unwrap();
     assert_eq!(report.state, ExitState::Completed);
-    assert_eq!(sorted(written_rows(&sink_script)), sorted(recs("w", 30)));
+    assert_eq!(sorted(captured_rows(&sink_script)), sorted(recs("w", 30)));
 }
 
 /// A unit naming a zero-byte object whose key ends in `/` is acknowledged
@@ -1156,7 +1145,7 @@ fn a_message_with_two_records_is_acknowledged_after_both_units() {
     let mut want = first.clone();
     want.extend(second.iter().cloned());
     assert_eq!(
-        sorted(written_rows(&l.script)),
+        sorted(captured_rows(&l.script)),
         sorted(want),
         "the notification was acknowledged before every record of both objects"
     );
@@ -1203,7 +1192,7 @@ fn a_removal_and_a_test_event_are_acknowledged_by_the_reader() {
     assert_eq!(acknowledged, want);
     assert!(script.failed().is_empty(), "{:?}", script.failed());
     assert!(
-        written_rows(&l.script).is_empty(),
+        captured_rows(&l.script).is_empty(),
         "a unit with nothing to read was read"
     );
     stop(&l);
@@ -1228,7 +1217,7 @@ fn a_notification_under_an_s3a_url_is_read_from_the_urls_bucket() {
     });
     assert_eq!(script.acknowledged(), vec![receipt]);
     assert!(script.failed().is_empty(), "{:?}", script.failed());
-    assert_eq!(sorted(written_rows(&l.script)), sorted(rows));
+    assert_eq!(sorted(captured_rows(&l.script)), sorted(rows));
     stop(&l);
 }
 
@@ -1261,7 +1250,7 @@ fn a_notification_outside_the_urls_prefix_is_failed_back() {
     );
     assert!(script.acknowledged().is_empty());
     assert!(
-        written_rows(&l.script).is_empty(),
+        captured_rows(&l.script).is_empty(),
         "an object outside the prefix was read"
     );
     stop(&l);
@@ -1509,7 +1498,7 @@ fn a_412_re_enqueues_the_key_at_its_current_etag_before_acknowledging() {
     stop(&l);
     assert_eq!(script.acknowledged()[0], first);
     assert!(script.failed().is_empty(), "{:?}", script.failed());
-    assert_eq!(sorted(written_rows(&l.script)), sorted(current));
+    assert_eq!(sorted(captured_rows(&l.script)), sorted(current));
     assert_eq!(store.head_calls(), 1);
 }
 
@@ -1562,7 +1551,7 @@ fn a_412_mid_read_acknowledges_only_after_emitted_records_are_acknowledged() {
     });
     stop(&l);
     assert!(script.failed().is_empty(), "{:?}", script.failed());
-    let rows = written_rows(&l.script);
+    let rows = captured_rows(&l.script);
     let read_old: Vec<String> = rows
         .iter()
         .filter(|r| r.contains("old-"))
@@ -1606,7 +1595,7 @@ fn a_412_notification_unit_is_acknowledged_without_dead_lettering() {
     });
     stop(&l);
     assert!(feed.dead_letters().is_empty());
-    assert_eq!(sorted(written_rows(&l.script)), sorted(current));
+    assert_eq!(sorted(captured_rows(&l.script)), sorted(current));
 }
 
 /// Pins that a unit at the re-enqueue cap whose object was overwritten is
@@ -1628,7 +1617,7 @@ fn a_unit_at_the_re_enqueue_cap_412s_and_is_acknowledged() {
     stop(&l);
     assert!(script.published().is_empty());
     assert!(script.failed().is_empty(), "{:?}", script.failed());
-    assert!(written_rows(&l.script).is_empty());
+    assert!(captured_rows(&l.script).is_empty());
 }
 
 /// Pins that the HEAD after a 412 is classified as the read is: a 404 fails
@@ -1985,7 +1974,7 @@ fn a_seeded_run_reads_its_re_enqueue_before_it_ends() {
         (c.visible, c.held, c.dead_lettered, c.acknowledged),
         (0, 0, 0, 2)
     );
-    assert_eq!(sorted(written_rows(&l.script)), sorted(current));
+    assert_eq!(sorted(captured_rows(&l.script)), sorted(current));
 }
 
 /// `rows` with each prefixed by `bucket` and `key`, joined by tabs, as a keyed
@@ -2015,7 +2004,7 @@ fn a_notification_record_reports_its_decoded_key() {
     });
     assert_eq!(script.acknowledged(), vec![receipt]);
     assert_eq!(
-        sorted(written_rows(&l.script)),
+        sorted(captured_rows(&l.script)),
         sorted(keyed_rows("b", "data/café +.ndjson", &rows))
     );
     stop(&l);
@@ -2049,7 +2038,7 @@ fn a_ceph_notification_reports_its_key_as_written() {
     });
     assert_eq!(script.acknowledged(), vec![receipt]);
     assert_eq!(
-        sorted(written_rows(&l.script)),
+        sorted(captured_rows(&l.script)),
         sorted(keyed_rows("b", "data/a+b.ndjson", &rows))
     );
     stop(&l);
@@ -2078,7 +2067,7 @@ fn a_unit_record_reports_its_named_key() {
     });
     assert_eq!(script.acknowledged(), vec![receipt]);
     assert_eq!(
-        sorted(written_rows(&l.script)),
+        sorted(captured_rows(&l.script)),
         sorted(keyed_rows(NO_BUCKET, &key_of(&data, "u.ndjson"), &rows))
     );
     stop(&l);

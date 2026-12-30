@@ -38,15 +38,12 @@ fn builder_pipeline_over_mocks_delivers_and_commits() {
     let (sink, script) = capture_sink(1, 1);
     run_three_records(sink);
 
-    let rows: Vec<Vec<u8>> = script
-        .writes()
-        .iter()
-        .flat_map(|w| decode_rows(&w.payload))
-        .collect();
+    let mut rows = script.written_rows();
+    rows.sort();
     assert_eq!(
         rows,
         vec![b"alpha".to_vec(), b"beta".to_vec(), b"gamma".to_vec()],
-        "every record captured, in order"
+        "every record captured once"
     );
 }
 
@@ -105,10 +102,11 @@ fn a_capture_sinks_codec_codes_every_captured_frame() {
         assert_eq!(write.bytes, raw as u64, "the batch counts pre-codec bytes");
         rows.extend(frames.iter().flat_map(|f| decode_rows(f)));
     }
+    rows.sort();
     assert_eq!(
         rows,
         vec![b"alpha".to_vec(), b"beta".to_vec(), b"gamma".to_vec()],
-        "every record captured, in order"
+        "every record captured once"
     );
 }
 

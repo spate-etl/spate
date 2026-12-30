@@ -11,7 +11,7 @@ use spate_core::metrics::{Exporter, MetricsSettings, install};
 use spate_core::pipeline::{Pipeline, RuntimeOptions};
 use spate_core::record::PartitionId;
 use spate_core::source::LaneId;
-use spate_test::{TestEncoder, capture_sink, decode_rows, passthrough_runtime, scripted_source};
+use spate_test::{TestEncoder, capture_sink, passthrough_runtime, scripted_source};
 
 // Prometheus exporter so the mocks' families are recorded; port 0 lets the OS
 // pick a free admin port (no collision with a real deployment).
@@ -59,11 +59,8 @@ fn source_and_sink_receive_role_scoped_meters() {
     assert_eq!(report.exit_code(), 0, "clean drain");
 
     // Records still flowed end-to-end.
-    let rows: Vec<Vec<u8>> = script
-        .writes()
-        .iter()
-        .flat_map(|w| decode_rows(&w.payload))
-        .collect();
+    let mut rows = script.written_rows();
+    rows.sort();
     assert_eq!(rows, vec![b"alpha".to_vec(), b"beta".to_vec()]);
 
     // `install` is idempotent, so this reuses the pipeline's global handle to

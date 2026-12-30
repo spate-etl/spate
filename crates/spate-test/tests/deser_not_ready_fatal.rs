@@ -9,8 +9,8 @@ use spate_core::record::PartitionId;
 use spate_core::sink::KeyHashRouter;
 use spate_core::source::LaneId;
 use spate_test::{
-    HANG, PipelineRun, TestDeserializer, TestEncoder, capture_sink, chain_runtime, decode_rows,
-    metric_value, scripted_source, unique_name,
+    HANG, PipelineRun, TestDeserializer, TestEncoder, capture_sink, chain_runtime, metric_value,
+    scripted_source, unique_name,
 };
 
 const P: PartitionId = PartitionId(0);
@@ -33,8 +33,7 @@ sink: {{ capture: {{}} }}
 }
 
 /// A marked payload answers `NotReady` three times. The pipeline replays it
-/// until it decodes, delivers every row once and in order, and counts the
-/// three replays.
+/// until it decodes, delivers every row once, and counts the three replays.
 #[test]
 fn a_not_ready_payload_is_replayed_and_delivered() {
     let name = unique_name("deser-not-ready");
@@ -74,12 +73,9 @@ fn a_not_ready_payload_is_replayed_and_delivered() {
         report.state
     );
 
-    let rows: Vec<Vec<u8>> = script
-        .writes()
-        .iter()
-        .flat_map(|w| decode_rows(&w.payload))
-        .collect();
-    assert_eq!(rows, [&b"a"[..], b"wait:b", b"c"]);
+    let mut rows = script.written_rows();
+    rows.sort();
+    assert_eq!(rows, ["a", "c", "wait:b"]);
     let rendered = exposition.render();
     assert_eq!(
         metric_value(

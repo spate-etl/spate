@@ -14,8 +14,8 @@ use spate_core::record::PartitionId;
 use spate_core::sink::KeyHashRouter;
 use spate_core::source::LaneId;
 use spate_test::{
-    HANG, PipelineRun, TestEncoder, capture_sink, chain_runtime, decode_rows, metric_sum,
-    scripted_source, unique_name,
+    HANG, PipelineRun, TestEncoder, capture_sink, chain_runtime, metric_sum, scripted_source,
+    unique_name,
 };
 
 /// A linked list: an ordinary recursive schema.
@@ -104,12 +104,12 @@ where
         .wait_exit(HANG)
         .expect("run returns")
         .expect("clean exit");
-    let heads = script
-        .writes()
+    let mut heads: Vec<i64> = script
+        .written_rows()
         .iter()
-        .flat_map(|w| decode_rows(&w.payload))
-        .map(|row| i64::from_le_bytes(row.try_into().unwrap()))
+        .map(|row| i64::from_le_bytes(row[..].try_into().unwrap()))
         .collect();
+    heads.sort_unstable();
     let dropped = metric_sum(
         &render(),
         "spate_deser_records_dropped_total",

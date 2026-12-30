@@ -122,7 +122,8 @@ pub struct CapturedWrite {
     /// `SealedBatch::dedup_token`.
     pub dedup_token: String,
     /// All frames concatenated (decode with [`decode_rows`](crate::decode_rows)
-    /// when produced by [`TestEncoder`]).
+    /// when produced by [`TestEncoder`], or read the rows of every successful
+    /// write with [`SinkScript::written_rows`]).
     pub payload: Vec<u8>,
     /// How the attempt resolved, or [`Pending`](ScriptedResult::Pending)
     /// until it does.
@@ -232,10 +233,40 @@ impl SinkScript {
     /// Every write attempt so far, in the order they started.
     ///
     /// An attempt reads [`Pending`](ScriptedResult::Pending) until its write
-    /// resolves.
+    /// resolves. A batch that is retried has one entry for each attempt, so
+    /// read rows with [`written_rows`](Self::written_rows).
     #[must_use]
     pub fn writes(&self) -> Vec<CapturedWrite> {
         self.lock().writes.clone()
+    }
+
+    /// The rows of every write that has succeeded so far, in the order the
+    /// writes started.
+    ///
+    /// The rows of a failed write are left out, as are those of a write that
+    /// is still [`Pending`](ScriptedResult::Pending). A write dropped before it
+    /// resolves stays `Pending`.
+    ///
+    /// A shard can write several batches at once, and a later batch can start
+    /// first. When the rows can span more than one batch, sort them before you
+    /// compare them.
+    ///
+    /// The sink's encoder must be [`TestEncoder`], with no frame codec. Other
+    /// payloads can decode to wrong rows without a panic.
+    ///
+    /// # Panics
+    ///
+    /// Panics on a payload that ends inside a row, as [`decode_rows`] does.
+    #[must_use]
+    pub fn written_rows(&self) -> Vec<Bytes> {
+        // Decoding under the lock would poison it on a panic, and the
+        // pipeline's writes take the same lock.
+        self.writes()
+            .iter()
+            .filter(|w| w.result == ScriptedResult::Ok)
+            .flat_map(|w| decode_rows(&w.payload))
+            .map(Bytes::from)
+            .collect()
     }
 
     /// Release every write currently held by a

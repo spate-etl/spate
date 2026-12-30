@@ -704,16 +704,9 @@ fn real_broker_a_partition_at_the_ceiling_stops_fetching() {
     );
 
     script.release_writes();
-    let delivered = || -> Vec<Vec<u8>> {
-        script
-            .writes()
-            .iter()
-            .flat_map(|write| spate_test::decode_rows(&write.payload))
-            .collect()
-    };
     let last = format!("record-{}", RECORDS - 1).into_bytes();
     spate_test::wait_until(HANG, "the last record reaches the sink", || {
-        delivered().last() == Some(&last)
+        script.written_rows().iter().any(|row| *row == last)
     });
     spate_test::wait_for_value(
         HANG,
@@ -728,7 +721,10 @@ fn real_broker_a_partition_at_the_ceiling_stops_fetching() {
 
     let mut want = vec![b"head".to_vec(), b"next".to_vec()];
     want.extend((0..RECORDS).map(|record| format!("record-{record}").into_bytes()));
-    assert_eq!(delivered(), want, "every committed record, once, in order");
+    want.sort();
+    let mut delivered = script.written_rows();
+    delivered.sort();
+    assert_eq!(delivered, want, "every committed record, once");
 }
 
 /// [`config`] on `topic`.

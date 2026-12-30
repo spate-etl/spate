@@ -16,7 +16,7 @@ use spate_core::sink::KeyHashRouter;
 use spate_core::source::LaneId;
 use spate_test::{
     EmitCollector, HANG, PipelineRun, TestEncoder, ack_ref, capture_sink, chain_runtime,
-    confluent_frame, decode_rows, metric_sum, raw_payload, scripted_source, unique_name,
+    confluent_frame, metric_sum, raw_payload, scripted_source, unique_name,
 };
 use spate_test_support::{RegistryStub, avro_datum};
 
@@ -169,12 +169,12 @@ where
         .wait_exit(HANG)
         .expect("run returns")
         .expect("clean exit");
-    let counts = script
-        .writes()
+    let mut counts: Vec<u64> = script
+        .written_rows()
         .iter()
-        .flat_map(|w| decode_rows(&w.payload))
-        .map(|row| u64::from_le_bytes(row.try_into().unwrap()))
+        .map(|row| u64::from_le_bytes(row[..].try_into().unwrap()))
         .collect();
+    counts.sort_unstable();
     let dropped = metric_sum(
         &render(),
         "spate_deser_records_dropped_total",

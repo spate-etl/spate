@@ -44,7 +44,7 @@ use spate::sink::ProbeRound;
 use spate::source::LaneId;
 use spate_test::{
     BytesPassthrough, CaptureSink, PipelineRun, ScriptedResult, ScriptedSource, TestEncoder,
-    WriteOutcome, capture_sink, decode_rows, scripted_source, wait_until,
+    WriteOutcome, capture_sink, scripted_source, wait_until,
 };
 use std::time::Duration;
 
@@ -386,11 +386,7 @@ sink: { capture: {}, chunk: { target_bytes: 256B } }
         .expect("the pipeline drains after shutdown")?;
     assert_eq!(report.exit_code(), 0, "a slow sink still drains clean");
 
-    let rows: usize = script
-        .writes()
-        .iter()
-        .map(|w| decode_rows(&w.payload).len())
-        .sum();
+    let rows = script.written_rows().len();
     assert!(rows >= backlog.len(), "every record reached the sink");
     println!("\n4. slow sink: lanes paused, then {rows} rows written and committed");
     Ok(())

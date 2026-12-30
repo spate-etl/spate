@@ -43,7 +43,7 @@ use spate::kafka::KafkaFeed;
 use spate::object_store::{DescriptorObject, SplitDescriptor};
 use spate::prelude::*;
 use spate::s3::S3Source;
-use spate_test::{HANG, TestDeserializer, TestEncoder, capture_sink, decode_rows, wait_until};
+use spate_test::{HANG, TestDeserializer, TestEncoder, capture_sink, wait_until};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -201,13 +201,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let shutdown = runtime.shutdown_handle();
     let run = std::thread::spawn(move || runtime.run());
 
-    let rows = || -> usize {
-        script
-            .writes()
-            .iter()
-            .map(|w| decode_rows(&w.payload).len())
-            .sum()
-    };
+    let rows = || script.written_rows().len();
     // The drain commits the offset of every unit whose records are written.
     wait_until(HANG, "every record written", || {
         rows() >= OBJECTS * RECORDS_PER_OBJECT

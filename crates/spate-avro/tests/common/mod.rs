@@ -10,9 +10,7 @@ use spate_core::pipeline::{Pipeline, RuntimeOptions};
 use spate_core::record::PartitionId;
 use spate_core::sink::KeyHashRouter;
 use spate_core::source::LaneId;
-use spate_test::{
-    HANG, PipelineRun, TestEncoder, capture_sink, chain_runtime, decode_rows, scripted_source,
-};
+use spate_test::{HANG, PipelineRun, TestEncoder, capture_sink, chain_runtime, scripted_source};
 use spate_test_support::alloc::HighWater;
 
 /// An array of arrays of a record with no fields: each item costs no bytes.
@@ -113,12 +111,12 @@ where
         .wait_exit(HANG)
         .expect("run returns")
         .expect("clean exit");
-    let delivered = script
-        .writes()
+    let mut delivered: Vec<u64> = script
+        .written_rows()
         .iter()
-        .flat_map(|w| decode_rows(&w.payload))
-        .map(|row| u64::from_le_bytes(row.try_into().unwrap()))
+        .map(|row| u64::from_le_bytes(row[..].try_into().unwrap()))
         .collect();
+    delivered.sort_unstable();
     let [one, ten, admitted] = peaks[..] else {
         unreachable!()
     };

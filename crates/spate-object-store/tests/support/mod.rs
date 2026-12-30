@@ -661,10 +661,9 @@ pub(crate) fn test_options() -> RuntimeOptions {
 /// Every row the capture sink durably wrote, decoded to strings.
 pub(crate) fn captured_rows(script: &SinkScript) -> Vec<String> {
     script
-        .writes()
-        .iter()
-        .flat_map(|w| spate_test::decode_rows(&w.payload))
-        .map(|r| String::from_utf8(r).unwrap())
+        .written_rows()
+        .into_iter()
+        .map(|r| String::from_utf8(r.into()).unwrap())
         .collect()
 }
 

@@ -27,8 +27,7 @@ use spate_json::JsonFormat;
 use spate_object_store::s3::S3Source;
 use spate_object_store::{DescriptorObject, SplitDescriptor};
 use spate_test::{
-    HANG, PipelineRun, ScriptedResult, SinkScript, TestEncoder, capture_sink, decode_rows,
-    passthrough_runtime, wait_until,
+    HANG, PipelineRun, SinkScript, TestEncoder, capture_sink, passthrough_runtime, wait_until,
 };
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -513,11 +512,9 @@ pub fn publish(feed: &dyn Feed, unit: Unit) {
 /// Rows the sink wrote successfully, sorted.
 pub fn written(script: &SinkScript) -> Vec<String> {
     let mut rows: Vec<String> = script
-        .writes()
-        .iter()
-        .filter(|w| w.result == ScriptedResult::Ok)
-        .flat_map(|w| decode_rows(&w.payload))
-        .map(|r| String::from_utf8(r).unwrap())
+        .written_rows()
+        .into_iter()
+        .map(|r| String::from_utf8(r.into()).unwrap())
         .collect();
     rows.sort();
     rows

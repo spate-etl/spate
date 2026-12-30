@@ -44,18 +44,17 @@ pub(crate) const STORE_KIND: &str = "schema_registry";
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct SchemaRegistryStoreConfig {
-    /// Base URL of the Confluent-compatible schema registry, without
-    /// credentials, a query or a fragment. [`validate`](Self::validate)
-    /// refuses a URL that carries any of them.
+    /// The base URL of the registry. It must start with `http://` or
+    /// `https://`. It cannot contain a login, a query or a fragment.
     pub url: String,
-    /// Basic-auth username (optional).
+    /// The user for basic authentication.
     #[serde(default)]
     pub username: Option<String>,
-    /// Basic-auth password (optional; use `${VAR}` interpolation). Requires
-    /// `username`.
+    /// The password. It needs `username`.
     #[serde(default)]
     pub password: Option<Secret>,
-    /// Trust settings: `tls.root_ca`, which requires an `https://` URL.
+    /// A PEM file with the certificates of a private CA. It needs an `https://`
+    /// URL.
     #[serde(default)]
     pub tls: TlsSection,
 }

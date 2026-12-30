@@ -507,7 +507,7 @@ fn literal(expr: &Expr, ty: &Type, source: &Source<'_>) -> Result<String, String
             (Expr::Path(some), Some(value)) if some.path.is_ident("Some") => {
                 return literal(value, ty, source);
             }
-            _ => None,
+            _ => call_value(call),
         },
         Expr::Path(path) if path.path.is_ident("None") => Some("none".to_owned()),
         Expr::Path(path) => {
@@ -763,8 +763,13 @@ fn default_value(name: &str, source: &Source<'_>) -> Result<String, String> {
     let Expr::Call(call) = body else {
         return Err(refused());
     };
+    call_value(call).ok_or_else(refused)
+}
+
+/// The value of a call that makes a default, as a config file writes it.
+fn call_value(call: &syn::ExprCall) -> Option<String> {
     let Expr::Path(callee) = &*call.func else {
-        return Err(refused());
+        return None;
     };
     let callee: Vec<String> = callee
         .path
@@ -773,6 +778,7 @@ fn default_value(name: &str, source: &Source<'_>) -> Result<String, String> {
         .map(|s| s.ident.to_string())
         .collect();
     let unit = match callee.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["Vec", "new"] => return Some("[]".to_owned()),
         ["Duration", "from_millis"] => "ms",
         ["Duration", "from_secs"] => "s",
         ["Duration", "from_mins"] => "m",
@@ -780,10 +786,10 @@ fn default_value(name: &str, source: &Source<'_>) -> Result<String, String> {
         ["ByteSize", "mb"] => "MB",
         ["ByteSize", "kib"] => "KiB",
         ["ByteSize", "mib"] => "MiB",
-        _ => return Err(refused()),
+        _ => return None,
     };
-    let count = call.args.first().and_then(integer).ok_or_else(refused)?;
-    Ok(format!("{count}{unit}"))
+    let count = call.args.first().and_then(integer)?;
+    Some(format!("{count}{unit}"))
 }
 
 /// The digits of an integer literal, without separators or a suffix.
@@ -1242,6 +1248,64 @@ mod tests {
                  | `g` | string list | `none` | G. |\n"
                     .to_owned()
             )
+        );
+    }
+
+    #[test]
+    fn a_struct_default_renders_the_value_of_a_call() {
+        let demo = |ty: &str, value: &str| {
+            declared(
+                &format!(
+                    "#[derive(Deserialize)]\n#[serde(default)]\nstruct Demo {{\n/// A.\n{ty},\n}}"
+                ),
+                &format!(
+                    "impl Default for Demo {{ fn default() -> Self {{ Demo {{ a: {value} }} }} }}"
+                ),
+            )
+        };
+        let duration = "#[serde(with = \"humantime_serde\")]\na: Duration";
+        for (ty, value, word, shown) in [
+            ("a: Vec<String>", "Vec::new()", "string list", "[]"),
+            (duration, "Duration::from_millis(250)", "duration", "250ms"),
+            (duration, "Duration::from_secs(30)", "duration", "30s"),
+            (duration, "Duration::from_mins(1)", "duration", "1m"),
+            (duration, "Duration::from_hours(24)", "duration", "24h"),
+            ("a: ByteSize", "ByteSize::mib(16)", "bytes", "16MiB"),
+        ] {
+            assert_eq!(
+                demo(ty, value),
+                Ok(format!(
+                    "| Key | Type | Default | Description |\n|---|---|---|---|\n\
+                     | `a` | {word} | `{shown}` | A. |\n"
+                ))
+            );
+        }
+        for value in [
+            "Duration::from_nanos(1)",
+            "Duration::from_secs(N)",
+            "Duration::from_secs()",
+            "Duration::new(1, 0)",
+        ] {
+            assert_eq!(
+                demo(duration, value),
+                Err(
+                    "Demo::a: the value in the `impl Default` of the struct is not read; extend \
+                     xtask/src/commands/option_docs.rs"
+                        .to_owned()
+                ),
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_default_function_that_makes_an_empty_list_renders_brackets() {
+        assert_eq!(
+            rows(
+                "/// A.\n#[serde(default = \"none\")]\na: Vec<String>,",
+                "fn none() -> Vec<String> { Vec::new() }"
+            ),
+            "| `a` | string list | `[]` | A. |\n"
         );
     }
 
@@ -2046,6 +2110,7 @@ mod tests {
     fn the_committed_pages_import_structs_that_render() {
         let tables = tables(repository()).expect("every imported struct renders");
         for name in [
+            "AvroFormatConfig",
             "ClickHouseDistributedSection",
             "ClickHouseSinkConfig",
             "ClickHouseStoreConfig",
@@ -2056,6 +2121,7 @@ mod tests {
             "KafkaSourceConfig",
             "ObjectSourceConfig",
             "S3StoreConfig",
+            "SchemaRegistryStoreConfig",
             "SqsFeedConfig",
             "SqsStoreConfig",
             "TsvFormatConfig",

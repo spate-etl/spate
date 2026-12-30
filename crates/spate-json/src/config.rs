@@ -56,26 +56,13 @@ pub enum JsonFraming {
 #[serde(deny_unknown_fields, default)]
 #[non_exhaustive]
 pub struct JsonFormatConfig {
-    /// What a document that does not parse or match the target type does.
-    ///
-    /// Only reading uses it. [`JsonFormat::encoder`] refuses a value other
-    /// than `skip`.
-    ///
-    /// `skip`, the default, drops the record, counts it in
-    /// `spate_json_deser_records_dropped_total{reason}` and continues. Under
-    /// [`JsonFraming::Array`] one bad element drops the whole array.
-    ///
-    /// `fail` returns a decode error on the first bad record. The chain's
-    /// deserializer [`ErrorPolicy`](spate_core::ErrorPolicy) then decides it:
-    /// `Fail` stops the pipeline and the batch replays under at-least-once,
-    /// and `Skip`, the chain's default, drops the whole payload. Under `Lines`
-    /// and `Array` a payload fails whole, and none of its records is emitted.
+    /// What to do with a bad record. See
+    /// [Delivery](https://spate.kainth.dev/docs/user/connectors/formats/json#delivery).
     pub on_error: ErrorPolicyWire,
-    /// Reject (rather than silently last-value-wins) any JSON object with a
-    /// duplicate key, at any depth. Off by default; enabling it parses each
-    /// document a second time for the structural check.
-    ///
-    /// Only reading uses it. [`JsonFormat::encoder`] refuses `true`.
+    /// Makes a document that repeats an object key a bad record, at any depth.
+    /// With `false`, `value_deserializer()` uses the last value. A struct that
+    /// derives `Deserialize` still refuses a repeated field. With `true`, each
+    /// document is parsed two times.
     pub reject_duplicate_keys: bool,
 }
 

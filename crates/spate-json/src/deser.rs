@@ -767,6 +767,31 @@ mod tests {
         }
     }
 
+    /// Without `reject_duplicate_keys`, a struct that derives `Deserialize`
+    /// still refuses a repeated field.
+    #[test]
+    fn a_struct_refuses_a_repeated_field_without_the_duplicate_key_check() {
+        let base = json(JsonFraming::Single, ErrorPolicyWire::Fail, false);
+        let parsers = [
+            base.clone(),
+            #[cfg(feature = "simd-json")]
+            base.with_simd_json(),
+        ];
+        for parser in parsers {
+            let mut out = EmitCollector::new();
+            let err = parser
+                .serde_deserializer::<Ev>()
+                .deserialize(
+                    &raw_payload(br#"{"id":1,"id":2,"name":"a"}"#),
+                    &ack_ref(),
+                    &mut out,
+                )
+                .unwrap_err();
+            assert_eq!(err.kind(), DeserErrorKind::Malformed, "{err}");
+            assert!(out.records.is_empty());
+        }
+    }
+
     #[test]
     fn nested_duplicate_keys_are_rejected() {
         let mut d = json(JsonFraming::Single, ErrorPolicyWire::Fail, true).value_deserializer();

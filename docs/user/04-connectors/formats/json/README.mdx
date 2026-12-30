@@ -2,9 +2,10 @@
 description: "The JSON format decodes documents, JSON Lines and arrays into records, and writes records as JSON payloads. Settings, bad records and limits."
 ---
 
-import BadRecords from '../../_shared/formats/bad-records.mdx';
-
 # JSON format
+
+import FormatOptions from '../../../../_options/JsonFormatConfig.mdx';
+import BadRecords from '../../_shared/formats/bad-records.mdx';
 
 The JSON format decodes JSON payloads into records. It also writes each record
 as one JSON payload, for a sink that sends messages.
@@ -38,10 +39,7 @@ is a complete program that needs no server.
 
 These keys go under `deserializer.json`. The format takes no `store`.
 
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `on_error` | `skip` \| `fail` | `skip` | What to do with a bad record. See [Delivery](#delivery). |
-| `reject_duplicate_keys` | bool | `false` | Makes a document that repeats an object key a bad record, at any depth. With `false`, the last value is used. With `true`, each document is parsed two times. |
+<FormatOptions />
 
 These features of `spate` change how the format works:
 

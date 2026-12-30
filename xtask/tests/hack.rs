@@ -47,13 +47,7 @@ fn the_local_bar_runs_every_part() {
 #[test]
 fn every_form_refuses_an_old_cargo() {
     let dir = support::Scratch::new("spate-hack-old-cargo").unwrap();
-    support::shim(
-        dir.dir(),
-        "cargo",
-        "#!/bin/sh\n\
-         [ \"$1\" = --version ] || { echo \"unexpected: cargo $*\" >&2; exit 97; }\n\
-         echo 'cargo 1.96.1 (356927216 2026-06-26)'\n",
-    );
+    support::old_cargo(dir.dir());
     let path = support::path_with(dir.dir());
     for args in [
         &["hack"][..],
@@ -65,7 +59,7 @@ fn every_form_refuses_an_old_cargo() {
         let stderr = String::from_utf8_lossy(&got.stderr);
         assert_eq!(got.status.code(), Some(1), "{args:?}: {stderr}");
         assert!(
-            stderr.contains("the feature matrix needs cargo 1.97 or later"),
+            stderr.contains("denying warnings needs cargo 1.97 or later"),
             "{args:?}: {stderr}"
         );
         assert!(!stderr.contains("unexpected"), "{args:?}: {stderr}");

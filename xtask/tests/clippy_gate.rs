@@ -1,7 +1,6 @@
 //! The `absolute_paths` and `missing_errors_doc` lints, the thread spawn and
 //! clock bans and the std and `hashbrown` map bans as the workspace configures them, and
-//! the `-D warnings` the clippy gate appends, which a warn-level entry relies
-//! on.
+//! the denied warnings of the clippy gate, which a warn-level entry relies on.
 
 use std::fs;
 use std::path::Path;
@@ -52,7 +51,7 @@ fn assert_disallowed_method(source: &str, stderr: &str, needle: &str, path: &str
     );
 }
 
-/// Runs `cargo clippy -D warnings` over a crate holding `source` as its
+/// Runs `cargo clippy` with warnings denied over a crate holding `source` as its
 /// library, which takes the workspace's clippy lint table and the
 /// repository's `clippy.toml`, and returns whether it passed and its stderr.
 fn clippy_probe(name: &str, source: &str) -> (bool, String) {
@@ -111,15 +110,8 @@ fn clippy_probe_with_stub(name: &str, source: &str, stub: Option<(&str, &str)>) 
     fs::write(root.join("src/lib.rs"), source).unwrap();
 
     let got = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
-        .args([
-            "clippy",
-            "--locked",
-            "--message-format",
-            "short",
-            "--",
-            "-D",
-            "warnings",
-        ])
+        .args(["clippy", "--locked", "--message-format", "short"])
+        .env("CARGO_BUILD_WARNINGS", "deny")
         .current_dir(root)
         .env("CARGO_TARGET_DIR", root.join("target"))
         .env_remove("RUSTFLAGS")
@@ -137,7 +129,7 @@ fn clippy_probe_with_stub(name: &str, source: &str, stub: Option<(&str, &str)>) 
 /// A crate that takes the workspace's clippy lint table and the repository's
 /// `clippy.toml` calls one standard library item through a three-segment path
 /// and another through a four-segment path. The four-segment path fails
-/// `clippy -D warnings` and the three-segment path does not, which pins both
+/// the gate and the three-segment path does not, which pins both
 /// the `absolute_paths` entry and the limit in `clippy.toml`.
 #[test]
 fn absolute_paths_limit_is_three() {
@@ -172,7 +164,7 @@ pub fn four_segments() -> u8 {
 
 /// A crate under the workspace's clippy lint table and the repository's
 /// `clippy.toml` holds a public and a private function that return `Result`
-/// with no `# Errors` section. The public one fails `clippy -D warnings` and
+/// with no `# Errors` section. The public one fails the gate and
 /// the private one does not, which pins the `missing_errors_doc` entry and
 /// keeps the lint to exported items.
 #[test]
@@ -206,7 +198,7 @@ fn private_digit(text: &str) -> Result<u8, String> {
 
 /// A crate under the repository's `clippy.toml` that starts a thread through
 /// `std::thread::spawn` and through `std::thread::Builder::spawn` fails
-/// `clippy -D warnings` with `disallowed_methods` at each call, which pins
+/// the gate with `disallowed_methods` at each call, which pins
 /// both thread entries.
 #[test]
 fn disallowed_thread_spawns_fail_the_gate() {
@@ -240,7 +232,7 @@ pub fn unchecked() {
 }
 
 /// A crate under the repository's `clippy.toml` that reads std's clocks, by
-/// call or by passing the method as a function, fails `clippy -D warnings`
+/// call or by passing the method as a function, fails the gate
 /// with `disallowed_methods` at each read, which pins the four std entries.
 #[test]
 fn disallowed_clock_reads_fail_the_gate() {
@@ -284,7 +276,7 @@ pub fn passed(cell: &OnceLock<Instant>) -> Instant {
 
 /// A crate under the repository's `clippy.toml` that names std's
 /// `HashMap` or `HashSet`, by import, by annotation, by a type-relative call
-/// or through the `hash_map` module, fails `clippy -D warnings` with
+/// or through the `hash_map` module, fails the gate with
 /// `disallowed_types` at each line, which pins both entries.
 #[test]
 fn disallowed_std_maps_fail_the_gate() {
@@ -342,7 +334,7 @@ pub fn imported(set: &HashSet<u8>) -> usize {
 
 /// A crate under the repository's `clippy.toml` that names `hashbrown`'s
 /// `HashMap` or `HashSet`, by import, by annotation or through the `set`
-/// module, fails `clippy -D warnings` with `disallowed_types` at each line,
+/// module, fails the gate with `disallowed_types` at each line,
 /// which pins both entries. The stub has the crate's name and re-exports
 /// both types from modules at its root, as `hashbrown` does.
 #[test]
@@ -415,17 +407,41 @@ pub fn used() -> usize {
     assert!(passed, "{stderr}");
 }
 
-/// The gate appends `-D warnings`, so a lint at `warn` fails the run, and
-/// `--no-deny-warnings` leaves it off.
+/// The gate denies warnings through cargo's own setting and keeps going, so
+/// one run lists the lints of every crate and then fails.
 #[test]
-fn clippy_denies_warnings_by_default() {
-    let denied = xtask(&["--explain", "clippy"]);
-    let stdout = String::from_utf8_lossy(&denied.stdout);
-    assert_eq!(denied.status.code(), Some(0), "{stdout}");
-    assert!(stdout.trim_end().ends_with("-- -D warnings"), "{stdout}");
+fn clippy_denies_warnings_and_keeps_going() {
+    let args = &["--explain", "clippy"];
+    support::held(
+        args,
+        &xtask(args),
+        0,
+        "cargo --version\n\
+         CARGO_BUILD_WARNINGS=\"deny\" cargo clippy --workspace --all-targets --all-features \
+         --locked --keep-going\n",
+        "",
+    );
+}
 
-    let allowed = xtask(&["--explain", "clippy", "--no-deny-warnings"]);
-    let stdout = String::from_utf8_lossy(&allowed.stdout);
-    assert_eq!(allowed.status.code(), Some(0), "{stdout}");
-    assert!(!stdout.contains("-D warnings"), "{stdout}");
+/// A cargo that ignores `build.warnings` would pass a workspace with lints, so
+/// the gate stops before it builds.
+#[cfg(unix)]
+#[test]
+fn clippy_refuses_an_old_cargo() {
+    let dir = support::Scratch::new("spate-clippy-old-cargo").unwrap();
+    support::old_cargo(dir.dir());
+    let path = support::path_with(dir.dir());
+    let args = &["clippy"];
+    let got = support::run(
+        args,
+        &["GITHUB_ACTIONS"],
+        &[("PATH", path.to_str().unwrap())],
+    );
+    support::held(
+        args,
+        &got,
+        1,
+        "",
+        "xtask: denying warnings needs cargo 1.97 or later (rustup update stable)\n",
+    );
 }

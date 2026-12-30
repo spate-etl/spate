@@ -41,6 +41,11 @@ So does any other file outside `crates/`, apart from Markdown, `docs/`, `website
 So does a diff that git cannot produce.
 A change to the root `README.md` selects `spate`, which compiles it as a doctest.
 
+### What a clippy failure lists
+
+`cargo xtask clippy` keeps going after a warning, so one run lists the warnings of the whole workspace and then fails.
+A compile error or a lint at `deny` stops the crates that depend on the failed one, and their lints are missing from that run.
+
 ## Verify every gate by its exit code
 
 Check a command's exit code, never the last lines of its output.

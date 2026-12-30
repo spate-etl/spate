@@ -73,6 +73,7 @@ jobs:
           TEST_OUTCOME: ${{ steps.test.outcome }}
         run: |
           set -euo pipefail
+          incomplete=
           if [ "$CLIPPY_FAILED" = "true" ]; then
             title='[bug] Clippy fails on the beta toolchain'
             log="$RUNNER_TEMP/clippy.log"
@@ -83,6 +84,11 @@ jobs:
               what="$what \`cargo xtask test\` passed on the same run."
             else
               what="$what \`cargo xtask test\` outcome on the same run: \`${TEST_OUTCOME}\`."
+            fi
+            # Cargo prints one of these for a compile error, a lint at `deny` or
+            # a failed build script, and neither for a denied warning.
+            if grep -qE 'could not compile|failed to run custom build command' "$log"; then
+              incomplete=' At least one target did not build, so this list of lints may be incomplete.'
             fi
           else
             title='[bug] Tests fail on the beta toolchain'
@@ -98,10 +104,10 @@ jobs:
           cargo xtask bug-report --out "$RUNNER_TEMP/body.md" \
             --answer components="$where" \
             --answer version="$version" \
-            --answer what="$what" \
+            --answer what="$what$incomplete" \
             --answer expected="$expected" \
             --answer-file logs="$log"
-          again="Still failing at $SHA, in the [weekly run]($RUN_URL)."
+          again="Still failing at $SHA, in the [weekly run]($RUN_URL).$incomplete"
           cargo xtask bug-report --out "$RUNNER_TEMP/comment.md" \
             --answer what="$again" \
             --answer-file logs="$log"

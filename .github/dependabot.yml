@@ -246,7 +246,8 @@ updates:
           - "version-update:semver-major"
 
   # The newest release, whatever it is. No `ignore`, so this is the lane a
-  # server change reaches first, and weekly so it reaches it within a week.
+  # server change reaches first. A release waits out the cooldown and then the
+  # next weekly run, so its bump can take up to two weeks to open.
   #
   # When a release breaks the suite, this pull request goes red and stays open.
   # ci/README.md carries what to do next.

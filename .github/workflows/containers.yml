@@ -100,8 +100,8 @@ jobs:
           name: junit-nextest-docker-${{ matrix.suite.name }}-${{ matrix.platform.arch }}
           path: target/nextest/docker/junit.xml
 
-  # The ClickHouse server versions beyond the one `containers` runs: the older
-  # supported LTS line, and the newest release once it moves ahead of that LTS.
+  # The ClickHouse lanes needing a job beyond the `lts` one `containers` runs,
+  # which are those pinning a different image from `lts`.
   # `ci/clickhouse/<lane>/Dockerfile` pins each, and Dependabot moves them.
   clickhouse-versions:
     name: ClickHouse ${{ matrix.lane }}

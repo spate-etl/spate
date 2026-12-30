@@ -25,8 +25,9 @@ macro_rules! avro_union {
     };
 }
 
-/// Declares each kind of event once, as its record type and that record's Avro
-/// schema, and derives from the list everything that names every kind.
+/// Declares each kind of event as its record type and that record's Avro schema.
+/// From this list come [`StorefrontEvent`], its two serde forms,
+/// [`EVENT_SCHEMA_JSON`] and the branch numbers of the union.
 macro_rules! storefront_events {
     ($($(#[$doc:meta])* $kind:ident = $schema:literal,)+) => {
         /// The Avro schema of a [`StorefrontEvent`], as JSON.
@@ -50,8 +51,8 @@ macro_rules! storefront_events {
         ///
         /// An Avro event is a bad record in these cases:
         ///
-        /// - The type is inside a `#[serde(untagged)]` enum, which hides the
-        ///   format from it.
+        /// - The type is inside a `#[serde(untagged)]` enum or a
+        ///   `#[serde(flatten)]` field, which hides the format from it.
         /// - The application calls `apache_avro::util::set_serde_human_readable`
         ///   with `true`, and decodes with `serde_deserializer`.
         #[derive(Clone, Debug, PartialEq, Eq)]

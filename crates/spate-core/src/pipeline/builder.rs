@@ -40,13 +40,14 @@
 //! drivers turns a graceful drain into a deadline-bounded abandon.
 
 use super::runtime::{
-    Assembled, PipelineRuntime, RuntimeOptions, StartError, install_or_reuse, metrics_settings,
-    start_admin, start_upkeep,
+    Assembled, PipelineRuntime, RuntimeOptions, StartError, close_unstarted, install_or_reuse,
+    metrics_settings, start_admin, start_upkeep,
 };
 use super::{SinkCheck, SinkRuntime};
 use crate::admin::{HealthState, ReadinessInput};
 use crate::backpressure::InflightBudget;
 use crate::clock::tokio::{SharedClock as IoSharedClock, SystemClock as IoSystemClock};
+use crate::clock::{Clock, SystemClock};
 use crate::config::{
     CUSTOM, ComponentConfig, ConfigError, LOOKUPS, PipelineConfig, STORES, SectionPath,
     SinkSection, section_entry,
@@ -560,6 +561,8 @@ pub struct Pipeline {
     metrics: MetricsHandle,
     // Declared before `io`, so its tasks abort before the runtime drops.
     assembled: Assembled,
+    // Declared before `io`, because its `Drop` may still need the runtime.
+    feed: Option<(Arc<dyn Feed>, FeedOrigin)>,
     io: tokio::runtime::Runtime,
     budget: Arc<InflightBudget>,
     sink_failures: SinkFailures,
@@ -569,10 +572,15 @@ pub struct Pipeline {
     sinks: Vec<(String, SinkAssembly)>,
     chains: Option<ChainFactoryFn>,
     options: RuntimeOptions,
-    feed: Option<(Arc<dyn Feed>, FeedOrigin)>,
     claims: Claims,
     /// The clock each sink's pool runs its deadlines on.
     sink_clock: IoSharedClock,
+}
+
+/// What [`Pipeline::resolve`] composes for the runtime.
+struct Resolved<F> {
+    chains: F,
+    sink: SinkRuntime,
 }
 
 impl std::fmt::Debug for Pipeline {
@@ -1196,6 +1204,17 @@ impl Pipeline {
     /// into it, and `run` shuts it down once the source and the feed have
     /// closed, which can be after `run` returns.
     ///
+    /// On an error, `into_runtime` closes the source and the feed and shuts
+    /// the I/O runtime down before it returns the error. It waits for that at
+    /// most 3s. A close still running then is logged at `WARN` and left to
+    /// finish in the background. A panic in either `Drop` is logged at
+    /// `ERROR`, and the error is still returned. A feed the caller keeps a
+    /// handle to closes when the last handle drops.
+    ///
+    /// The close needs a thread of its own. If the system refuses it,
+    /// `into_runtime` logs that at `WARN` and closes both itself, with no
+    /// limit.
+    ///
     /// # Errors
     ///
     /// - [`BuildError::MissingSink`] / [`BuildError::MissingChains`] when a
@@ -1214,9 +1233,55 @@ impl Pipeline {
     ///   [`claim_custom`](Self::claim_custom) call claimed, naming the first
     ///   in name order.
     pub fn into_runtime<S: Source + 'static>(
-        mut self,
+        self,
         source: S,
     ) -> Result<PipelineRuntime<S>, BuildError> {
+        // Bounds the close of a source and a feed that a build error leaves.
+        self.into_runtime_on(source, &SystemClock)
+    }
+
+    /// [`into_runtime`](Self::into_runtime), timing the close after an error
+    /// on `clock`.
+    pub(super) fn into_runtime_on<S: Source + 'static>(
+        mut self,
+        source: S,
+        clock: &dyn Clock,
+    ) -> Result<PipelineRuntime<S>, BuildError> {
+        let Resolved { chains, sink } = match self.resolve() {
+            Ok(resolved) => resolved,
+            Err(e) => {
+                let feed = self.feed.map(|(feed, _)| feed);
+                drop((self.assembled, self.chains, self.sinks));
+                close_unstarted(source, feed, self.io, clock);
+                return Err(e);
+            }
+        };
+        let runtime = PipelineRuntime::new(
+            self.config,
+            source,
+            chains,
+            sink,
+            self.budget,
+            self.io,
+            self.assembled,
+        )
+        .with_options(self.options);
+        Ok(match self.feed {
+            Some((feed, FeedOrigin::Seeded)) => runtime.with_seeded_feed(feed),
+            Some((feed, _)) => runtime.with_feed(feed),
+            None => runtime,
+        })
+    }
+
+    /// Check that every step ran and every declared entry is used, and compose
+    /// the installed sinks and the chain factory for the runtime.
+    ///
+    /// On an error `self` still holds the feed, so it does not drop here,
+    /// where nothing bounds the drop.
+    fn resolve(
+        &mut self,
+    ) -> Result<Resolved<impl FnMut(usize) -> Box<dyn RunnableChain> + Send + use<>>, BuildError>
+    {
         if self.sinks.is_empty() {
             return Err(BuildError::MissingSink);
         }
@@ -1344,32 +1409,20 @@ impl Pipeline {
             );
             factory(ctx)
         };
-        let runtime = PipelineRuntime::new(
-            self.config,
-            source,
-            chains,
-            SinkRuntime {
-                queues: intro_queues,
-                drain: combine_drains(drains),
-                readiness,
-                checks,
-                failures: self.sink_failures,
-            },
-            self.budget,
-            self.io,
-            self.assembled,
-        )
-        .with_options(self.options);
-        Ok(match self.feed {
-            Some((feed, FeedOrigin::Seeded)) => runtime.with_seeded_feed(feed),
-            Some((feed, _)) => runtime.with_feed(feed),
-            None => runtime,
-        })
+        let sink = SinkRuntime {
+            queues: intro_queues,
+            drain: combine_drains(drains),
+            readiness,
+            checks,
+            failures: self.sink_failures.clone(),
+        };
+        Ok(Resolved { chains, sink })
     }
 
     /// [`into_runtime`](Self::into_runtime) + [`PipelineRuntime::run`]:
     /// run the pipeline to completion, blocking until a shutdown signal
-    /// drains it or a fatal error stops it.
+    /// drains it or a fatal error stops it. An error from either step closes
+    /// the source and the feed as that step describes.
     ///
     /// # Errors
     ///
@@ -1463,7 +1516,7 @@ mod tests {
     use crate::pipeline::ExitState;
     use crate::pipeline::fakes::{
         ChainMode, ChainShared, FakeChain, FakeSource, LaneSpec, Script, SourceLog, batches,
-        refusable_config, refused_at_load, test_config, test_options,
+        null_sink, refusable_config, refused_at_load, test_config, test_options,
     };
     use crate::record::PartitionId;
     use crate::sink::{NullWriter, SealedBatch, SinkParts, SinkPoolConfig, test_chunk};
@@ -1548,15 +1601,6 @@ mod tests {
             .expect("builder")
             .sink(claiming_sink())
             .expect("the writer claims the freed series");
-    }
-
-    fn null_sink(shards: usize) -> SinkParts<NullWriter> {
-        SinkParts::new(
-            "null",
-            NullWriter,
-            (0..shards).map(|_| vec![()]).collect(),
-            SinkPoolConfig::default(),
-        )
     }
 
     fn fake_chain(

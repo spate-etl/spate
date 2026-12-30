@@ -1081,6 +1081,16 @@ pub(crate) fn refusable_config() -> PipelineConfig {
     cfg
 }
 
+/// A sink of `shards` one-replica shards that discards what it is given.
+pub(crate) fn null_sink(shards: usize) -> crate::sink::SinkParts<crate::sink::NullWriter> {
+    crate::sink::SinkParts::new(
+        "null",
+        crate::sink::NullWriter,
+        (0..shards).map(|_| vec![()]).collect(),
+        crate::sink::SinkPoolConfig::default(),
+    )
+}
+
 pub(crate) fn test_options() -> RuntimeOptions {
     RuntimeOptions {
         handle_signals: false,

@@ -85,8 +85,11 @@ commit ran before step 5.
 If `run` refuses the start with a `StartError`, it closes the source and the
 feed too. It waits at most 3s for that close and then returns the error. A close
 still running then is logged at `WARN` and goes on in the background. A
-`BuildError` comes from assembling the pipeline, before that point. The source
-and the feed then close on the calling thread, and nothing limits the wait.
+`BuildError` from `into_runtime`, or from `Pipeline::run`, gets the same close.
+
+An error from an earlier step, such as `add_sink`, closes only a feed you
+already passed to the pipeline. That feed closes on the calling thread, and
+nothing limits the wait.
 
 ## Sizing `drain_timeout` for Kubernetes
 

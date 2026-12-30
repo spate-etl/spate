@@ -72,48 +72,41 @@ const COMPONENT: &str = "ClickHouse sink";
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct ClickHouseSinkConfig {
-    /// Target table, optionally `database.table`-qualified.
+    /// The table to write to, as `table` or `database.table`. On a cluster,
+    /// name the local table, not the `Distributed` table.
     pub table: String,
-    /// Default database for unqualified tables.
+    /// The database of a `table` that names none.
     #[serde(default)]
     pub database: Option<String>,
-    /// Extra per-insert ClickHouse settings (beyond the deduplication
-    /// settings this sink always sets). `user` and `password` are refused
-    /// in any case: the store's `username` and `password` are the login.
-    ///
-    /// `insert_quorum` works with deduplication: a retry that the server
-    /// drops as a duplicate still waits for the quorum on the first insert.
-    #[serde(default)]
-    pub settings: BTreeMap<String, Secret>,
-    /// How long one frame of an insert may take to reach the socket. `0s`
-    /// turns the timeout off.
-    #[serde(with = "humantime_serde", default = "default_send_timeout")]
-    pub send_timeout: Duration,
-    /// How long the server may take to finish an insert, materialized views
-    /// included. `0s` turns the timeout off, and a write is then bounded only
-    /// by the pipeline's `checkpoint.drain_timeout` at shutdown.
-    #[serde(with = "humantime_serde", default = "default_end_timeout")]
-    pub end_timeout: Duration,
-    /// How long each request the sink sends a replica while it is built may
-    /// take: the schema read, the settings check and the `distributed`
-    /// queries. The `distributed` queries the sink sends again while it runs
-    /// take it too, and each also ends at its share of the re-read's 30
-    /// seconds, whichever comes first. `0s` turns the timeout off, and leaves
-    /// the re-read's shares.
-    #[serde(with = "humantime_serde", default = "default_startup_timeout")]
-    pub startup_timeout: Duration,
-    /// Transport compression of insert bodies. `lz4` by
-    /// default (see [`ClickHouseCompression`]).
-    #[serde(default)]
-    pub compression: ClickHouseCompression,
-    /// Insert wire format (see [`ClickHouseFormat`]). `rowbinary` by default;
-    /// `native` selects the columnar block format.
+    /// The format of the insert. See
+    /// [Native format](https://spate.kainth.dev/docs/user/connectors/sinks/clickhouse#native-format).
     #[serde(default)]
     pub format: ClickHouseFormat,
-    /// The `Distributed` table whose placement
-    /// [`ClickHouseSink::router`] follows (see
-    /// [`ClickHouseDistributedSection`]). Absent by default: no queries are
-    /// sent for it, and the sink has no router of its own.
+    /// The compression of the insert on the network. `zstd` is level 3. To set
+    /// another level, write `zstd:N`, where `N` is from 1 to 22. This key has no
+    /// effect on the storage of the table.
+    #[serde(default)]
+    pub compression: ClickHouseCompression,
+    /// How long the sink waits to send one part of an insert. `0s` turns it
+    /// off.
+    #[serde(with = "humantime_serde", default = "default_send_timeout")]
+    pub send_timeout: Duration,
+    /// How long the sink waits for the server to complete an insert, with its
+    /// materialized views. If a view is slow, increase this value. `0s` turns
+    /// it off, and an insert with no answer then waits until the pipeline
+    /// stops.
+    #[serde(with = "humantime_serde", default = "default_end_timeout")]
+    pub end_timeout: Duration,
+    /// How long each request to a replica can take at startup. If a replica
+    /// does not answer in time, the pipeline does not start. `0s` turns it off.
+    #[serde(with = "humantime_serde", default = "default_startup_timeout")]
+    pub startup_timeout: Duration,
+    /// ClickHouse settings for each insert. See
+    /// [Server settings](https://spate.kainth.dev/docs/user/connectors/sinks/clickhouse#server-settings).
+    #[serde(default)]
+    pub settings: BTreeMap<String, Secret>,
+    /// Places each row on the shard that a `Distributed` table expects. See
+    /// [Distributed parity](https://spate.kainth.dev/docs/user/connectors/sinks/clickhouse/distributed-parity).
     #[serde(default)]
     pub distributed: Option<ClickHouseDistributedSection>,
 }
@@ -238,12 +231,12 @@ impl ClickHouseSinkConfig {
         ClickHouseSinkConfig {
             table: table.into(),
             database: None,
-            settings: BTreeMap::new(),
+            format: ClickHouseFormat::default(),
+            compression: ClickHouseCompression::default(),
             send_timeout: default_send_timeout(),
             end_timeout: default_end_timeout(),
             startup_timeout: default_startup_timeout(),
-            compression: ClickHouseCompression::default(),
-            format: ClickHouseFormat::default(),
+            settings: BTreeMap::new(),
             distributed: None,
         }
     }
@@ -407,16 +400,11 @@ impl ClickHouseShardSection {
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct ClickHouseDistributedSection {
-    /// The `Distributed` table, optionally `db.table`-qualified (an
-    /// unqualified name resolves like the sink `table`). It must read the
-    /// sink's `table` on each shard.
+    /// The `Distributed` table, as `table` or `database.table`.
     pub table: String,
-    /// Endpoint to query for the table, its cluster and its columns. Each
-    /// replica of the store is still asked which shard it is. The
-    /// `Distributed` table may live on a front node outside the store's
-    /// `shards:` list; defaults to the first replica of the store's shard 0.
-    /// It uses the store's login and trust roots. Rejected like a replica URL
-    /// when it carries credentials, a query or a fragment.
+    /// The URL of the server that has the `Distributed` table. The default is
+    /// the first replica of the first shard. If the table is on a different
+    /// server, such as a separate query node, set this key.
     #[serde(default)]
     pub endpoint: Option<String>,
 }
@@ -687,6 +675,8 @@ impl ClickHouseSinkBuilder {
             BlockMethod::of(self.cfg.compression),
             self.cfg.settings.clone(),
             off_at_zero(self.cfg.send_timeout),
+            // With no bound here, only the pipeline's `checkpoint.drain_timeout`
+            // ends an insert that gets no answer.
             off_at_zero(self.cfg.end_timeout),
         );
         try_at_once(

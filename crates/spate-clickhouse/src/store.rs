@@ -42,20 +42,19 @@ use spate_core::tls::TlsSection;
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct ClickHouseStoreConfig {
-    /// Shard topology: one entry per shard, each with its replica URLs.
-    /// A sink writes directly to shard-local tables and rotates the replicas
-    /// of a shard per batch.
+    /// One entry for each shard, with its `replicas`: a list of `http://` or
+    /// `https://` URLs. A URL cannot contain a login, a query or a fragment.
+    /// More than one replica needs a
+    /// [replicated table](https://spate.kainth.dev/docs/user/connectors/sinks/clickhouse#replicas).
     pub shards: Vec<ClickHouseShardSection>,
-    /// The user every request logs in as (interpolate secrets upstream via
-    /// `${VAR}`).
+    /// The user of every request.
     #[serde(default)]
     pub username: Option<String>,
-    /// The password for `username` (interpolate secrets upstream via
-    /// `${VAR}`).
+    /// The password of `username`.
     #[serde(default)]
     pub password: Option<Secret>,
-    /// Trust settings: `tls.root_ca`, which requires at least one `https://`
-    /// replica. The URL scheme decides whether a connection uses TLS.
+    /// A PEM file of CA certificates to trust, in addition to the system trust
+    /// store. At least one replica must have an `https://` URL.
     #[serde(default)]
     pub tls: TlsSection,
 }

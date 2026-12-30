@@ -4,6 +4,9 @@ description: "The ClickHouse sink writes rows to shard-local tables over HTTP, w
 
 # ClickHouse sink
 
+import SinkOptions from '../../../../_options/ClickHouseSinkConfig.mdx';
+import StoreOptions from '../../../../_options/ClickHouseStoreConfig.mdx';
+
 The ClickHouse sink writes rows to ClickHouse tables over HTTP. On a cluster, it
 writes directly to the local table of each shard.
 
@@ -94,17 +97,7 @@ is the complete program.
 
 These keys go under `sink.clickhouse`:
 
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `table` | string | `required` | The table to write to, as `table` or `database.table`. On a cluster, name the local table, not the `Distributed` table. |
-| `database` | string | `none` | The database of a `table` that names none. |
-| `format` | `rowbinary\|native` | `rowbinary` | The format of the insert. See [Native format](#native-format). |
-| `compression` | `none\|lz4\|zstd\|zstd:N` | `lz4` | The compression of the insert on the network. `N` is a level from 1 to 22, and `zstd` alone is level 3. It has no effect on the storage of the table. |
-| `send_timeout` | duration | `30s` | How long the sink waits to send one part of an insert. `0s` turns it off. |
-| `end_timeout` | duration | `180s` | How long the sink waits for the server to complete an insert, with its materialized views. Increase it if a view is slow. `0s` turns it off, and an insert with no answer then waits until the pipeline stops. |
-| `startup_timeout` | duration | `30s` | How long each request to a replica can take at startup. If a replica does not answer in time, the pipeline does not start. `0s` turns it off. |
-| `settings` | string map | `{}` | ClickHouse settings for each insert. See [Server settings](#server-settings). |
-| `distributed` | section | `none` | Places each row on the shard that a `Distributed` table expects. See [Distributed parity](./distributed-parity.mdx). |
+<SinkOptions />
 
 The keys that every sink has, such as `batch` and `retry`, go beside
 `clickhouse:`. The
@@ -115,12 +108,7 @@ them.
 
 These keys go under `stores.<name>.clickhouse`:
 
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `shards` | list | `required` | One entry for each shard, with its `replicas`: a list of `http://` or `https://` URLs. A URL cannot contain a login, a query or a fragment. More than one replica needs a [replicated table](#replicas). |
-| `username` | string | `none` | The user of every request. |
-| `password` | string | `none` | The password of `username`. |
-| `tls.root_ca` | path | `none` | A PEM file of CA certificates to trust, in addition to the system trust store. At least one replica must have an `https://` URL. |
+<StoreOptions />
 
 More than one sink can use the same store.
 

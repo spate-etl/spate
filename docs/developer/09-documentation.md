@@ -397,6 +397,9 @@ Each field gives one row, except a field that serde skips:
 - The key, the type and the default come from the field and its serde attributes.
 - The description is the field's rustdoc, which follows [Write the rustdoc of a rendered config field for the user](08-code-and-comments.md#write-the-rustdoc-of-a-rendered-config-field-for-the-user).
 
+If an enum has its own parser, the Type column lists only the words that the parser names.
+State any other form that it accepts in the rustdoc of the field, as `compression` does for `zstd:N` in [`config.rs`](repo:crates/spate-clickhouse/src/config.rs).
+
 The command fails on a type, a default or an attribute that it does not read.
 Add that form and its test to [`option_docs.rs`](repo:xtask/src/commands/option_docs.rs).
 

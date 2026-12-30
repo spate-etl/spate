@@ -100,12 +100,13 @@ pub type SinkProbeFn = Box<
         + Sync,
 >;
 
-/// Boxed, repeatable check that what a sink read from its remote when it was
-/// built still holds, such as a layout it places rows by. The runtime runs it
-/// with the readiness probes.
+/// Boxed, repeatable check that a sink can still write correctly without a
+/// restart. It covers what the sink read from its remote when it was built,
+/// such as a layout it places rows by, or a client of the sink that can stop
+/// writing and not recover. The runtime runs it with the readiness probes.
 ///
-/// `Ok` means it holds. An [`ErrorClass::Fatal`](crate::error::ErrorClass)
-/// error means it no longer does: the sink starts no further write, each
+/// `Ok` means the sink can. An [`ErrorClass::Fatal`](crate::error::ErrorClass)
+/// error means only a restart helps: the sink starts no further write, each
 /// batch it holds or receives is abandoned without another attempt, so its
 /// data replays after a restart, the run fails with the error's text, and
 /// `/readyz` reports not ready until the run ends. A write already in

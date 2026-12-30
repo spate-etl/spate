@@ -1,6 +1,6 @@
 //! The check for a partition librdkafka left on a broker that does not lead
-//! it, read from the statistics snapshots of the source's and the feed's
-//! clients.
+//! it, read from the statistics snapshots of the source's, the feed's and the
+//! sink's clients.
 //!
 //! librdkafka can leave a partition on a broker that no longer leads it,
 //! where every fetch or write fails with `NOT_LEADER_OR_FOLLOWER` and nothing
@@ -52,6 +52,32 @@ impl StuckPartition {
              not lead it (broker {leader} does), for {elapsed:?} across {snapshots} statistics \
              snapshots; the client does not move it back"
         )
+    }
+}
+
+/// How a producer uses the broker of a partition, for
+/// [`StuckPartition::describe`].
+pub(crate) const WRITTEN: &str = "written through";
+
+/// What a stuck partition does to a producer, and what a restart does.
+pub(crate) const WRITES_TIME_OUT: &str =
+    "writes to the partition time out, and a restart connects again";
+
+/// Log that `role`, such as "the feed", does not check for a stuck partition
+/// when `timeout` asks for the check and a zero `statistics_interval` turns it
+/// off.
+pub(crate) fn warn_when_off(
+    role: &str,
+    topic: &str,
+    statistics_interval: Duration,
+    timeout: Duration,
+) {
+    if statistics_interval.is_zero() && !timeout.is_zero() {
+        tracing::warn!(
+            topic = %topic,
+            "statistics disabled (statistics_interval: 0s): misplaced_partition_timeout is off, \
+             and {role} does not report a partition left on a broker that does not lead it"
+        );
     }
 }
 
@@ -138,7 +164,7 @@ impl LeaderWatch {
     }
 }
 
-/// Snapshots for the tests of the source's and the feed's checks.
+/// Snapshots for the tests of the source's, the feed's and the sink's checks.
 #[cfg(test)]
 pub(crate) mod testing {
     use rdkafka::statistics::{Partition, Statistics, Topic};

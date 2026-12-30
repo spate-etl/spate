@@ -128,6 +128,17 @@ pipeline does not fail. The source gives each unit in the batch back to its
 feed, and the run can end `Completed` without the records of a unit that reaches
 `attempt_cap`.
 
+After a partition moves to a new leader, the Kafka client can continue to use
+the old broker. Each write to the partition then times out, and a retry does not
+help. When this continues for longer than `misplaced_partition_timeout`, the
+pipeline fails without waiting for `checkpoint.stalled_fail_after`. The error
+names the partition and both brokers. After a restart, the client connects to
+the new leader, and the source reads the records again.
+
+A seeded S3 run also fails in this case, and nothing restarts it. After the run,
+read `MemoryFeed::unsettled` and `MemoryFeed::dead_letters`, and give those
+units to a new run.
+
 ### Large records
 
 :::danger
@@ -241,6 +252,7 @@ Set an alert for each of these conditions:
 | `certificate verify failed` | The client does not trust the broker certificate, or the certificate is not valid. | Examine the name and the expiry date of the certificate. For a private CA, set `tls.root_ca`. |
 | `No provider for SASL mechanism GSSAPI` | `sasl.mechanism` is not set. | Set it to `PLAIN`, `SCRAM-SHA-256` or `SCRAM-SHA-512`. |
 | `delivery reports failed`, or `delivery reports missing past the deadline` | The brokers did not confirm the messages. | Read the end of the message for the cause. For a timeout, make sure that the brokers are reachable and that the topic has enough in-sync replicas. |
+| `which does not lead it` | The client continued to write to the old broker after the partition moved. | Restart the process. |
 | `producer queue stayed full` | The client cannot send messages as fast as the sink writes them. | See [Tuning](#tuning). |
 | The pipeline runs but writes nothing, and `/readyz` reports not ready | The sink cannot reach the brokers, and continues to retry. | Read the `sink write failed` and `sink probe failed` warnings in the log. |
 

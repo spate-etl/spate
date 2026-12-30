@@ -35,7 +35,7 @@ use crate::client::{
     Base, COMPONENT_TYPE, Keys, Passthrough, Role, canonical, check_message_timeout,
     check_topic_name,
 };
-use crate::sink::context::{SinkContext, SinkHooks};
+use crate::sink::context::{LeaderCheck, SinkContext, SinkHooks, StuckSlot};
 use crate::sink::encoder::{KafkaEncoder, KafkaFormatEncoder, MessageEncoder};
 use crate::sink::writer::{DELIVERY_GRACE, KafkaEndpoint, KafkaWriter};
 use bytesize::ByteSize;
@@ -45,8 +45,10 @@ use spate_core::clock::SyncClock;
 use spate_core::clock::tokio::{SharedClock as IoSharedClock, SystemClock as IoSystemClock};
 use spate_core::config::{ComponentConfig, ConfigError, SectionPath, redact};
 use spate_core::deser::RecFamily;
+use spate_core::error::SinkError;
 use spate_core::sink::{
-    PayloadEncoder, SinkBundle, SinkParts, SinkPoolConfig, SinkProbeFn, shared_endpoint_probe,
+    PayloadEncoder, SinkBundle, SinkCheckFn, SinkParts, SinkPoolConfig, SinkProbeFn,
+    shared_endpoint_probe,
 };
 use spate_core::tls::TlsSection;
 use std::borrow::Cow;
@@ -207,8 +209,15 @@ pub struct KafkaSinkConfig {
     /// [Large records](https://spate.kainth.dev/docs/user/connectors/sinks/kafka#large-records).
     #[serde(default = "default_max_message_bytes")]
     pub max_message_bytes: ByteSize,
+    /// How long the client can write to a partition through a broker that is not
+    /// its leader before the pipeline fails. `0s` turns off the check.
+    #[serde(
+        with = "humantime_serde",
+        default = "crate::config::default_misplaced_partition_timeout"
+    )]
+    pub misplaced_partition_timeout: Duration,
     /// The time between metric updates, from `1ms` to `24h`. `0s` turns off the
-    /// `spate_kafka_sink_*` metrics.
+    /// `spate_kafka_sink_*` metrics and the `misplaced_partition_timeout` check.
     #[serde(with = "humantime_serde", default = "default_statistics_interval")]
     pub statistics_interval: Duration,
     /// The compression of the messages.
@@ -233,6 +242,7 @@ impl std::fmt::Debug for KafkaSinkConfig {
             shards,
             delivery_timeout,
             max_message_bytes,
+            misplaced_partition_timeout,
             statistics_interval,
             compression,
             rdkafka,
@@ -245,6 +255,7 @@ impl std::fmt::Debug for KafkaSinkConfig {
             .field("shards", shards)
             .field("delivery_timeout", delivery_timeout)
             .field("max_message_bytes", max_message_bytes)
+            .field("misplaced_partition_timeout", misplaced_partition_timeout)
             .field("statistics_interval", statistics_interval)
             .field("compression", compression)
             .field("rdkafka", &redact::map(rdkafka.keys()))
@@ -262,6 +273,7 @@ impl KafkaSinkConfig {
             shards: default_shards(),
             delivery_timeout: default_delivery_timeout(),
             max_message_bytes: default_max_message_bytes(),
+            misplaced_partition_timeout: crate::config::default_misplaced_partition_timeout(),
             statistics_interval: default_statistics_interval(),
             compression: None,
             rdkafka: BTreeMap::new(),
@@ -480,6 +492,9 @@ pub struct KafkaSink {
     /// path. Every shard writes through the one producer, so one probe
     /// answers for them all.
     probe_endpoint: KafkaEndpoint,
+    /// The verdict of the main producer's check for a partition stuck off its
+    /// leader. `None` while the check is off.
+    stuck: Option<StuckSlot>,
     /// The configured encode-time size guard.
     max_message_bytes: usize,
 }
@@ -531,20 +546,34 @@ fn labels(endpoints: &[Vec<KafkaEndpoint>]) -> Vec<Vec<String>> {
         .collect()
 }
 
+/// The sink check over `stuck`, which fails the run while it holds a reason.
+/// It keeps the slot and no producer, so it does not delay the producer's
+/// teardown.
+fn check_fn(stuck: StuckSlot) -> SinkCheckFn {
+    Box::new(move || {
+        let reason = stuck.lock().expect("stuck slot lock").clone();
+        Box::pin(async move { reason.map_or(Ok(()), |reason| Err(SinkError::fatal(reason))) })
+    })
+}
+
 impl SinkBundle for KafkaSink {
     type Writer = KafkaWriter;
 
     fn into_parts(self) -> SinkParts<KafkaWriter> {
         let probe = self.probe_fn();
         let replica_labels = labels(&self.endpoints);
-        SinkParts::new(
+        let parts = SinkParts::new(
             COMPONENT_TYPE,
             self.writer,
             self.endpoints,
             SinkPoolConfig::default(),
         )
         .with_replica_labels(replica_labels)
-        .with_probe(probe)
+        .with_probe(probe);
+        match self.stuck {
+            Some(stuck) => parts.with_check(check_fn(stuck)),
+            None => parts,
+        }
     }
 }
 
@@ -669,11 +698,22 @@ fn construct(
     cfg.validate_at(at)?;
     let cfg = cfg.resolve(&store, store_at, at)?;
     crate::security::warn_sasl_plaintext(&store.rdkafka, store_at);
+    crate::misplaced::warn_when_off(
+        "the sink",
+        &cfg.topic,
+        cfg.statistics_interval,
+        cfg.misplaced_partition_timeout,
+    );
 
     // The statistics slot connects the writer (whose `attach_metrics`
     // fills it) to the main producer's context (whose `stats` callback
     // publishes through it).
     let stats_slot = Arc::new(Mutex::new(None));
+    let checked = !cfg.statistics_interval.is_zero() && !cfg.misplaced_partition_timeout.is_zero();
+    let stuck = checked.then(StuckSlot::default);
+    let leaders = stuck
+        .clone()
+        .map(|stuck| LeaderCheck::new(cfg.topic.clone(), cfg.misplaced_partition_timeout, stuck));
     let ca_pem = crate::security::ca_bundle(&store.tls)
         .map_err(|why| store_at.invalid("tls.root_ca", why))?;
     let base = cfg
@@ -685,7 +725,7 @@ fn construct(
                 config: &cfg,
                 probe: false,
             },
-            SinkHooks::new(Arc::clone(&stats_slot), clock.clone()),
+            SinkHooks::new(Arc::clone(&stats_slot), leaders, clock.clone()),
         )
         .map_err(|reason| at.error(format!("producer creation failed: {reason}")))?;
     let label = format!("{}/{}", store.brokers, cfg.topic);
@@ -717,6 +757,7 @@ fn construct(
         ),
         endpoints,
         probe_endpoint,
+        stuck,
         max_message_bytes: cfg.max_message_bytes.as_u64() as usize,
     })
 }
@@ -939,8 +980,23 @@ mod tests {
         assert_eq!(cfg.delivery_timeout, Duration::from_secs(30));
         assert_eq!(cfg.max_message_bytes.as_u64(), 1_000_000);
         assert_eq!(cfg.statistics_interval, Duration::from_secs(5));
+        assert_eq!(cfg.misplaced_partition_timeout, Duration::from_mins(1));
         assert_eq!(cfg.compression, None);
         assert!(cfg.rdkafka.is_empty());
+    }
+
+    #[test]
+    fn misplaced_partition_timeout_is_a_duration() {
+        for (value, expected) in [("90s", Duration::from_secs(90)), ("0s", Duration::ZERO)] {
+            let body = format!("{}  misplaced_partition_timeout: {value}\n", minimal());
+            let cfg = parse(&body).unwrap();
+            assert_eq!(cfg.misplaced_partition_timeout, expected);
+            let printed = format!("{cfg:?}");
+            assert!(
+                printed.contains(&format!("misplaced_partition_timeout: {expected:?}")),
+                "{printed}"
+            );
+        }
     }
 
     /// `new` and the YAML defaults are two spellings of one config, so a
@@ -1607,6 +1663,7 @@ mod tests {
 #[cfg(test)]
 mod store_tests {
     use super::*;
+    use crate::misplaced::testing::{secs, snapshot};
     use spate_core::config::PipelineConfig;
 
     /// The `eu` sink of a config whose `cluster` store holds `store` and
@@ -1814,5 +1871,224 @@ mod store_tests {
         let json = spate_json::JsonFormat::default();
         let payload = terminate(sink.encoder(json.encoder().unwrap()));
         assert_eq!(payload, br#"{"id":"o-1"}"#);
+    }
+
+    /// Pins that a sink with statistics off and a timeout set says once that
+    /// the check is off, and one with neither says nothing.
+    #[test]
+    fn statistics_off_under_a_set_timeout_is_logged() {
+        for (timeout, expected) in [("60s", 1), ("0s", 0)] {
+            let lines = spate_test::capture_logs(tracing::Level::WARN, || {
+                load(
+                    "{ brokers: b:9092 }",
+                    &format!(
+                        "{{ topic: t, statistics_interval: 0s, \
+                         misplaced_partition_timeout: {timeout} }}"
+                    ),
+                )
+                .expect("loads");
+            });
+            let said = lines
+                .iter()
+                .filter(|l| {
+                    l.contains("misplaced_partition_timeout is off, and the sink does not report")
+                })
+                .count();
+            assert_eq!(said, expected, "{timeout}: {lines:?}");
+        }
+    }
+
+    /// A sink over a broker that refuses connections, whose real statistics
+    /// come an hour apart, so a test's own snapshots are the ones it reads.
+    fn unreachable_sink(keys: &str) -> KafkaSink {
+        load(
+            &format!("{{ brokers: \"{}\" }}", crate::testutil::refused_broker()),
+            &format!("{{ topic: orders, statistics_interval: 1h, delivery_timeout: 1s{keys} }}"),
+        )
+        .expect("loads")
+    }
+
+    /// Hands `endpoint`'s producer three snapshots that show partition 0 written
+    /// through broker 1 and led by broker 2, for 31 s.
+    fn stick(endpoint: &KafkaEndpoint) {
+        use crate::client::Hooks as _;
+        use rdkafka::producer::Producer as _;
+        for at in [0, 15, 31] {
+            endpoint
+                .producer()
+                .context()
+                .stats(snapshot("orders", secs(at), &[(0, 1, 2)]));
+        }
+    }
+
+    /// Pins that the check answers `Ok` until a partition is stuck, then
+    /// Fatal with the reason.
+    #[tokio::test]
+    async fn the_check_refuses_the_sink_for_a_stuck_partition() {
+        use spate_core::error::ErrorClass;
+
+        let sink = unreachable_sink(", misplaced_partition_timeout: 30s");
+        let endpoint = sink.endpoints[0][0].clone();
+        let check = sink.into_parts().check.expect("a check");
+        check().await.expect("nothing is stuck");
+        stick(&endpoint);
+        let refused = check().await.unwrap_err();
+        assert_eq!(refused.class(), ErrorClass::Fatal);
+        assert!(
+            refused.to_string().contains("which does not lead it"),
+            "{refused}"
+        );
+    }
+
+    /// Pins that a zero in either key leaves the sink with no check.
+    #[test]
+    fn a_zero_in_either_key_attaches_no_check() {
+        for (statistics, timeout, attached) in [
+            ("5s", "60s", true),
+            ("0s", "60s", false),
+            ("5s", "0s", false),
+            ("0s", "0s", false),
+        ] {
+            let sink = load(
+                "{ brokers: b:9092 }",
+                &format!(
+                    "{{ topic: t, statistics_interval: {statistics}, \
+                     misplaced_partition_timeout: {timeout} }}"
+                ),
+            )
+            .expect("loads");
+            assert_eq!(
+                sink.into_parts().check.is_some(),
+                attached,
+                "{statistics} {timeout}"
+            );
+        }
+    }
+
+    /// Pins that the check holds no producer: with the check kept, the
+    /// producer and its hooks go with the sink's other parts.
+    #[test]
+    fn the_check_does_not_keep_the_producer() {
+        let sink = unreachable_sink("");
+        let stuck = Arc::downgrade(sink.stuck.as_ref().expect("the check is on"));
+        let parts = sink.into_parts();
+        assert_eq!(stuck.strong_count(), 2, "the hooks and the check");
+        let SinkParts {
+            writer,
+            shard_endpoints,
+            probe,
+            check,
+            ..
+        } = parts;
+        drop((writer, shard_endpoints, probe));
+        assert_eq!(stuck.strong_count(), 1, "the check alone");
+        drop(check);
+        assert_eq!(stuck.strong_count(), 0);
+    }
+
+    /// A partition stuck for longer than the configured timeout, and shorter
+    /// than the default, fails the run with the reason and commits nothing.
+    #[test]
+    fn a_stuck_partition_fails_the_run() {
+        use spate_core::deser::BytesPassthrough;
+        use spate_core::pipeline::{ExitState, Pipeline, RuntimeOptions};
+        use spate_core::record::PartitionId;
+        use spate_core::source::LaneId;
+
+        let sink = unreachable_sink(", misplaced_partition_timeout: 30s");
+        stick(&sink.endpoints[0][0]);
+        let name = spate_test::unique_name("kafka-sink-stuck");
+        let config = PipelineConfig::from_str(&format!(
+            "pipeline: {{ name: {name}, threads: 1, io_threads: 1 }}\n\
+             admin: {{ listen: none }}\nmetrics: {{ exporter: none }}\n\
+             source: {{ scripted: {{}} }}\nsink: {{ kafka: {{}} }}\n\
+             checkpoint: {{ interval: 100ms, drain_timeout: 10s }}\n"
+        ))
+        .expect("config");
+        let (source, script) = spate_test::scripted_source();
+        let encoder = sink.encoder(BytesPassthrough);
+        let runtime = spate_test::passthrough_runtime(
+            Pipeline::from_config(config).expect("builder"),
+            source,
+            sink,
+            encoder,
+            RuntimeOptions::default(),
+        );
+        let run = spate_test::PipelineRun::spawn(move || runtime.run());
+        let partition = PartitionId(0);
+        script.assign_lanes(&[(LaneId(0), partition)]);
+        script.push(partition, None, b"unwritten");
+
+        let report = run
+            .wait_exit(spate_test::HANG)
+            .expect("the check ends the run")
+            .expect("the run starts");
+        let ExitState::Failed(reason) = &report.state else {
+            panic!("the run must fail: {report:?}");
+        };
+        assert!(
+            reason.to_string().contains(
+                "partition 0 of \"orders\" has been written through broker 1, which does not \
+                 lead it (broker 2 does), for 31s"
+            ),
+            "{reason}"
+        );
+        assert_eq!(script.last_committed(partition), None);
+        assert_eq!(report.final_watermarks, []);
+    }
+
+    /// A partition stuck on a seeded S3 run fails the run, and the unit that
+    /// the sink did not write stays unsettled in its feed.
+    #[test]
+    fn a_stuck_partition_on_a_seeded_run_leaves_the_unit_unsettled() {
+        use spate_core::deser::BytesPassthrough;
+        use spate_core::feed::memory::MemoryFeed;
+        use spate_core::pipeline::{ExitState, Pipeline, RuntimeOptions};
+        use spate_json::JsonFormat;
+        use spate_object_store::s3::S3Source;
+        use spate_test_s3_feed as s3;
+
+        let sink = unreachable_sink(", misplaced_partition_timeout: 30s");
+        stick(&sink.endpoints[0][0]);
+        let dir = tempfile::tempdir().expect("dir");
+        let data = s3::data_dir(&dir);
+        let unit = s3::stage(&data, "a.ndjson", &s3::recs("a", 5));
+        let feed = MemoryFeed::new();
+        s3::publish(&feed, unit.clone());
+        let mut config = PipelineConfig::from_str(&s3::pipeline_yaml(
+            &s3::file_source(&data, ""),
+            "feed: { memory: {} }\n",
+            "{ interval: 100ms, drain_timeout: 10s }",
+        ))
+        .expect("config");
+        config.pipeline.name = spate_test::unique_name("kafka-sink-stuck-seeded");
+        let pipeline = Pipeline::from_config(config)
+            .expect("builder")
+            .with_seeded_feed(Arc::new(feed.clone()));
+        let source = S3Source::from_component_config(
+            &pipeline.config().source,
+            &pipeline.io_handle(),
+            || JsonFormat::default().framer_factory(1 << 20)(),
+        )
+        .expect("source");
+        let encoder = sink.encoder(BytesPassthrough);
+        let runtime = spate_test::passthrough_runtime(
+            pipeline,
+            source,
+            sink,
+            encoder,
+            RuntimeOptions::default(),
+        );
+        let report = spate_test::PipelineRun::spawn(move || runtime.run())
+            .wait_exit(spate_test::HANG)
+            .expect("the check ends the run")
+            .expect("the run starts");
+        let ExitState::Failed(reason) = &report.state else {
+            panic!("the run must fail: {report:?}");
+        };
+        assert!(reason.to_string().contains("does not lead it"), "{reason}");
+        assert_eq!(feed.unsettled(), [unit]);
+        assert_eq!(feed.dead_letters(), []);
+        assert_eq!(feed.counts().acknowledged, 0);
     }
 }

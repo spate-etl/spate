@@ -62,7 +62,7 @@ pub struct SinkParts<W: ShardWriter> {
     /// their own client set. Sharing the writer's connections would report the insert
     /// path healthy because probing keeps it warm.
     pub probe: Option<SinkProbeFn>,
-    /// Optional check that what the sink read from its remote still holds.
+    /// Optional check that the sink can still write correctly without a restart.
     /// See [`SinkCheckFn`] for what each answer does.
     pub check: Option<SinkCheckFn>,
     /// Optional [`FrameCodec`](crate::sink::FrameCodec), run on each chunk
@@ -106,7 +106,8 @@ impl<W: ShardWriter> SinkParts<W> {
         self
     }
 
-    /// Attach a check that what the sink read from its remote still holds.
+    /// Attach a check that the sink can still write correctly without a
+    /// restart. See [`SinkParts::check`].
     #[must_use]
     pub fn with_check(mut self, check: SinkCheckFn) -> Self {
         self.check = Some(check);

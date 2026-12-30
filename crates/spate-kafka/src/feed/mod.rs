@@ -1070,13 +1070,12 @@ fn producer_parts(
     attempt_partitions: NonZeroU32,
     clock: SyncClock,
 ) -> Result<(Arc<Core>, Producer), ConnectError> {
-    if config.statistics_interval.is_zero() && !config.misplaced_partition_timeout.is_zero() {
-        tracing::warn!(
-            topic = %config.topic,
-            "statistics disabled (statistics_interval: 0s): misplaced_partition_timeout is off, \
-             and the feed does not report a partition left on a broker that does not lead it"
-        );
-    }
+    crate::misplaced::warn_when_off(
+        "the feed",
+        &config.topic,
+        config.statistics_interval,
+        config.misplaced_partition_timeout,
+    );
     let openssl_env = crate::security::openssl_env_overrides();
     let core = Arc::new(Core::new(config, attempt_partitions, clock));
     let producer = config

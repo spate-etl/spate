@@ -1,5 +1,6 @@
 //! Producer context: the delivery-report → batch-countdown bridge, and the
-//! latest rejection by a broker.
+//! latest rejection by a broker. It also follows whether librdkafka left a
+//! partition on a broker that does not lead it.
 //!
 //! The framework acks a batch when [`write_batch`] returns `Ok`, so the
 //! writer must not return until every message of the batch has a confirmed
@@ -19,6 +20,7 @@
 //! [`write_batch`]: spate_core::sink::ShardWriter::write_batch
 
 use crate::client::{Hooks, ProducerHooks, SpateContext, log_error};
+use crate::misplaced::{LeaderWatch, WRITES_TIME_OUT, WRITTEN};
 use crate::sink::metrics::KafkaProducerStatsMetrics;
 use rdkafka::error::{KafkaError, RDKafkaErrorCode};
 use rdkafka::message::DeliveryResult;
@@ -98,20 +100,67 @@ impl BatchInflight {
     }
 }
 
+/// Why the sink's producer cannot write to a partition, while its latest
+/// statistics snapshot shows one stuck off its leader. The producer's hooks
+/// write it and the sink's check reads it.
+pub(crate) type StuckSlot = Arc<Mutex<Option<String>>>;
+
+/// Follows the partitions of the sink's topic across the main producer's
+/// statistics snapshots, and keeps the verdict in a [`StuckSlot`].
+#[derive(Debug)]
+pub(crate) struct LeaderCheck {
+    topic: String,
+    /// Locked because the poll thread and a flush can each serve a snapshot.
+    watch: Mutex<LeaderWatch>,
+    stuck: StuckSlot,
+}
+
+impl LeaderCheck {
+    /// A check that fills `stuck` once a partition of `topic` has been off its
+    /// leader for longer than `limit`.
+    pub(crate) fn new(topic: String, limit: Duration, stuck: StuckSlot) -> Self {
+        LeaderCheck {
+            topic,
+            watch: Mutex::new(LeaderWatch::new(limit)),
+            stuck,
+        }
+    }
+
+    /// Replace the verdict with what `statistics` shows. Every partition
+    /// counts, written to or not, because the next write to a stuck one cannot
+    /// succeed.
+    fn read(&self, statistics: &Statistics) {
+        let stuck =
+            self.watch
+                .lock()
+                .expect("leader watch lock")
+                .check(statistics, &self.topic, |_| true);
+        let reason = stuck.map(|stuck| {
+            let what = stuck.describe(&self.topic, WRITTEN);
+            format!("the sink's producer: {what}, so {WRITES_TIME_OUT}")
+        });
+        *self.stuck.lock().expect("stuck slot lock") = reason;
+    }
+}
+
 /// The context the sink's producers, and the client the feed's startup
 /// checks read metadata through, run under.
 pub(crate) type SinkContext = SpateContext<SinkHooks>;
 
 /// Hooks for the sink's producers and the feed's metadata reader:
 /// translates delivery reports into batch countdowns, publishes statistics
-/// snapshots through the slot shared with the writer, and records the latest
-/// rejection by a broker.
+/// snapshots through the slot shared with the writer, checks them for a
+/// partition stuck off its leader, and records the latest rejection by a
+/// broker.
 #[derive(Debug)]
 pub(crate) struct SinkHooks {
     /// Filled by the writer's `attach_metrics` (main producer only, and
     /// only when statistics are enabled); the `stats` callback publishes
     /// through it from the producer's poll thread.
     stats: Arc<Mutex<Option<KafkaProducerStatsMetrics>>>,
+    /// `None` on a client that is not the main producer, and while the check
+    /// is off.
+    leaders: Option<LeaderCheck>,
     /// When the latest SASL or TLS rejection arrived, on `clock`, and its
     /// text cut to [`REPLY_TEXT_MAX_CHARS`].
     rejection: Mutex<Option<(Instant, String)>>,
@@ -120,13 +169,16 @@ pub(crate) struct SinkHooks {
 }
 
 impl SinkHooks {
-    /// The main producer's hooks, sharing the writer's statistics slot.
+    /// The main producer's hooks, sharing the writer's statistics slot, with
+    /// `leaders` to check each snapshot when the check is on.
     pub(crate) fn new(
         stats: Arc<Mutex<Option<KafkaProducerStatsMetrics>>>,
+        leaders: Option<LeaderCheck>,
         clock: SyncClock,
     ) -> Self {
         SinkHooks {
             stats,
+            leaders,
             rejection: Mutex::new(None),
             clock,
         }
@@ -136,7 +188,7 @@ impl SinkHooks {
     /// role sets no statistics interval), so they publish nothing, and the
     /// sink's statistics describe its main producer alone.
     pub(crate) fn detached(clock: SyncClock) -> Self {
-        SinkHooks::new(Arc::new(Mutex::new(None)), clock)
+        SinkHooks::new(Arc::new(Mutex::new(None)), None, clock)
     }
 
     /// Record an error callback's `text`, cut to [`REPLY_TEXT_MAX_CHARS`], as
@@ -173,6 +225,9 @@ impl Hooks for SinkHooks {
         if let Some(metrics) = self.stats.lock().expect("stats slot lock").as_mut() {
             metrics.update(&statistics);
         }
+        if let Some(leaders) = &self.leaders {
+            leaders.read(&statistics);
+        }
     }
 
     fn error(&self, error: rdkafka::error::KafkaError, reason: &str, instance: Option<usize>) {
@@ -202,6 +257,7 @@ impl ProducerHooks for SinkHooks {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::misplaced::testing::{secs, snapshot};
     use crate::testutil::raw::{Raw as _, raw_config};
     use futures_util::FutureExt as _;
     use rdkafka::client::ClientContext;
@@ -217,6 +273,89 @@ pub(crate) mod tests {
         let clock = TestClock::frozen();
         let ctx = SinkHooks::detached(SyncClock::new(Arc::clone(&clock) as _));
         (ctx, clock)
+    }
+
+    /// The main producer's hooks for the topic `orders` with a limit of 60 s,
+    /// the metrics slot they publish through and the slot of their verdict.
+    fn checked() -> (
+        SinkHooks,
+        Arc<Mutex<Option<KafkaProducerStatsMetrics>>>,
+        StuckSlot,
+    ) {
+        let metrics = Arc::new(Mutex::new(None));
+        let stuck = StuckSlot::default();
+        let leaders = LeaderCheck::new("orders".into(), Duration::from_mins(1), Arc::clone(&stuck));
+        let hooks = SinkHooks::new(Arc::clone(&metrics), Some(leaders), SyncClock::system());
+        (hooks, metrics, stuck)
+    }
+
+    /// Pins the text of the verdict, that it needs no metrics attached, and
+    /// that only the sink's own topic is judged.
+    #[test]
+    fn a_partition_stuck_off_its_leader_fills_the_slot() {
+        let (hooks, _metrics, stuck) = checked();
+        for at in [0, 30, 61] {
+            hooks.stats(snapshot("other", secs(at), &[(3, 1, 2)]));
+        }
+        assert_eq!(*stuck.lock().unwrap(), None, "another topic");
+        for at in [100, 130] {
+            hooks.stats(snapshot("orders", secs(at), &[(3, 1, 2)]));
+            assert_eq!(*stuck.lock().unwrap(), None, "at {at}s");
+        }
+        hooks.stats(snapshot("orders", secs(161), &[(3, 1, 2)]));
+        assert_eq!(
+            stuck.lock().unwrap().as_deref(),
+            Some(
+                "the sink's producer: partition 3 of \"orders\" has been written through broker \
+                 1, which does not lead it (broker 2 does), for 61s across 3 statistics \
+                 snapshots; the client does not move it back, so writes to the partition time \
+                 out, and a restart connects again"
+            )
+        );
+    }
+
+    /// Pins that the slot follows the latest snapshot, so a partition back on
+    /// its leader clears it.
+    #[test]
+    fn a_partition_back_on_its_leader_clears_the_slot() {
+        let (hooks, _metrics, stuck) = checked();
+        for at in [0, 30, 61] {
+            hooks.stats(snapshot("orders", secs(at), &[(0, 1, 2)]));
+        }
+        assert!(stuck.lock().unwrap().is_some());
+        hooks.stats(snapshot("orders", secs(66), &[(0, 2, 2)]));
+        assert_eq!(*stuck.lock().unwrap(), None);
+    }
+
+    /// Pins that the snapshot that fills the slot also reaches the metrics.
+    #[test]
+    fn a_snapshot_of_a_stuck_partition_still_updates_the_metrics() {
+        use crate::testutil::meter::runtime_meter;
+        use spate_core::metrics::MetricRole;
+
+        let rendered = spate_test::render_metrics(|| {
+            let (hooks, metrics, stuck) = checked();
+            *metrics.lock().unwrap() = Some(KafkaProducerStatsMetrics::new(runtime_meter(
+                MetricRole::Sink,
+                "stuck",
+                "orders_out",
+            )));
+            for at in [0, 30, 61] {
+                let mut statistics = snapshot("orders", secs(at), &[(0, 1, 2)]);
+                statistics.msg_cnt = u64::try_from(at).unwrap();
+                hooks.stats(statistics);
+            }
+            assert!(stuck.lock().unwrap().is_some());
+        });
+        assert_eq!(
+            spate_test::metric_value(
+                &rendered,
+                "spate_kafka_sink_produce_queue_messages",
+                &[("pipeline", "stuck")]
+            ),
+            Some(61.0),
+            "{rendered}"
+        );
     }
 
     #[tokio::test]

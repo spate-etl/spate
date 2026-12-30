@@ -138,8 +138,9 @@ pub struct AvroFormatConfig {
     /// `path` to its file. Mode `single_object` refuses it. See
     /// [Schema changes](https://spate.kainth.dev/docs/user/connectors/formats/avro#schema-changes).
     pub reader_schema: Option<AvroSchemaSection>,
-    /// Subjects to fetch the newest schema of at startup. The first records
-    /// then do not wait for the registry. Only mode `confluent` takes it.
+    /// Subjects to fetch the newest schema of at startup. A record that arrives
+    /// after the fetch and uses that schema does not wait for the registry.
+    /// Only mode `confluent` takes it.
     pub prewarm_subjects: Vec<String>,
     /// How long the format remembers that the registry cannot supply a schema,
     /// before it asks again. The minimum is `100ms`.

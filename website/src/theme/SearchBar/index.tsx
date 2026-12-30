@@ -66,7 +66,9 @@ export default function AccessibleSearchBar(props: React.ComponentProps<typeof S
       arrowKey = event.key === 'ArrowDown' || event.key === 'ArrowUp';
       const link = allResults();
       if (link?.getAttribute('aria-selected') !== 'true') return;
-      if (event.key === 'Enter' || (event.key === 'Tab' && !event.shiftKey)) link.click();
+      // Safari moves through links with Option+Tab.
+      const plainTab = event.key === 'Tab' && !(event.shiftKey || event.altKey);
+      if (event.key === 'Enter' || plainTab) link.click();
     };
     const onKeyDown = () => {
       arrowKey = false;

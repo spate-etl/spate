@@ -129,16 +129,20 @@ test.describe('search from the keyboard', () => {
     });
   }
 
-  test('Shift+Tab leaves the search with "See all results" selected', async ({page, colorMode}) => {
-    await gotoRoute(page, 'kafkaSource', colorMode);
-    const url = page.url();
-    const input = await searchHeader(page, 'offset');
-    await input.press('ArrowUp');
-    await input.press('Shift+Tab');
-    await expect(input).not.toBeFocused();
-    await expect(allResults(page)).toHaveCount(0);
-    expect(page.url()).toBe(url);
-  });
+  for (const key of ['Shift+Tab', 'Alt+Tab']) {
+    test(`${key} does not open "See all results" when it is selected`, async ({page, colorMode}) => {
+      await gotoRoute(page, 'kafkaSource', colorMode);
+      const url = page.url();
+      const input = await searchHeader(page, 'offset');
+      await input.press('ArrowUp');
+      await input.press(key);
+      // Firefox leaves the focus in the box on Alt+Tab. Escape closes the list there.
+      if (key === 'Alt+Tab') await input.press('Escape');
+      await expect(input).not.toBeFocused();
+      await expect(allResults(page)).toHaveCount(0);
+      expect(page.url()).toBe(url);
+    });
+  }
 
   test('the mouse leaving a result selects nothing', async ({page, colorMode}) => {
     await gotoRoute(page, 'kafkaSource', colorMode);

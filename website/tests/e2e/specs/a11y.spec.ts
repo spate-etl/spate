@@ -3,6 +3,7 @@ import type {ColorMode} from '../fixtures';
 import {expectNoAxeViolations} from '../helpers/axe';
 import {gotoRoute} from '../helpers/navigate';
 import {VIEWPORTS} from '../helpers/routes';
+import {searchHeader} from '../helpers/search';
 
 const MODES: ColorMode[] = ['light', 'dark'];
 
@@ -83,4 +84,30 @@ for (const colorMode of MODES) {
       await expectNoAxeViolations(page, testInfo);
     });
   });
+}
+
+/**
+ * Sweeps the header with its search open. The results lie over the page, and
+ * axe would measure the part of a link they leave uncovered, so the scan stops
+ * at the header.
+ */
+for (const colorMode of MODES) {
+  for (const viewport of ['desktop', 'phone'] as const) {
+    test.describe(`open search, ${viewport}, color mode: ${colorMode}`, () => {
+      test.use({colorMode, viewport: VIEWPORTS[viewport]});
+
+      // Regression for #3095.
+      test('results have no WCAG violations', async ({page}, testInfo) => {
+        await gotoRoute(page, 'kafkaSource', colorMode);
+        await searchHeader(page, 'offset');
+        await expectNoAxeViolations(page, testInfo, {include: '.navbar'});
+      });
+
+      test('"No results" has no WCAG violations', async ({page}, testInfo) => {
+        await gotoRoute(page, 'kafkaSource', colorMode);
+        await searchHeader(page, 'zzqqxx', 'none');
+        await expectNoAxeViolations(page, testInfo, {include: '.navbar'});
+      });
+    });
+  }
 }

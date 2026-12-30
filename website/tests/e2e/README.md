@@ -33,8 +33,11 @@ Reusable page logic belongs under `helpers/`, not inline in a spec:
 - `helpers/text.ts` — `setBrowserText()`, which sets the browser's own text
   size. Only Chromium supports it, so a test that calls it is skipped on
   Firefox and WebKit.
+- `helpers/search.ts` — `searchHeader()`, which types a query in the header
+  search and waits for its results or for "No results".
 - `helpers/axe.ts` — `expectNoAxeViolations()` for an accessibility
-  assertion, scoped to the WCAG tags the CI gate blocks on.
+  assertion, scoped to the WCAG tags the CI gate blocks on. Its `include`
+  option limits the scan to one part of the page.
 
 ## Colour mode
 

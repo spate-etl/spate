@@ -221,7 +221,7 @@ jobs:
             what="The setup step failed on beta, on the [weekly run]($RUN_URL). $why"
             logs=()
           else
-            what="\`$(command_of "$first")\` failed on beta, on the [weekly run]($RUN_URL).${why:+ $why} Output that ends with no error means the gate was cut at its time limit."
+            what="\`$(command_of "$first")\` failed on beta, on the [weekly run]($RUN_URL).${why:+ $why} Output that ends with no error, or that holds \`Cancelling due to signal\`, means the gate was cut at its time limit."
             logs=(--answer-file logs="$log")
           fi
           where=$'Build, CI, or the examples\n\nThe `Build and test on beta` job of the weekly scheduled run.'

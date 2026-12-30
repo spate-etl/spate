@@ -65,8 +65,21 @@ export default function AccessibleSearchBar(props: React.ComponentProps<typeof S
     // step that selects nothing. That step selects "See all results" instead.
     // The mouse leaving a result removes the selection too, and is left alone.
     let arrowKey = false;
+    // An arrow key can scroll another result under a mouse that is not moving.
+    // The browser reports that as the mouse entering the result, and the plugin
+    // would select it. Those events are stopped until the mouse or its wheel moves.
+    let mouseAt = '';
+    let keyedAt: string | null = null;
+    const onMouse = (event: MouseEvent) => {
+      mouseAt = `${event.screenX},${event.screenY}`;
+      if (mouseAt === keyedAt) event.stopPropagation();
+    };
+    const onWheel = () => {
+      keyedAt = null;
+    };
     const onKeyDownCapture = (event: KeyboardEvent) => {
       arrowKey = event.key === 'ArrowDown' || event.key === 'ArrowUp';
+      if (arrowKey) keyedAt = mouseAt;
       const link = allResults();
       if (link?.getAttribute('aria-selected') !== 'true') return;
       // Safari moves through links with Option+Tab.
@@ -101,6 +114,8 @@ export default function AccessibleSearchBar(props: React.ComponentProps<typeof S
 
     view.addEventListener('resize', onViewResize);
     el.addEventListener('autocomplete:updated', onUpdated);
+    for (const type of ['mousemove', 'mouseover', 'mouseout'] as const) el.addEventListener(type, onMouse, true);
+    el.addEventListener('wheel', onWheel, {passive: true});
     el.addEventListener('mousedown', onMouseDown);
     el.addEventListener('keydown', onKeyDownCapture, true);
     el.addEventListener('keydown', onKeyDown);
@@ -110,6 +125,8 @@ export default function AccessibleSearchBar(props: React.ComponentProps<typeof S
       observer.disconnect();
       view.removeEventListener('resize', onViewResize);
       el.removeEventListener('autocomplete:updated', onUpdated);
+      for (const type of ['mousemove', 'mouseover', 'mouseout'] as const) el.removeEventListener(type, onMouse, true);
+      el.removeEventListener('wheel', onWheel);
       el.removeEventListener('mousedown', onMouseDown);
       el.removeEventListener('keydown', onKeyDownCapture, true);
       el.removeEventListener('keydown', onKeyDown);

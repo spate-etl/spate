@@ -349,6 +349,64 @@ test.describe('search results: height', () => {
     });
   }
 
+  test('the arrow keys go through the results in order under a mouse that is not moving', async ({page, colorMode}) => {
+    await page.setViewportSize({width: 844, height: 390});
+    await gotoRoute(page, 'kafkaSource', colorMode);
+    const input = await searchHeader(page, 'offset');
+    const box = (await panel(page).boundingBox())!;
+    const mouse = {x: box.x + 150, y: box.y + box.height / 2};
+    const under = () => page.evaluate(({x, y}) => document.elementFromPoint(x, y)!.closest('[role="option"]')?.id, mouse);
+    const selected = async () => (await selection(page)).selected;
+    await page.mouse.move(mouse.x, mouse.y);
+    await expect.poll(selected).not.toEqual([0]);
+    const [start] = await selected();
+
+    const count = await options(page).count();
+    let entered = 0;
+    for (let i = 1; i <= count; i++) {
+      const before = await under();
+      await page.evaluate(() => {
+        const seen = new Promise((resolve) => window.addEventListener('mouseover', resolve, {capture: true, once: true}));
+        Object.assign(window, {seen});
+      });
+      await input.press('ArrowDown');
+      if ((await under()) !== before) {
+        entered += 1;
+        // The plugin selects what the mouse enters in a later task.
+        await page.evaluate(async () => {
+          await (window as unknown as {seen: Promise<unknown>}).seen;
+          await new Promise((resolve) => setTimeout(resolve));
+        });
+      }
+      expect(await selected(), `ArrowDown ${i}`).toEqual([(start + i) % count]);
+    }
+    expect(entered, 'a result moved under the mouse').toBeGreaterThan(0);
+
+    // The mouse selects again once its wheel turns or it moves.
+    const isUnder = (y: number) =>
+      page.evaluate(({x, y}) => document.elementFromPoint(x, y)!.closest('[role="option"]')?.getAttribute('aria-selected') === 'true', {x: mouse.x, y});
+    await page.mouse.wheel(0, 3000);
+    await expect.poll(async () => (await scrollRoom(page)).down).toBeLessThan(6);
+    await expect.poll(() => isUnder(mouse.y)).toBe(true);
+    await input.press('ArrowUp');
+    await page.mouse.move(mouse.x, mouse.y + 60);
+    await expect.poll(() => isUnder(mouse.y + 60)).toBe(true);
+  });
+
+  test('a key that is not an arrow leaves the results where the wheel put them', async ({page, colorMode}) => {
+    await page.setViewportSize({width: 844, height: 390});
+    await gotoRoute(page, 'kafkaSource', colorMode);
+    const input = await searchHeader(page, 'offset');
+    // The mouse is in the space round the results, so the first one stays selected.
+    const {x, y} = (await panel(page).boundingBox())!;
+    await page.mouse.move(x + 4, y + 40);
+    await page.mouse.wheel(0, 3000);
+    await expect.poll(async () => (await scrollRoom(page)).down).toBeLessThan(6);
+    expect((await selection(page)).selected).toEqual([0]);
+    await input.press('Shift');
+    expect((await scrollRoom(page)).down).toBeLessThan(6);
+  });
+
   test('the results end above the keyboard of a phone', async ({page, colorMode}) => {
     await page.setViewportSize({width: 390, height: 844});
     await gotoRoute(page, 'kafkaSource', colorMode);

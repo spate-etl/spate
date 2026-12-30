@@ -390,7 +390,7 @@ pub(crate) fn failed_load<'a>(e: &'a (dyn Error + 'static)) -> Option<&'a (dyn E
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_stub::{ScriptedCredentials, keys, test_wall};
+    use crate::test_stub::{ScriptedCredentials, in_process, keys, test_wall};
     use spate_core::clock::tokio::{Stopwatch, SystemClock};
     use spate_core::error::{REPLY_TEXT_MAX_CHARS, chain};
     use std::time::UNIX_EPOCH;
@@ -402,7 +402,11 @@ mod tests {
     /// which the SDK's own `Debug` prints.
     #[tokio::test]
     async fn an_assumed_role_prints_no_external_id() {
+        // The SDK's default client loads the machine's trust store, and panics
+        // when that yields nothing.
+        let http = in_process(|_| panic!("the test sends no request"));
         let sdk = aws_config::defaults(crate::client::behavior_version())
+            .http_client(http)
             .region(aws_config::Region::new("eu-west-2"))
             .credentials_provider(SharedCredentialsProvider::new(keys(None)))
             .load()

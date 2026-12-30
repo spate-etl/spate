@@ -285,6 +285,12 @@ impl TimeSource for TestWall {
     }
 }
 
+/// A system trust store of one test CA. A client built over it does not read
+/// the machine's store, which can fail to load on a busy macOS machine.
+pub(crate) fn system_roots() -> spate_core::tls::SystemRoots {
+    spate_core::tls::SystemRoots::from_certs(vec![spate_test_support::TestCa::new("system").der()])
+}
+
 /// An [`SdkQueue`] over `http` that loads through `credentials`, at
 /// `visibility`, on [`test_wall`].
 pub(crate) async fn queue_with(
@@ -299,12 +305,13 @@ pub(crate) async fn queue_with(
     store.region = Some("eu-west-2".to_owned());
     store.endpoint = Some(endpoint.to_owned());
     let step = std::sync::Mutex::new("starting");
-    let mut queue = crate::client::sdk_queue(
+    let mut queue = crate::client::sdk_queue_with(
         &config,
         &store,
         &spate_core::config::SectionPath::unplaced("sqs"),
         Some(credentials.clone()),
         &step,
+        system_roots,
     )
     .await
     .unwrap();

@@ -2200,14 +2200,18 @@ fn outcomes(ids: &[String], failed: &[&str], other: &str) -> String {
     format!("{{{}}}", steps.join(", "))
 }
 
-/// The command a beta gate runs, read from its step.
-fn beta_command(steps: &[serde_yaml::Value], id: &str) -> String {
+/// The minutes a beta gate may run and the command it runs, read from its step.
+fn beta_gate(steps: &[serde_yaml::Value], id: &str) -> (u64, String) {
     let run = step_named(steps, id)["run"].as_str().unwrap();
     let tee = format!(" 2>&1 | tee \"$RUNNER_TEMP/{id}.log\" || rc=$?");
-    run.lines()
+    let line = run
+        .lines()
         .find_map(|line| line.trim().strip_suffix(tee.as_str()))
-        .unwrap_or_else(|| panic!("{id} writes no {id}.log: {run}"))
-        .to_owned()
+        .unwrap_or_else(|| panic!("{id} writes no {id}.log: {run}"));
+    line.strip_prefix("timeout --kill-after=30s ")
+        .and_then(|rest| rest.split_once("m "))
+        .and_then(|(minutes, command)| Some((minutes.parse().ok()?, command.to_owned())))
+        .unwrap_or_else(|| panic!("{id} runs under no limit: {line}"))
 }
 
 /// The issue about a beta failure takes its title, its command and its log
@@ -2236,7 +2240,7 @@ fn the_beta_issue_reports_the_outcome_of_every_step() {
     let list = |gates: &[&str]| -> String {
         let named: Vec<String> = gates
             .iter()
-            .map(|id| format!("`{}`", beta_command(steps, id)))
+            .map(|id| format!("`{}`", beta_gate(steps, id).1))
             .collect();
         named.join(", ")
     };
@@ -2290,7 +2294,7 @@ fn the_beta_issue_reports_the_outcome_of_every_step() {
                 assert!(!text.contains("Neither passed"), "{name} {file}: {text}");
             }
             let text = beta.read("body.md");
-            let failure = format!("`{}` failed on beta", beta_command(steps, gate));
+            let failure = format!("`{}` failed on beta", beta_gate(steps, gate).1);
             assert!(text.contains(&failure), "{name}: {text}");
         }
     }
@@ -2364,7 +2368,6 @@ fn every_beta_gate_reaches_the_issue_and_the_verdict() {
         .collect();
     assert_eq!(gates, BETA_GATES);
     for id in gates {
-        beta_command(steps, id);
         let run = step_named(steps, id)["run"].as_str().unwrap();
         // Without these the step reports `tee`'s status.
         assert!(run.starts_with("set -o pipefail\n"), "{id}: {run}");
@@ -2399,21 +2402,28 @@ fn every_beta_gate_reaches_the_issue_and_the_verdict() {
     );
 }
 
-/// Every gate of the beta job can run to its own limit and still leave the job
-/// time to set up and to file the issue.
+/// Every gate of the beta job can run to its own limit, and the script that
+/// writes the issue to its own, inside the job's. `timeout` holds a gate's
+/// limit, since the runner's own stops the shell and leaves cargo holding the
+/// build lock.
 #[test]
 fn the_beta_gates_limits_fit_in_the_job() {
     let weekly = yaml(&read_workflow("weekly.yml"));
     let job = &weekly["jobs"]["beta"];
+    let steps = steps(job);
+    // A gate that ignores the first signal is killed 30 seconds later.
     let gates: u64 = BETA_GATES
         .into_iter()
-        .map(|id| {
-            step_named(steps(job), id)["timeout-minutes"]
-                .as_u64()
-                .unwrap_or_else(|| panic!("{id} has no limit"))
-        })
+        .map(|id| beta_gate(steps, id).0 + 1)
         .sum();
-    assert_step_inside_job(gates + 10, job["timeout-minutes"].as_u64().unwrap());
+    let body = step_named(steps, "Write the issue body")["timeout-minutes"]
+        .as_u64()
+        .expect("the issue body has a limit");
+    let setup = 10;
+    assert_step_inside_job(
+        setup + gates + body,
+        job["timeout-minutes"].as_u64().unwrap(),
+    );
 }
 
 /// The macOS lane runs the arm64 lane's workspace suite on its own runner,

@@ -22,10 +22,10 @@ jobs:
     name: Build and test on beta
     runs-on: ubuntu-latest
     # Uncached, so the steps build from cold, librdkafka and OpenSSL included.
-    # A job cut here ends `cancelled` and files nothing, where a step cut at its
-    # own limit ends `failure` and files. `ci_changes.rs` checks that the steps'
-    # limits fit in this one.
-    timeout-minutes: 180
+    # A job cut here ends `cancelled` and files nothing, where a gate cut at its
+    # own limit fails and is filed. `ci_changes.rs` checks that the gates' limits
+    # fit in this one.
+    timeout-minutes: 200
     # Every other Rust job takes whatever `stable` resolves to on the day, so a
     # toolchain regression reaches `main` and every open pull request in the
     # same hour. Beta is that release about six weeks early. Beta publishes
@@ -48,88 +48,80 @@ jobs:
 
       # Every gate runs whatever the others do, so one report covers them all.
       # The first that failed, in this order, gives the issue its title and log.
+      # `timeout` stops every process of a gate it cuts. `timeout-minutes` stops
+      # the shell alone, and a cargo left behind holds the build lock.
       - id: clippy
-        timeout-minutes: 15
         run: |
           set -o pipefail
           rc=0
-          cargo xtask clippy 2>&1 | tee "$RUNNER_TEMP/clippy.log" || rc=$?
+          timeout --kill-after=30s 15m cargo xtask clippy 2>&1 | tee "$RUNNER_TEMP/clippy.log" || rc=$?
           exit "$rc"
         continue-on-error: true
       - id: doc
-        timeout-minutes: 10
         run: |
           set -o pipefail
           rc=0
-          cargo xtask doc 2>&1 | tee "$RUNNER_TEMP/doc.log" || rc=$?
+          timeout --kill-after=30s 10m cargo xtask doc 2>&1 | tee "$RUNNER_TEMP/doc.log" || rc=$?
           exit "$rc"
         continue-on-error: true
       - id: test
-        timeout-minutes: 30
         run: |
           set -o pipefail
           rc=0
-          cargo xtask test 2>&1 | tee "$RUNNER_TEMP/test.log" || rc=$?
+          timeout --kill-after=30s 30m cargo xtask test 2>&1 | tee "$RUNNER_TEMP/test.log" || rc=$?
           exit "$rc"
         continue-on-error: true
       - id: doctest
-        timeout-minutes: 15
         run: |
           set -o pipefail
           rc=0
-          cargo xtask doctest 2>&1 | tee "$RUNNER_TEMP/doctest.log" || rc=$?
+          timeout --kill-after=30s 15m cargo xtask doctest 2>&1 | tee "$RUNNER_TEMP/doctest.log" || rc=$?
           exit "$rc"
         continue-on-error: true
       - id: loom
-        timeout-minutes: 10
         run: |
           set -o pipefail
           rc=0
-          cargo xtask loom 2>&1 | tee "$RUNNER_TEMP/loom.log" || rc=$?
+          timeout --kill-after=30s 10m cargo xtask loom 2>&1 | tee "$RUNNER_TEMP/loom.log" || rc=$?
           exit "$rc"
         continue-on-error: true
       - id: alloc
-        timeout-minutes: 10
         run: |
           set -o pipefail
           rc=0
-          cargo test -p spate-core --release --test chain_alloc --locked 2>&1 | tee "$RUNNER_TEMP/alloc.log" || rc=$?
+          timeout --kill-after=30s 10m cargo test -p spate-core --release --test chain_alloc --locked 2>&1 | tee "$RUNNER_TEMP/alloc.log" || rc=$?
           exit "$rc"
         continue-on-error: true
       - id: hack-targets
-        timeout-minutes: 10
         run: |
           set -o pipefail
           rc=0
-          cargo xtask hack targets 2>&1 | tee "$RUNNER_TEMP/hack-targets.log" || rc=$?
+          timeout --kill-after=30s 10m cargo xtask hack targets 2>&1 | tee "$RUNNER_TEMP/hack-targets.log" || rc=$?
           exit "$rc"
         continue-on-error: true
       - id: hack-tests
-        timeout-minutes: 30
         run: |
           set -o pipefail
           rc=0
-          cargo xtask hack tests 2>&1 | tee "$RUNNER_TEMP/hack-tests.log" || rc=$?
+          timeout --kill-after=30s 30m cargo xtask hack tests 2>&1 | tee "$RUNNER_TEMP/hack-tests.log" || rc=$?
           exit "$rc"
         continue-on-error: true
       # After the other builds: it rewrites each Cargo.toml while it runs, and a
-      # run cut at its limit can leave them rewritten.
+      # run killed outright leaves them rewritten.
       - id: hack-features
-        timeout-minutes: 30
         run: |
           set -o pipefail
           rc=0
-          cargo xtask hack features 2>&1 | tee "$RUNNER_TEMP/hack-features.log" || rc=$?
+          timeout --kill-after=30s 30m cargo xtask hack features 2>&1 | tee "$RUNNER_TEMP/hack-features.log" || rc=$?
           exit "$rc"
         continue-on-error: true
       # Last: a format difference can stand until the release, and would take the
       # title from any gate after it.
       - id: fmt
-        timeout-minutes: 5
         run: |
           set -o pipefail
           rc=0
-          cargo xtask fmt --check 2>&1 | tee "$RUNNER_TEMP/fmt.log" || rc=$?
+          timeout --kill-after=30s 5m cargo xtask fmt --check 2>&1 | tee "$RUNNER_TEMP/fmt.log" || rc=$?
           exit "$rc"
         continue-on-error: true
 
@@ -137,6 +129,8 @@ jobs:
       # so the real result is in `outcome`.
       - name: Write the issue body
         id: body
+        # A beta that hangs on xtask itself would hold this step as well.
+        timeout-minutes: 10
         if: always() && contains(steps.*.outcome, 'failure')
         env:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -209,7 +203,7 @@ jobs:
             ;;
           hack-*)
             title='[bug] The feature matrix fails on the beta toolchain'
-            why='The other gates build with every feature on, so a failure in the matrix alone depends on the feature set.'
+            why='Clippy, rustdoc, the tests and the doctests build with every feature on, and the matrix builds the other feature sets.'
             ;;
           fmt)
             title='[bug] Formatting differs on the beta toolchain'
@@ -227,7 +221,7 @@ jobs:
             what="The setup step failed on beta, on the [weekly run]($RUN_URL). $why"
             logs=()
           else
-            what="\`$(command_of "$first")\` failed on beta, on the [weekly run]($RUN_URL).${why:+ $why} Output that ends with no error means the step was cut at its \`timeout-minutes\`."
+            what="\`$(command_of "$first")\` failed on beta, on the [weekly run]($RUN_URL).${why:+ $why} Output that ends with no error means the gate was cut at its time limit."
             logs=(--answer-file logs="$log")
           fi
           where=$'Build, CI, or the examples\n\nThe `Build and test on beta` job of the weekly scheduled run.'

@@ -7,7 +7,7 @@
 
 mod support;
 
-use spate_core::clock::{Clock as _, SystemClock};
+use spate_core::clock::{Clock as _, SystemClock, TestClock};
 use spate_core::metrics::MetricRole;
 use support::Raw as _;
 use support::meter::runtime_meter;
@@ -21,7 +21,7 @@ use spate_core::source::{
     PayloadBatch as _, Source, SourceCtx, SourceEvent, SourceLane, SourceMetricsCtx,
 };
 use spate_kafka::{KafkaSource, KafkaSourceConfig, KafkaStoreConfig};
-use spate_test::HANG;
+use spate_test::{HANG, LogCapture};
 use spate_test_kafka_read::{Take, read_kept};
 use spate_test_support::{
     Broker, CLUSTER_NODES, KafkaBroker, KafkaCluster, SingleBroker, docker_name,
@@ -92,6 +92,83 @@ fn real_broker_full_lifecycle() {
     );
 }
 
+/// Opens a source of `group` with the `rdkafka` properties `over`, a 30 s
+/// `startup_timeout` and a clock that moves only when the test moves it.
+fn open_frozen(brokers: &str, group: &str, over: &[(&str, &str)]) -> (KafkaSource, Arc<TestClock>) {
+    let mut cfg = config(group);
+    cfg.startup_timeout = Duration::from_secs(30);
+    for (key, value) in over {
+        cfg.rdkafka.insert((*key).to_owned(), (*value).to_owned());
+    }
+    let clock = TestClock::frozen();
+    let mut source = KafkaSource::new(cfg, KafkaStoreConfig::new(brokers))
+        .expect("the config validates")
+        .with_clock(Arc::clone(&clock) as _);
+    source
+        .open(SourceCtx::new(Checkpointer::new().handle()))
+        .expect("open");
+    (source, clock)
+}
+
+/// Polls `source` once, and returns the text of an error that the runtime retries.
+fn poll_once(
+    source: &mut KafkaSource,
+) -> Result<SourceEvent<<KafkaSource as Source>::Lane>, String> {
+    support::retryable(
+        "poll the source",
+        source.poll_events(Duration::from_millis(50)),
+    )
+}
+
+/// Waits until the group has taken the join of `joiner`. The group revokes the
+/// partition of `holder` only then. The holder is not polled again, so it does
+/// not give the partition up and the join stays open.
+fn wait_for_open_join(holder: &mut KafkaSource, joiner: &mut KafkaSource) {
+    spate_test::wait_until(HANG, "the holder's revocation", || {
+        let _ = poll_once(joiner);
+        matches!(poll_once(holder), Ok(SourceEvent::LanesRevoked { .. }))
+    });
+}
+
+/// Moves `clock` to 5 s before the `startup_timeout` of `source`, and returns the
+/// log line with what the group said about its join.
+fn answer_about_the_join(source: &mut KafkaSource, clock: &TestClock) -> String {
+    clock.advance(Duration::from_secs(25));
+    let capture = LogCapture::new();
+    let answer = || {
+        let mut lines = capture.lines().into_iter();
+        lines.find(|l| l.contains("asked the group whether it holds"))
+    };
+    capture.during(tracing::Level::DEBUG, || {
+        spate_test::wait_until(HANG, "the group's answer", || {
+            let _ = poll_once(source);
+            answer().is_some()
+        });
+    });
+    answer().expect("waited for it")
+}
+
+/// Moves `clock` past `startup_timeout`, and asserts that `joiner` waits on and
+/// gets the partition once `holder` leaves.
+fn assert_outlives_the_startup_timeout(
+    mut joiner: KafkaSource,
+    clock: &TestClock,
+    holder: KafkaSource,
+) {
+    let lines = spate_test::capture_logs(tracing::Level::WARN, || {
+        clock.advance(Duration::from_secs(31));
+        let _ = poll_once(&mut joiner);
+    });
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("the group has taken this source's join")),
+        "{lines:?}"
+    );
+    drop(holder);
+    assert_eq!(await_assignment(&mut joiner, HANG).len(), 1);
+}
+
 /// A source that joins while another member holds the partition outlives
 /// `startup_timeout`, and gets the partition once that member leaves.
 /// Regression for #3053.
@@ -102,56 +179,87 @@ fn a_join_behind_a_member_outlives_the_startup_timeout() {
     let brokers = kafka.bootstrap().to_owned();
     support::create_topic(&brokers, TOPIC, 1);
 
-    let held = Checkpointer::new();
-    let mut holder = KafkaSource::new(config("waiting-join"), KafkaStoreConfig::new(&brokers))
-        .expect("the config validates");
-    holder.open(SourceCtx::new(held.handle())).expect("open");
-    let lanes = await_assignment(&mut holder, HANG);
-    assert_eq!(lanes.len(), 1);
+    let (mut holder, _) = open_frozen(&brokers, "waiting-join", &[]);
+    assert_eq!(await_assignment(&mut holder, HANG).len(), 1);
+    let (mut joiner, clock) = open_frozen(&brokers, "waiting-join", &[]);
+    wait_for_open_join(&mut holder, &mut joiner);
 
-    let mut cfg = config("waiting-join");
-    cfg.startup_timeout = Duration::from_secs(30);
-    let clock = spate_core::clock::TestClock::frozen();
-    let cp = Checkpointer::new();
-    let mut joiner = KafkaSource::new(cfg, KafkaStoreConfig::new(&brokers))
-        .expect("the config validates")
-        .with_clock(Arc::clone(&clock) as _);
-    joiner.open(SourceCtx::new(cp.handle())).expect("open");
+    assert_outlives_the_startup_timeout(joiner, &clock, holder);
+}
 
-    // The group revokes the holder's partition only once it has taken the
-    // joiner's join. The holder is not polled again, so it does not give the
-    // partition up and the join stays open.
-    spate_test::wait_until(HANG, "the holder's revocation", || {
-        let _ = support::retryable(
-            "poll the joiner",
-            joiner.poll_events(Duration::from_millis(50)),
-        );
-        matches!(
-            support::retryable(
-                "poll the holder",
-                holder.poll_events(Duration::from_millis(50))
+/// A static member that is new to the group waits as any other member does, once
+/// the group says it holds the join. Regression for #3060.
+#[test]
+#[ignore = "requires Docker"]
+fn a_static_join_behind_a_member_outlives_the_startup_timeout() {
+    let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
+    let brokers = kafka.bootstrap().to_owned();
+    support::create_topic(&brokers, TOPIC, 1);
+
+    let (mut holder, _) = open_frozen(&brokers, "static-join", &[]);
+    assert_eq!(await_assignment(&mut holder, HANG).len(), 1);
+    let (mut joiner, clock) = open_frozen(&brokers, "static-join", &[("group.instance.id", "new")]);
+    wait_for_open_join(&mut holder, &mut joiner);
+
+    let answer = answer_about_the_join(&mut joiner, &clock);
+    assert!(answer.contains("answer=Held"), "{answer}");
+    assert_outlives_the_startup_timeout(joiner, &clock, holder);
+}
+
+/// A static member that the group refuses fails at `startup_timeout`. The group
+/// lists an earlier process under the same id in the first case, and is waiting
+/// for joins with another static member in the second.
+#[test]
+#[ignore = "requires Docker"]
+fn a_refused_static_join_fails_at_the_startup_timeout() {
+    let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
+    let brokers = kafka.bootstrap().to_owned();
+    support::create_topic(&brokers, TOPIC, 1);
+    let assert_refused = |group: &str, over: &[(&str, &str)]| {
+        let (mut refused, clock) = open_frozen(&brokers, group, over);
+        let answer = answer_about_the_join(&mut refused, &clock);
+        assert!(answer.contains("answer=NotHeld"), "{group}: {answer}");
+        clock.advance(Duration::from_secs(6));
+        match refused.poll_events(Duration::from_millis(50)) {
+            Err(e) => assert!(
+                e.reason().starts_with("no partition assignment within"),
+                "{group}: {e}"
             ),
-            Ok(SourceEvent::LanesRevoked { .. })
-        )
-    });
+            Ok(_) => panic!("{group}: expected the startup error"),
+        }
+    };
 
-    let lines = spate_test::capture_logs(tracing::Level::WARN, || {
-        clock.advance(Duration::from_secs(31));
-        let _ = support::retryable(
-            "poll the joiner",
-            joiner.poll_events(Duration::from_millis(50)),
-        );
-    });
-    assert!(
-        lines
-            .iter()
-            .any(|l| l.contains("the group has taken this source's join")),
-        "{lines:?}"
+    // A static member closes without leaving, so its entry stays.
+    let (mut earlier, _) = open_frozen(&brokers, "left-over", &[("group.instance.id", "same")]);
+    assert_eq!(await_assignment(&mut earlier, HANG).len(), 1);
+    drop(earlier);
+    // Below the brokers' `group.min.session.timeout.ms`.
+    assert_refused(
+        "left-over",
+        &[
+            ("group.instance.id", "same"),
+            ("session.timeout.ms", "1000"),
+            ("heartbeat.interval.ms", "300"),
+        ],
     );
 
-    drop(lanes);
-    drop(holder);
-    assert_eq!(await_assignment(&mut joiner, HANG).len(), 1);
+    let range = ("partition.assignment.strategy", "range");
+    let (mut holder, _) = open_frozen(&brokers, "rebalancing", &[range]);
+    assert_eq!(await_assignment(&mut holder, HANG).len(), 1);
+    let (mut waiting, _) = open_frozen(
+        &brokers,
+        "rebalancing",
+        &[range, ("group.instance.id", "waiting")],
+    );
+    wait_for_open_join(&mut holder, &mut waiting);
+    // The group has no assignor in common with this member.
+    assert_refused(
+        "rebalancing",
+        &[
+            ("group.instance.id", "refused"),
+            ("partition.assignment.strategy", "roundrobin"),
+        ],
+    );
 }
 
 /// End-to-end regression for the revocation drain-commit (finding: revoked

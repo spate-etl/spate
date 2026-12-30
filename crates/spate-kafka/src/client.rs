@@ -1005,10 +1005,8 @@ pub(crate) fn list_offset<C: ClientContext>(
     listed_offset(&read)
 }
 
-/// A commit sent by [`send_commit`], waiting for the group's answer on a queue of
-/// its own. Dropping it abandons the wait, and a commit left unanswered may still
-/// reach the broker, which checks its generation.
-pub(crate) struct PendingCommit<C: ConsumerContext + 'static> {
+/// A librdkafka queue that receives the answer to one request.
+struct ReplyQueue<C: ConsumerContext + 'static> {
     /// Keeps the client alive for the queue's whole life.
     _consumer: Arc<BaseConsumer<C>>,
     queue: *mut rdkafka::bindings::rd_kafka_queue_t,
@@ -1017,7 +1015,55 @@ pub(crate) struct PendingCommit<C: ConsumerContext + 'static> {
 // SAFETY: librdkafka's API may be called from any thread
 // (librdkafka INTRODUCTION.md, "Threads and callbacks"), and the queue
 // is owned by one value, used by one thread at a time.
-unsafe impl<C: ConsumerContext + 'static> Send for PendingCommit<C> {}
+unsafe impl<C: ConsumerContext + 'static> Send for ReplyQueue<C> {}
+
+impl<C: ConsumerContext + 'static> ReplyQueue<C> {
+    fn new(consumer: &Arc<BaseConsumer<C>>) -> Self {
+        // SAFETY: the client pointer is valid while `consumer` is borrowed, and
+        // the returned value keeps the client alive.
+        let queue =
+            unsafe { rdkafka::bindings::rd_kafka_queue_new(consumer.client().native_ptr()) };
+        Self {
+            _consumer: Arc::clone(consumer),
+            queue,
+        }
+    }
+
+    /// Waits up to `timeout` for an event and returns what `read` takes from it,
+    /// or `None` when none came. The event is valid only during `read`.
+    fn poll<T>(
+        &self,
+        timeout: Duration,
+        read: impl FnOnce(*mut rdkafka::bindings::rd_kafka_event_t) -> T,
+    ) -> Option<T> {
+        let timeout = i32::try_from(timeout.as_millis()).unwrap_or(i32::MAX);
+        // SAFETY: `queue` is valid until `drop`.
+        let event = unsafe { rdkafka::bindings::rd_kafka_queue_poll(self.queue, timeout) };
+        if event.is_null() {
+            return None;
+        }
+        let taken = read(event);
+        // SAFETY: the event is owned here, and nothing uses it after this.
+        unsafe { rdkafka::bindings::rd_kafka_event_destroy(event) };
+        Some(taken)
+    }
+}
+
+impl<C: ConsumerContext + 'static> Drop for ReplyQueue<C> {
+    fn drop(&mut self) {
+        // SAFETY: `queue` came from `rd_kafka_queue_new` on `consumer`, which is
+        // still alive, and nothing uses it after this. librdkafka drops a reply
+        // that arrives once the queue is gone.
+        unsafe { rdkafka::bindings::rd_kafka_queue_destroy(self.queue) };
+    }
+}
+
+/// A commit sent by [`send_commit`], waiting for the group's answer on a queue of
+/// its own. Dropping it abandons the wait, and a commit left unanswered may still
+/// reach the broker, which checks its generation.
+pub(crate) struct PendingCommit<C: ConsumerContext + 'static> {
+    reply: ReplyQueue<C>,
+}
 
 impl<C: ConsumerContext + 'static> PendingCommit<C> {
     /// Waits up to `timeout` for the group's answer.
@@ -1035,31 +1081,14 @@ impl<C: ConsumerContext + 'static> PendingCommit<C> {
     /// An answer is taken once, so a call after `Some` waits out `timeout`
     /// and returns `None`.
     pub(crate) fn poll(&self, timeout: Duration) -> Option<KafkaResult<()>> {
-        let timeout = i32::try_from(timeout.as_millis()).unwrap_or(i32::MAX);
-        // SAFETY: `queue` is valid until `drop`. The event is owned here and
-        // destroyed before the block ends.
-        let code = unsafe {
-            let event = rdkafka::bindings::rd_kafka_queue_poll(self.queue, timeout);
-            if event.is_null() {
-                return None;
-            }
-            let code = rdkafka::bindings::rd_kafka_event_error(event);
-            rdkafka::bindings::rd_kafka_event_destroy(event);
-            code
-        };
+        let code = self.reply.poll(timeout, |event| {
+            // SAFETY: `poll` passes a live event.
+            unsafe { rdkafka::bindings::rd_kafka_event_error(event) }
+        })?;
         if code.is_error() {
             return Some(Err(KafkaError::ConsumerCommit(code.into())));
         }
         Some(Ok(()))
-    }
-}
-
-impl<C: ConsumerContext + 'static> Drop for PendingCommit<C> {
-    fn drop(&mut self) {
-        // SAFETY: `queue` came from `rd_kafka_queue_new` on `consumer`, which is
-        // still alive, and nothing uses it after this. librdkafka drops a reply
-        // that arrives once the queue is gone.
-        unsafe { rdkafka::bindings::rd_kafka_queue_destroy(self.queue) };
     }
 }
 
@@ -1077,28 +1106,152 @@ pub(crate) fn send_commit<C: ConsumerContext + 'static>(
     tpl: Option<&TopicPartitionList>,
 ) -> KafkaResult<PendingCommit<C>> {
     let offsets = tpl.map_or(std::ptr::null_mut(), TopicPartitionList::ptr);
-    // SAFETY: the client pointer is valid while `consumer` is borrowed, and
-    // `rd_kafka_commit_queue` copies `offsets`, which may be null. The queue is
-    // owned by the returned value, or destroyed here when nothing was queued.
-    unsafe {
-        let rk = consumer.client().native_ptr();
-        let queue = rdkafka::bindings::rd_kafka_queue_new(rk);
-        let code = rdkafka::bindings::rd_kafka_commit_queue(
-            rk,
+    let reply = ReplyQueue::new(consumer);
+    // SAFETY: the client and the queue are alive for the call, and
+    // `rd_kafka_commit_queue` copies `offsets`, which may be null.
+    let code = unsafe {
+        rdkafka::bindings::rd_kafka_commit_queue(
+            consumer.client().native_ptr(),
             offsets,
-            queue,
+            reply.queue,
             None,
             std::ptr::null_mut(),
-        );
-        if code.is_error() {
-            rdkafka::bindings::rd_kafka_queue_destroy(queue);
-            return Err(KafkaError::ConsumerCommit(code.into()));
-        }
-        Ok(PendingCommit {
-            _consumer: Arc::clone(consumer),
-            queue,
-        })
+        )
+    };
+    if code.is_error() {
+        return Err(KafkaError::ConsumerCommit(code.into()));
     }
+    Ok(PendingCommit { reply })
+}
+
+/// What the group coordinator says about a static member's join.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum JoinAnswer {
+    /// The group is waiting for its members to rejoin, and the member is one of
+    /// them.
+    Held,
+    /// The group does not list the member, or is not waiting for joins.
+    NotHeld,
+    /// The coordinator gave no description of the group.
+    Failed(RDKafkaErrorCode),
+}
+
+impl JoinAnswer {
+    /// The answer for a group in `state` that has the member when `listed`.
+    ///
+    /// A process that stopped without leaving keeps its entry until its session
+    /// times out, so an entry in any other state can be an earlier process's.
+    fn of(state: rdkafka::bindings::rd_kafka_consumer_group_state_t, listed: bool) -> Self {
+        use rdkafka::bindings::rd_kafka_consumer_group_state_t::RD_KAFKA_CONSUMER_GROUP_STATE_PREPARING_REBALANCE;
+        if listed && state == RD_KAFKA_CONSUMER_GROUP_STATE_PREPARING_REBALANCE {
+            Self::Held
+        } else {
+            Self::NotHeld
+        }
+    }
+}
+
+/// A request sent by [`ask_for_join`], waiting for its answer on a queue of its
+/// own. Dropping it abandons the wait.
+pub(crate) struct JoinQuery<C: ConsumerContext + 'static> {
+    reply: ReplyQueue<C>,
+    instance: CString,
+}
+
+impl<C: ConsumerContext + 'static> JoinQuery<C> {
+    /// Waits up to `timeout` for the answer, and `None` when none came. An
+    /// answer is taken once.
+    pub(crate) fn poll(&self, timeout: Duration) -> Option<JoinAnswer> {
+        self.reply
+            .poll(timeout, |event| self.read(event))
+            .map(|read| read.unwrap_or_else(JoinAnswer::Failed))
+    }
+
+    /// The answer in `event`, a live event of this query's queue.
+    fn read(
+        &self,
+        event: *mut rdkafka::bindings::rd_kafka_event_t,
+    ) -> Result<JoinAnswer, RDKafkaErrorCode> {
+        use rdkafka::bindings::{
+            rd_kafka_ConsumerGroupDescription_error, rd_kafka_ConsumerGroupDescription_member,
+            rd_kafka_ConsumerGroupDescription_member_count,
+            rd_kafka_ConsumerGroupDescription_state, rd_kafka_DescribeConsumerGroups_result_groups,
+            rd_kafka_MemberDescription_group_instance_id, rd_kafka_error_code,
+            rd_kafka_event_DescribeConsumerGroups_result, rd_kafka_event_error,
+        };
+        // SAFETY: every pointer below belongs to `event`, which outlives this
+        // call, and each one librdkafka may return null is checked before use.
+        // `groups` has `count` entries, and each member index is below the
+        // group's member count.
+        unsafe {
+            let code = rd_kafka_event_error(event);
+            if code.is_error() {
+                return Err(code.into());
+            }
+            let result = rd_kafka_event_DescribeConsumerGroups_result(event);
+            if result.is_null() {
+                return Err(RDKafkaErrorCode::BadMessage);
+            }
+            let mut count = 0;
+            let groups = rd_kafka_DescribeConsumerGroups_result_groups(result, &raw mut count);
+            if groups.is_null() || count == 0 {
+                return Err(RDKafkaErrorCode::BadMessage);
+            }
+            let group = *groups;
+            let error = rd_kafka_ConsumerGroupDescription_error(group);
+            if !error.is_null() {
+                return Err(rd_kafka_error_code(error).into());
+            }
+            let listed = (0..rd_kafka_ConsumerGroupDescription_member_count(group)).any(|i| {
+                let member = rd_kafka_ConsumerGroupDescription_member(group, i);
+                let id = rd_kafka_MemberDescription_group_instance_id(member);
+                !id.is_null() && CStr::from_ptr(id) == self.instance.as_c_str()
+            });
+            Ok(JoinAnswer::of(
+                rd_kafka_ConsumerGroupDescription_state(group),
+                listed,
+            ))
+        }
+    }
+}
+
+/// Asks the coordinator of `group` whether it holds the join of the member with
+/// the `group.instance.id` `instance`, without waiting for the answer. The
+/// request fails after `timeout`, which librdkafka limits to an hour. `None` when
+/// a name has a NUL byte, which no client can have.
+pub(crate) fn ask_for_join<C: ConsumerContext + 'static>(
+    consumer: &Arc<BaseConsumer<C>>,
+    group: &str,
+    instance: &str,
+    timeout: Duration,
+) -> Option<JoinQuery<C>> {
+    use rdkafka::bindings::{
+        rd_kafka_AdminOptions_destroy, rd_kafka_AdminOptions_new,
+        rd_kafka_AdminOptions_set_request_timeout, rd_kafka_DescribeConsumerGroups,
+        rd_kafka_admin_op_t::RD_KAFKA_ADMIN_OP_DESCRIBECONSUMERGROUPS,
+    };
+    let group = CString::new(group).ok()?;
+    let instance = CString::new(instance).ok()?;
+    let timeout = i32::try_from(timeout.as_millis()).unwrap_or(i32::MAX);
+    let reply = ReplyQueue::new(consumer);
+    let mut groups = [group.as_ptr()];
+    // SAFETY: the client, the queue and `groups` are alive for the calls, and
+    // librdkafka copies the name and the options. A null error buffer of size
+    // zero is never written. The options are destroyed once, after their use.
+    unsafe {
+        let rk = consumer.client().native_ptr();
+        let options = rd_kafka_AdminOptions_new(rk, RD_KAFKA_ADMIN_OP_DESCRIBECONSUMERGROUPS);
+        rd_kafka_AdminOptions_set_request_timeout(options, timeout, std::ptr::null_mut(), 0);
+        rd_kafka_DescribeConsumerGroups(
+            rk,
+            groups.as_mut_ptr(),
+            groups.len(),
+            options,
+            reply.queue,
+        );
+        rd_kafka_AdminOptions_destroy(options);
+    }
+    Some(JoinQuery { reply, instance })
 }
 
 /// The offset [`list_offsets`] wrote into `elem`.
@@ -1306,13 +1459,76 @@ mod tests {
     use crate::feed::{FeedRole, KafkaFeedConfig, Trusted};
     use crate::security::tests::assert_ca_cases;
     use crate::sink::{KafkaSinkConfig, SinkRole};
-    use crate::testutil::raw::raw_config;
+    use crate::testutil::mock::MockKafka;
+    use crate::testutil::raw::{Raw as _, raw_config};
     use crate::{KafkaSourceConfig, KafkaStoreConfig};
     use rdkafka::admin::AdminClient;
     use rdkafka::consumer::BaseConsumer;
     use rdkafka::producer::BaseProducer;
     use spate_core::config::ConfigError;
     use std::sync::mpsc;
+
+    /// A join is held only while the group waits for joins with the member listed.
+    #[test]
+    fn a_join_is_held_only_in_a_rebalancing_group_that_lists_the_member() {
+        use rdkafka::bindings::rd_kafka_consumer_group_state_t::*;
+        for state in [
+            RD_KAFKA_CONSUMER_GROUP_STATE_UNKNOWN,
+            RD_KAFKA_CONSUMER_GROUP_STATE_PREPARING_REBALANCE,
+            RD_KAFKA_CONSUMER_GROUP_STATE_COMPLETING_REBALANCE,
+            RD_KAFKA_CONSUMER_GROUP_STATE_STABLE,
+            RD_KAFKA_CONSUMER_GROUP_STATE_DEAD,
+            RD_KAFKA_CONSUMER_GROUP_STATE_EMPTY,
+        ] {
+            let held = state == RD_KAFKA_CONSUMER_GROUP_STATE_PREPARING_REBALANCE;
+            let expected = if held {
+                JoinAnswer::Held
+            } else {
+                JoinAnswer::NotHeld
+            };
+            assert_eq!(JoinAnswer::of(state, true), expected, "{state:?}");
+            assert_eq!(JoinAnswer::of(state, false), JoinAnswer::NotHeld);
+        }
+    }
+
+    /// A consumer in the group `g` of the brokers at `bootstrap`.
+    fn group_consumer(bootstrap: &str) -> Arc<BaseConsumer> {
+        let consumer = raw_config()
+            .set("bootstrap.servers", bootstrap)
+            .set("group.id", "g")
+            .build()
+            .expect("create the consumer");
+        Arc::new(consumer)
+    }
+
+    /// A broker that does not describe groups fails the request. The mock is one.
+    #[test]
+    fn a_group_the_broker_does_not_describe_is_a_failure() {
+        let cluster = MockKafka::new();
+        let consumer = group_consumer(&cluster.bootstrap_servers());
+        let query = ask_for_join(&consumer, "g", "a", spate_test::HANG).expect("no NUL");
+        let answer = query.poll(spate_test::HANG);
+        assert!(matches!(answer, Some(JoinAnswer::Failed(_))), "{answer:?}");
+    }
+
+    /// Dropping an unanswered request gives up its reference to the consumer.
+    #[test]
+    fn a_dropped_request_about_a_join_releases_the_consumer() {
+        let consumer = group_consumer(&crate::testutil::refused_broker());
+        let query = ask_for_join(&consumer, "g", "a", spate_test::HANG).expect("no NUL");
+        assert_eq!(query.poll(Duration::ZERO), None);
+        drop(query);
+        assert_eq!(Arc::strong_count(&consumer), 1);
+    }
+
+    /// A name with a NUL byte is asked about by no request.
+    #[test]
+    fn a_name_with_a_nul_byte_sends_no_request() {
+        let consumer = group_consumer(&crate::testutil::refused_broker());
+        let limit = Duration::from_secs(1);
+        assert!(ask_for_join(&consumer, "g\0", "a", limit).is_none());
+        assert!(ask_for_join(&consumer, "g", "a\0", limit).is_none());
+    }
 
     /// Pins the brokers' naming rule at each of its edges: the length limit,
     /// every character class, and the two names refused whole.

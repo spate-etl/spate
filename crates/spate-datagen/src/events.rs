@@ -48,7 +48,7 @@ macro_rules! storefront_events {
         /// - A binary format, such as Avro, has a plain enum with no `type`
         ///   field. Its variants are in the order of [`EVENT_SCHEMA_JSON`].
         ///
-        /// Two cases make every Avro event a bad record:
+        /// An Avro event is a bad record in these cases:
         ///
         /// - The type is inside a `#[serde(untagged)]` enum, which hides the
         ///   format from it.

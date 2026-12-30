@@ -3,6 +3,7 @@ import type {Locator, Page} from '@playwright/test';
 import {expect, test} from '../fixtures';
 import {gotoRoute, settleColorMode} from '../helpers/navigate';
 import {MISSING_ROUTE, REFLOW, type RouteName, VIEWPORTS} from '../helpers/routes';
+import {openSearch} from '../helpers/search';
 import {setBrowserText} from '../helpers/text';
 
 test.use({colorMode: 'light'});
@@ -124,8 +125,8 @@ const HEADER_GAP = 15;
 const box = async (locator: Locator) => (await locator.boundingBox())!;
 
 test.describe('header with the wordmark', () => {
-  // 393px is the widest window in which the open search box hides the wordmark.
-  for (const width of [390, 393, 394]) {
+  // 400px is the widest window in which the open search box hides the wordmark.
+  for (const width of [390, 400, 401]) {
     test(`the open search box keeps its distance at ${width}px`, async ({page, colorMode}) => {
       await page.setViewportSize({width, height: 844});
       await gotoRoute(page, 'deliveryGuarantees', colorMode);
@@ -136,7 +137,7 @@ test.describe('header with the wordmark', () => {
 
       const wordmark = page.locator('.navbar .navbar__logo img:visible').first();
       const {x, width: wide} = await box(search);
-      if (width > 393) await expect(wordmark).toBeVisible();
+      if (width > 400) await expect(wordmark).toBeVisible();
       if (await wordmark.isVisible()) {
         const logo = await box(wordmark);
         expect(x - (logo.x + logo.width), 'wordmark to search box').toBeGreaterThanOrEqual(HEADER_GAP);
@@ -144,6 +145,46 @@ test.describe('header with the wordmark', () => {
       const menu = await box(page.getByRole('button', {name: 'Menu', exact: true}));
       expect(menu.x - (x + wide), 'search box to Menu').toBeGreaterThanOrEqual(HEADER_GAP);
       expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+    });
+  }
+
+  // Regression for #3105. Up to 18rem the search box has a row of its own. Above that it
+  // opens beside Menu.
+  for (const {width, text, ownRow} of [
+    {width: 320, text: 20, ownRow: true},
+    {width: 320, text: 24, ownRow: true},
+    {width: 320, text: 32, ownRow: true},
+    {width: 390, text: 32, ownRow: true},
+    {width: 576, text: 32, ownRow: true},
+    {width: 396, text: 16, ownRow: false},
+    {width: 440, text: 24, ownRow: false},
+    {width: 520, text: 24, ownRow: false},
+    // The box is at its full width from 577px, open or closed.
+    {width: 580, text: 28, ownRow: false},
+  ]) {
+    test(`Menu stays in place and works with the search box open at ${width}px and ${text}px text`, async ({page, colorMode}) => {
+      await page.setViewportSize({width, height: 844});
+      await gotoRoute(page, 'deliveryGuarantees', colorMode);
+      if (text !== 16) await setBrowserText(page, text);
+      const menu = page.getByRole('button', {name: 'Menu', exact: true});
+      const closed = await box(menu);
+      const search = await openSearch(page);
+      if (ownRow) {
+        const wordmark = page.locator('.navbar__inner .navbar__logo');
+        await expect(wordmark).toBeVisible();
+        const logo = await box(wordmark);
+        await expect.poll(async () => (await box(search)).x).toBeCloseTo(logo.x, 0);
+        await expect.poll(async () => (await box(search)).width).toBeCloseTo(closed.x + closed.width - logo.x, 0);
+      } else {
+        await expect.poll(async () => (await box(search)).width).toBeCloseTo(9 * text, 0);
+      }
+      expect(await box(menu)).toEqual(closed);
+      expect(closed.x + closed.width).toBeLessThanOrEqual(width);
+      expect(await pageScroll(page)).toBeLessThanOrEqual(0);
+
+      // The press closes the search box, so a Menu that moved with it would miss the release.
+      await page.mouse.click(closed.x + closed.width / 2, closed.y + closed.height - 4);
+      await expect(menu).toHaveAttribute('aria-expanded', 'true');
     });
   }
 
@@ -316,28 +357,30 @@ test('the search box takes the typeface of the page', async ({page, colorMode}) 
   await expect(page.locator('.navbar__search-input')).toHaveCSS('font-family', family);
 });
 
-test("the header's parts stay apart at 200% text on a phone, with Menu at the right edge", async ({page, colorMode}) => {
-  await page.setViewportSize(VIEWPORTS.phone);
-  await gotoRoute(page, 'deliveryGuarantees', colorMode);
-  await setBrowserText(page, 32);
-  const header = page.locator('.navbar__inner');
-  const parts = [
-    await box(header.locator('.navbar__logo')),
-    await box(header.locator('.navbar__search-input')),
-    await box(header.locator('.site-nav__menu')),
-  ];
-  for (const [i, a] of parts.entries()) {
-    for (const b of parts.slice(i + 1)) {
-      const apart = a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y;
-      expect(apart, JSON.stringify([a, b])).toBe(true);
+for (const width of [320, 390, 576]) {
+  test(`the header's parts stay apart at 200% text and ${width}px, with Menu at the right edge`, async ({page, colorMode}) => {
+    await page.setViewportSize({width, height: 844});
+    await gotoRoute(page, 'deliveryGuarantees', colorMode);
+    await setBrowserText(page, 32);
+    const header = page.locator('.navbar__inner');
+    const parts = [
+      await box(header.locator('.navbar__logo')),
+      await box(header.locator('.navbar__search-input')),
+      await box(header.locator('.site-nav__menu')),
+    ];
+    for (const [i, a] of parts.entries()) {
+      for (const b of parts.slice(i + 1)) {
+        const apart = a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y;
+        expect(apart, JSON.stringify([a, b])).toBe(true);
+      }
     }
-  }
-  const menu = parts[2];
-  const inner = await header.evaluate((el) => el.getBoundingClientRect().right - parseFloat(getComputedStyle(el).paddingRight));
-  expect(menu.x + menu.width).toBeCloseTo(inner, 0);
-  const bar = await box(page.locator('.navbar'));
-  for (const part of parts) expect(part.y + part.height).toBeLessThanOrEqual(bar.y + bar.height);
-});
+    const menu = parts[2];
+    const inner = await header.evaluate((el) => el.getBoundingClientRect().right - parseFloat(getComputedStyle(el).paddingRight));
+    expect(menu.x + menu.width).toBeCloseTo(inner, 0);
+    const bar = await box(page.locator('.navbar'));
+    for (const part of parts) expect(part.y + part.height).toBeLessThanOrEqual(bar.y + bar.height);
+  });
+}
 
 for (const width of [997, 1280]) {
   test(`the header's parts stay apart at 200% text and ${width}px`, async ({page, colorMode}) => {

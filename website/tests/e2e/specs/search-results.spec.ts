@@ -264,16 +264,22 @@ test.describe('search results: position', () => {
     });
   }
 
-  test('the results line up with the search box at 997px, where there is no Menu button', async ({page, colorMode}) => {
-    await page.setViewportSize({width: 997, height: 844});
-    await gotoRoute(page, 'kafkaSource', colorMode);
-    await searchHeader(page, 'offset');
-    const right = async (selector: string) => {
-      const {x, width} = (await page.locator(selector).boundingBox())!;
-      return x + width;
-    };
-    const box = await right('.navbar__search-input');
-    expect(await right('.navbar__search [class*="dropdownMenu_"]')).toBeCloseTo(box, 0);
-    expect(await cutOff(page)).toEqual({left: 0, right: 0});
-  });
+  for (const {width, text} of [
+    {width: 390, text: 32},
+    {width: 997, text: 16},
+  ]) {
+    test(`the results line up with the search box at ${width}px with ${text}px text, where Menu is not beside it`, async ({page, colorMode}) => {
+      await page.setViewportSize({width, height: 844});
+      await gotoRoute(page, 'kafkaSource', colorMode);
+      if (text !== 16) await setBrowserText(page, text);
+      await searchHeader(page, 'offset');
+      const right = async (selector: string) => {
+        const {x, width} = (await page.locator(selector).boundingBox())!;
+        return x + width;
+      };
+      const box = await right('.navbar__search-input');
+      expect(await right('.navbar__search [class*="dropdownMenu_"]')).toBeCloseTo(box, 0);
+      expect(await cutOff(page)).toEqual({left: 0, right: 0});
+    });
+  }
 });

@@ -177,8 +177,8 @@ const COMMIT_TIMEOUT: Duration = Duration::from_secs(10);
 const START_RETRY_PACE: Duration = Duration::from_secs(1);
 
 /// How long before `startup_timeout` the source starts to ask the group
-/// coordinator about a static member's join. A shorter `startup_timeout` gives
-/// its last half.
+/// coordinator about a static member's join. If that is more than half of
+/// `startup_timeout`, the source starts at the half.
 const JOIN_QUERY_LEAD: Duration = Duration::from_secs(5);
 
 /// The least time between an answer about a static member's join and the next

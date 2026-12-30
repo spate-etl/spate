@@ -196,7 +196,7 @@ pub enum ExitState {
     Completed,
     /// A fatal error stopped the pipeline; the process should exit
     /// non-zero. It carries the first failure of the run. Later ones are only
-    /// logged.
+    /// logged, and those of the pipeline threads are rate-limited.
     Failed(FatalError),
 }
 

@@ -165,9 +165,10 @@ So does a source call that does not return, with the component `source`.
 restarts the pod and the data replays.
 
 If more than one thing fails, `ExitState::Failed` carries the first failure.
-Each failure is also logged at `ERROR` when it happens, so the log has the cause
-even if the process is killed before `run` returns. If a pipeline thread keeps
-failing, its later lines are rate-limited.
+That failure is also logged at `ERROR` when it happens, so the log has the cause
+even if the process is killed before `run` returns. Later failures are logged
+too. One rate limit covers the later failures of all the pipeline threads, so
+some of those can be missing from the log.
 
 Two more fields say what a stop left behind. Neither changes the exit code.
 

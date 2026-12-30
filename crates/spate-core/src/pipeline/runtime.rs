@@ -972,9 +972,9 @@ impl<S: Source + 'static> PipelineRuntime<S> {
                     progress.heard(report.close_by, self.stop_clock.now());
                     progress.before_commit = Some(report);
                 }
-                Ok(ControllerSignal::Finished(report)) => {
+                Ok(ControllerSignal::Finished(state, report)) => {
                     break (
-                        report.state,
+                        state,
                         report.final_watermarks,
                         report.final_commit_error,
                         Some(report.unacknowledged_batches),
@@ -1092,8 +1092,8 @@ impl<S: Source + 'static> PipelineRuntime<S> {
         driver_failure = driver_failure.or(failure);
         // A driver that panicked as it stopped, or that did not stop, is a bug
         // worth failing the run over, even if the drain otherwise completed.
-        // The register is not read here: a sink's check can still refuse, which
-        // must not fail a run that has committed everything.
+        // The register is not read here. A sink's check can refuse after the
+        // controller has reported, when the run has committed everything.
         if let (ExitState::Completed, Some(report)) = (&state, driver_failure) {
             state = ExitState::Failed(report);
         }

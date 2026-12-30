@@ -57,12 +57,12 @@ a shipped source is inside its own bounds.
 grace. It counts from the drain deadline, or from the controller's last report
 when `run` handled that later. The controller reports when the drain begins,
 when the lanes have drained, and just before the final commit. The last of these
-carries the state of the run, and `run` returns it when the commit does not end.
-The controller, the pipeline threads, the sinks' checks and `run` record a
-failure in one register, which keeps the first. `run` reads it when it gives up,
-so the exit report carries an earlier failure whichever thread found it. A
-failure passed along in the controller's reports would be lost when a call held
-the controller before its next one.
+carries what the run has committed and left behind, and `run` returns it when
+the commit does not end. The controller, the pipeline threads, the sinks' checks
+and `run` record a failure in one register, which keeps the first. `run` reads
+it when it gives up, so the exit report carries an earlier failure whichever
+thread found it. A failure passed along in the controller's reports would be
+lost when a call held the controller before its next one.
 
 Bounding the final commit alone left a hang in `poll_events`. A grace of 3 s
 would fail a Kafka run on a coordinator that takes 3 to 10 s to answer, and that

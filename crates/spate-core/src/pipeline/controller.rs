@@ -59,17 +59,18 @@ pub(crate) enum ControllerSignal {
         /// Remaining shared drain deadline.
         sink_deadline: Instant,
     },
-    /// The final commit is about to start. The report is the run as it stands
-    /// before it, for `run` to return if the commit does not end.
+    /// The final commit is about to start. The report is what the run has
+    /// committed and left behind before it, for `run` to return if the commit
+    /// does not end.
     Committing(ControllerReport),
-    /// The controller finished its final commit and exited.
-    Finished(ControllerReport),
+    /// The controller finished its final commit and exited, with the run in
+    /// this state.
+    Finished(ExitState, ControllerReport),
 }
 
 /// Final report from the controller.
 #[derive(Debug)]
 pub(crate) struct ControllerReport {
-    pub state: ExitState,
     pub final_watermarks: Vec<(PartitionId, i64)>,
     pub final_commit_error: Option<SourceError>,
     pub unacknowledged_batches: usize,
@@ -490,8 +491,9 @@ pub(crate) fn run_controller<S: Source>(ctx: ControllerContext<S>) {
     }
 
     // A failure recorded on another thread can end the loop before the loop has
-    // seen a stop. The stop's deadline still holds. A source that has drained
-    // takes the full `drain_timeout`, so that a finished job can commit.
+    // seen a stop. The stop's deadline still holds. If the source drained before
+    // the loop saw the stop, the drain takes the full `drain_timeout`, so that a
+    // finished job can commit.
     if !drained_exit {
         stopping = stopping.or_else(|| StopTimes::of(&stop, &*stop_clock, drain_timeout));
     }
@@ -562,10 +564,6 @@ pub(crate) fn run_controller<S: Source>(ctx: ControllerContext<S>) {
 
     harvest(&mut checkpointer, &mut state);
     let _ = to_main.send(ControllerSignal::Committing(ControllerReport {
-        state: match state.failure.get() {
-            Some(e) => ExitState::Failed(e),
-            None => ExitState::Completed,
-        },
         final_watermarks: state.committed.iter().map(|(&p, &at)| (p, at)).collect(),
         final_commit_error: None,
         unacknowledged_batches: unacknowledged(&checkpointer),
@@ -647,18 +645,18 @@ pub(crate) fn run_controller<S: Source>(ctx: ControllerContext<S>) {
         }
     }
 
+    let exit = match state.failure.get() {
+        Some(e) => ExitState::Failed(e),
+        None => ExitState::Completed,
+    };
     let report = ControllerReport {
-        state: match state.failure.get() {
-            Some(e) => ExitState::Failed(e),
-            None => ExitState::Completed,
-        },
         final_watermarks: state.committed.into_iter().collect(),
         final_commit_error: state.final_commit_error,
         unacknowledged_batches,
         hand_back_error,
         close_by: deadline,
     };
-    let _ = to_main.send(ControllerSignal::Finished(report));
+    let _ = to_main.send(ControllerSignal::Finished(exit, report));
 }
 
 /// How many batches are past the last acknowledged position of the assigned

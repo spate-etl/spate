@@ -50,7 +50,7 @@ When a change removes what a comment defended, remove the comment too.
 
 ## Mark an exemption from an invariant
 
-When code departs from a property in [Spate invariants](invariants.md), write an `INV-N exemption` comment on the statement that departs.
+When code departs from a property in [Spate invariants](11-invariants.md), write an `INV-N exemption` comment on the statement that departs.
 The comment says three things:
 
 - What departs from the property.

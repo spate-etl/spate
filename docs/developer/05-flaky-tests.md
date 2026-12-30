@@ -349,7 +349,7 @@ A server that acts on a single HTTP request applies it when the name and the log
 `ElasticMq` names its queues this way for you, and the ClickHouse fixtures make their own password.
 A Kafka client waits for the broker's reply to a first request before it sends any other, so a leftover connection changes nothing on the next broker.
 
-A gauge series has one live owner per process ([INV-10](invariants.md)).
+A gauge series has one live owner per process ([INV-10](11-invariants.md)).
 Give each fixture its own `pipeline` and `component` labels from `unique_name`, and filter an exposition on your own label before you read a value from it.
 
 Rely on nothing the host provides, such as kernel behavior or an image pulled earlier.
@@ -486,4 +486,4 @@ The fix goes to whichever side was wrong.
 
 - [Writing a test](04-writing-a-test.md) — where a test lives, the harnesses, and what each tool proves.
 - [Commands and CI](03-commands.md) — the test profiles and the container suites.
-- [Spate invariants](invariants.md) — INV-10, which the metric-label rule answers to.
+- [Spate invariants](11-invariants.md) — INV-10, which the metric-label rule answers to.

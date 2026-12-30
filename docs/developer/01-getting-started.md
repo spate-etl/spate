@@ -2,9 +2,9 @@
 description: "Install the Rust toolchain and the tools the gates call, exempt your terminal from Gatekeeper on macOS, install the commit hook, and run the gates once."
 ---
 
-# Getting started
+# Set up your clone
 
-Set up a clone once, in the order below.
+Do this once per clone, in the order below.
 Each step names the command that needs it, so you can skip a tool whose command you never run.
 
 ## Install the toolchain

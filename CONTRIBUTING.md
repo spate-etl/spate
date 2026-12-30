@@ -70,7 +70,7 @@ milestone or a priority is in
 
 ## Building and testing
 
-[Getting started](docs/developer/01-getting-started.md) sets up a clone: the
+[Set up your clone](docs/developer/01-getting-started.md) lists the steps: the
 toolchain, the tools the gates call, and the commit hook. `cargo xtask ci` runs
 everything a pull request must pass.
 
@@ -133,7 +133,7 @@ a review checks, so you can run the same checks first.
 ## The invariants
 
 The properties the engine is arranged around are numbered in
-[`docs/developer/invariants.md`](docs/developer/invariants.md). Most changes touch none of them. A
+[`docs/developer/11-invariants.md`](docs/developer/11-invariants.md). Most changes touch none of them. A
 change that touches one says how the property still holds, and cites the
 number: "this touches INV-5" is the reviewable form.
 

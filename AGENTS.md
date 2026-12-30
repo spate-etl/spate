@@ -15,7 +15,7 @@ on a failing test, not on reasoning that reads well.
 
 ## Invariants (do not break)
 
-[`docs/developer/invariants.md`](docs/developer/invariants.md) numbers and states the engine's
+[`docs/developer/11-invariants.md`](docs/developer/11-invariants.md) numbers and states the engine's
 invariants in full, and is the only place they are stated. **Read it before
 changing engine behavior.** An exemption is a comment on the code that departs.
 

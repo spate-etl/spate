@@ -1612,7 +1612,8 @@ impl KafkaSource {
         let waited = now.saturating_duration_since(wait.since);
         let timeout = self.config.startup_timeout;
         let lead = JOIN_QUERY_LEAD.min(timeout / 2);
-        // librdkafka reads a limit under 1 ms as zero.
+        // The limit goes to librdkafka in whole milliseconds, so a shorter one
+        // would be zero.
         let limit = lead.max(Duration::from_millis(1));
         if !timeout.is_zero()
             && waited >= timeout - lead

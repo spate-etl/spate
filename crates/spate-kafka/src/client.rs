@@ -1181,8 +1181,8 @@ impl<C: ConsumerContext + 'static> JoinQuery<C> {
         };
         // SAFETY: every pointer below belongs to `event`, which outlives this
         // call, and each one librdkafka may return null is checked before use.
-        // `groups` has `count` entries, and each member index is below the
-        // group's member count.
+        // `groups` has `count` entries, so it is read only when `count` is not
+        // zero. Each member index is below the group's member count.
         unsafe {
             let code = rd_kafka_event_error(event);
             if code.is_error() {
@@ -1194,7 +1194,7 @@ impl<C: ConsumerContext + 'static> JoinQuery<C> {
             }
             let mut count = 0;
             let groups = rd_kafka_DescribeConsumerGroups_result_groups(result, &raw mut count);
-            if groups.is_null() || count == 0 {
+            if count == 0 {
                 return Err(RDKafkaErrorCode::BadMessage);
             }
             let group = *groups;

@@ -53,9 +53,10 @@
 //!
 //! # Fidelity knobs
 //!
-//! `reject_duplicate_keys` (config) turns serde_json's silent last-value-wins
-//! on duplicate object keys into a hard error, guarding against upstream
-//! corruption. The optional Cargo features `float-roundtrip`,
+//! `reject_duplicate_keys` (config) makes a document that repeats an object key
+//! a record error, at any depth. Without it, `value_deserializer()` uses the last
+//! value, and a struct that derives `Deserialize` still refuses a repeated field.
+//! The optional Cargo features `float-roundtrip`,
 //! `arbitrary-precision`, and `raw-value` pass straight through to
 //! `serde_json`; `arbitrary-precision` in particular is crate-wide and
 //! interacts with `flatten`/`untagged`/`RawValue`, so enable it deliberately.

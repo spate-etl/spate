@@ -224,11 +224,11 @@ fn simd_text(e: &simd_json::Error) -> String {
 
 /// Validate that no JSON object anywhere in `bytes` contains a duplicate key.
 ///
-/// serde_json is silently last-value-wins on duplicate keys; this is the
-/// opt-in guard behind `reject_duplicate_keys`. It is a separate structural
-/// pass (a document is parsed twice when the guard is on, the documented
-/// cost), independent of the decode backend, so it stays on `serde_json` even
-/// when the decode backend is a SIMD parser.
+/// This is the opt-in guard behind `reject_duplicate_keys`. A decode into a
+/// `serde_json::Value` keeps the last value of a repeated key, with no error.
+/// The guard is a separate structural pass (a document is parsed twice when it
+/// is on, the documented cost), independent of the decode backend, so it stays
+/// on `serde_json` even when the decode backend is a SIMD parser.
 pub(crate) fn check_no_duplicate_keys(bytes: &[u8]) -> Result<(), DecodeError> {
     // Deserializing into `DupGuard` walks the whole tree and errors on the
     // first repeated key; the value is discarded.

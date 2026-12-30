@@ -185,13 +185,13 @@ fn find<'a>(
     }
 }
 
-/// The file that declares a struct, which holds the enums and most of the
+/// The file that declares a struct, which holds most of the enums and the
 /// default functions that the struct names.
 struct Source<'a> {
     path: &'a Path,
     items: &'a [Item],
-    /// Every file that was read, for a default function or a section in another
-    /// module.
+    /// Every file that was read, for a default function, a section or an enum in
+    /// another file.
     all: &'a [(PathBuf, String)],
 }
 
@@ -199,14 +199,16 @@ struct Source<'a> {
 fn table(item: &ItemStruct, source: &Source<'_>) -> Result<String, String> {
     let name = &item.ident;
     fields_are_keys(item)?;
+    let defaults = struct_defaults(item, source.items)?;
     let mut out = "| Key | Type | Default | Description |\n|---|---|---|---|\n".to_owned();
     for field in &item.fields {
         let key = field
             .ident
             .as_ref()
             .ok_or_else(|| format!("{name} has a field with no name"))?;
-        if let Some(row) =
-            row(field, &key.to_string(), source).map_err(|why| format!("{name}::{key}: {why}"))?
+        let key = key.to_string();
+        if let Some(row) = row(field, &key, defaults.get(&key), source)
+            .map_err(|why| format!("{name}::{key}: {why}"))?
         {
             out.push_str(&row);
         }
@@ -222,16 +224,72 @@ fn fields_are_keys(item: &ItemStruct) -> Result<(), String> {
             "{name} does not derive `Deserialize`, so its fields may not be its keys"
         ));
     }
-    for (key, _) in serde_args(&item.attrs).map_err(|why| format!("{name}: {why}"))? {
-        if key != "deny_unknown_fields" {
-            return Err(unread(&format!("{name}: `#[serde({key})]`")));
+    for (key, value) in serde_args(&item.attrs).map_err(|why| format!("{name}: {why}"))? {
+        match (key.as_str(), value) {
+            ("deny_unknown_fields" | "default", None) => {}
+            (_, None) => return Err(unread(&format!("{name}: `#[serde({key})]`"))),
+            (_, Some(value)) => {
+                return Err(unread(&format!("{name}: `#[serde({key} = \"{value}\")]`")));
+            }
         }
     }
     Ok(())
 }
 
-/// One row, or `None` for a field that serde skips.
-fn row(field: &Field, key: &str, source: &Source<'_>) -> Result<Option<String>, String> {
+/// The value of each field in the `impl Default` of `item`, or nothing when the
+/// struct has no `#[serde(default)]`.
+fn struct_defaults(item: &ItemStruct, items: &[Item]) -> Result<BTreeMap<String, Expr>, String> {
+    let name = item.ident.to_string();
+    if !serde_args(&item.attrs)?
+        .iter()
+        .any(|(key, _)| key == "default")
+    {
+        return Ok(BTreeMap::new());
+    }
+    let function = trait_fn(&name, "Default", items).ok_or_else(|| {
+        format!("{name} has `#[serde(default)]` and no `impl Default` in the same file")
+    })?;
+    let refused = || unread(&format!("the body of the `impl Default` of {name}"));
+    let [syn::Stmt::Expr(Expr::Struct(body), None)] = function.block.stmts.as_slice() else {
+        return Err(refused());
+    };
+    if body.rest.is_some() || !(body.path.is_ident("Self") || body.path.is_ident(&name)) {
+        return Err(refused());
+    }
+    Ok(body
+        .fields
+        .iter()
+        .filter_map(|field| match &field.member {
+            syn::Member::Named(key) => Some((key.to_string(), field.expr.clone())),
+            syn::Member::Unnamed(_) => None,
+        })
+        .collect())
+}
+
+/// The function of the trait `of` in its `impl` for the type `name`.
+fn trait_fn<'a>(name: &str, of: &str, items: &'a [Item]) -> Option<&'a syn::ImplItemFn> {
+    items.iter().find_map(|item| match item {
+        Item::Impl(i) if ident(&i.self_ty).is_some_and(|ty| ty == name) => {
+            let (path, _) = i.trait_.as_ref()?;
+            path.segments.last().filter(|s| s.ident == of)?;
+            i.items.iter().find_map(|item| match item {
+                // `Default` and `FromStr` have no other method.
+                syn::ImplItem::Fn(f) => Some(f),
+                _ => None,
+            })
+        }
+        _ => None,
+    })
+}
+
+/// One row, or `None` for a field that serde skips. `struct_default` is the
+/// field's value in the `impl Default` that the struct reads.
+fn row(
+    field: &Field,
+    key: &str,
+    struct_default: Option<&Expr>,
+    source: &Source<'_>,
+) -> Result<Option<String>, String> {
     let mut default = None;
     let mut with = None;
     for (arg, value) in serde_args(&field.attrs)? {
@@ -255,15 +313,18 @@ fn row(field: &Field, key: &str, source: &Source<'_>) -> Result<Option<String>, 
         Some(None) => match word.as_str() {
             "bool" => "`false`".to_owned(),
             "string map" => "`{}`".to_owned(),
-            _ => match default_word(&ty, source.items)? {
+            _ => match default_word(&ty, source)? {
                 Some(value) => format!("`{value}`"),
                 None => return Err(unread(&format!("the default of the type {word}"))),
             },
         },
         Some(Some(function)) => format!("`{}`", default_value(&function, source)?),
-        // A missing `Option` reads as `None`, except under `with`.
-        None if optional && with.is_none() => "`none`".to_owned(),
-        None => "`required`".to_owned(),
+        None => match struct_default {
+            Some(value) => format!("`{}`", literal(value, &ty, source)?),
+            // A missing `Option` reads as `None`, except under `with`.
+            None if optional && with.is_none() => "`none`".to_owned(),
+            None => "`required`".to_owned(),
+        },
     };
     let key = if tls {
         format!("{key}.root_ca")
@@ -282,8 +343,7 @@ fn unread(what: &str) -> String {
     format!("{what} is not read; extend xtask/src/commands/option_docs.rs")
 }
 
-/// The text of the Type column: a word, or the values of an enum that the
-/// file of `source` declares.
+/// The text of the Type column: a word, or the values of an enum.
 fn type_word(ty: &Type, with: Option<&str>, source: &Source<'_>) -> Result<String, String> {
     let name = ident(ty).ok_or_else(|| unread("a type that is not a path"))?;
     let map = generic(ty, "BTreeMap");
@@ -304,9 +364,9 @@ fn type_word(ty: &Type, with: Option<&str>, source: &Source<'_>) -> Result<Strin
             section(&element, source)?;
             "list"
         }
-        _ => match declared_enum(ty, source.items) {
-            Some(item) => {
-                let words: Vec<String> = enum_values(item, source.items)?
+        _ => match declared_enum(ty, source)? {
+            Some((item, items)) => {
+                let words: Vec<String> = enum_values(&item, &items)?
                     .into_iter()
                     .map(|value| format!("`{}`", value.word))
                     .collect();
@@ -324,6 +384,16 @@ fn type_word(ty: &Type, with: Option<&str>, source: &Source<'_>) -> Result<Strin
 /// Checks that the crate of `source` declares one struct `name`, and that a
 /// config file writes it as a map.
 fn section(name: &str, source: &Source<'_>) -> Result<(), String> {
+    match crate_structs(name, source)?.as_slice() {
+        [item] if matches!(item.fields, Fields::Named(_)) => fields_are_keys(item),
+        [_] => Err(unread(&format!("{name} without named fields"))),
+        [] => Err(unread(&format!("the type `{name}`"))),
+        _ => Err(format!("more than one struct in the crate is `{name}`")),
+    }
+}
+
+/// Each struct `name` in the crate of `source`.
+fn crate_structs(name: &str, source: &Source<'_>) -> Result<Vec<ItemStruct>, String> {
     let src = source.path.ancestors().find(|dir| dir.ends_with("src"));
     let mut found = Vec::new();
     for (path, text) in source.all {
@@ -336,40 +406,94 @@ fn section(name: &str, source: &Source<'_>) -> Result<(), String> {
             _ => None,
         }));
     }
-    match found.as_slice() {
-        [item] if matches!(item.fields, Fields::Named(_)) => fields_are_keys(item),
-        [_] => Err(unread(&format!("{name} without named fields"))),
-        [] => Err(unread(&format!("the type `{name}`"))),
-        _ => Err(format!("more than one struct in the crate is `{name}`")),
-    }
+    Ok(found)
 }
 
-/// The enum in `items` that `ty` names.
-fn declared_enum<'a>(ty: &Type, items: &'a [Item]) -> Option<&'a ItemEnum> {
-    let name = ident(ty)?;
-    items.iter().find_map(|item| match item {
-        Item::Enum(e) if e.ident == name => Some(e),
-        _ => None,
-    })
+/// The enum that `ty` names, with the items of its file, which can hold its
+/// parser.
+///
+/// The file of `source` comes first. An enum in another file is read only when
+/// no struct in the crate has the name, so it cannot hide a section.
+fn declared_enum(ty: &Type, source: &Source<'_>) -> Result<Option<(ItemEnum, Vec<Item>)>, String> {
+    let Some(name) = ident(ty) else {
+        return Ok(None);
+    };
+    let named = |items: &[Item]| {
+        items.iter().find_map(|item| match item {
+            Item::Enum(e) if e.ident == name => Some(e.clone()),
+            _ => None,
+        })
+    };
+    if let Some(item) = named(source.items) {
+        return Ok(Some((item, source.items.to_vec())));
+    }
+    if !crate_structs(&name, source)?.is_empty() {
+        return Ok(None);
+    }
+    let mut found = Vec::new();
+    for (path, text) in source.all {
+        if !text.contains(&format!("enum {name}")) {
+            continue;
+        }
+        let file = syn::parse_file(text).map_err(|e| format!("{}: {e}", path.display()))?;
+        if let Some(item) = named(&file.items) {
+            found.push((item, file.items));
+        }
+    }
+    if found.len() > 1 {
+        return Err(format!("more than one file declares `enum {name}`"));
+    }
+    Ok(found.pop())
 }
 
 /// The word of the variant that `#[default]` marks, when `ty` is an enum that
 /// has one.
-fn default_word(ty: &Type, items: &[Item]) -> Result<Option<String>, String> {
-    let Some(item) = declared_enum(ty, items) else {
+fn default_word(ty: &Type, source: &Source<'_>) -> Result<Option<String>, String> {
+    let Some((item, items)) = declared_enum(ty, source)? else {
         return Ok(None);
     };
     let marked = item
         .variants
         .iter()
         .find(|v| v.attrs.iter().any(|a| a.path().is_ident("default")));
-    let values = enum_values(item, items)?;
-    Ok(marked.and_then(|variant| {
-        values
-            .into_iter()
-            .find(|value| variant.ident == value.variant)
-            .map(|value| value.word)
-    }))
+    match marked {
+        Some(variant) => variant_word(&variant.ident.to_string(), &item, &items),
+        None => Ok(None),
+    }
+}
+
+/// The word that a config file writes for the variant `variant` of `item`.
+fn variant_word(variant: &str, item: &ItemEnum, items: &[Item]) -> Result<Option<String>, String> {
+    Ok(enum_values(item, items)?
+        .into_iter()
+        .find(|value| value.variant == variant)
+        .map(|value| value.word))
+}
+
+/// The value `expr` of a field of the type `ty`, as a config file writes it.
+fn literal(expr: &Expr, ty: &Type, source: &Source<'_>) -> Result<String, String> {
+    let word = match expr {
+        Expr::Lit(syn::ExprLit {
+            lit: Lit::Bool(value),
+            ..
+        }) => Some(value.value.to_string()),
+        Expr::Path(path) => {
+            let segments: Vec<String> = path
+                .path
+                .segments
+                .iter()
+                .map(|s| s.ident.to_string())
+                .collect();
+            match (segments.as_slice(), declared_enum(ty, source)?) {
+                ([.., of, variant], Some((item, items))) if item.ident == of => {
+                    variant_word(variant, &item, &items)?
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    word.ok_or_else(|| unread("the value in the `impl Default` of the struct"))
 }
 
 /// A variant of an enum, and the word a config file writes for it.
@@ -429,26 +553,12 @@ fn enum_values(item: &ItemEnum, items: &[Item]) -> Result<Vec<Value>, String> {
 /// A last arm that binds the rest is left out, because its words cannot be
 /// listed. The doc comment of the field states them.
 fn parsed_values(name: &str, items: &[Item]) -> Result<Vec<Value>, String> {
-    let from_str = items
-        .iter()
-        .find_map(|item| match item {
-            Item::Impl(i) if ident(&i.self_ty).is_some_and(|ty| ty == name) => {
-                let (path, _) = i.trait_.as_ref()?;
-                path.segments.last().filter(|s| s.ident == "FromStr")?;
-                i.items.iter().find_map(|item| match item {
-                    // The trait has no other method.
-                    syn::ImplItem::Fn(f) => Some(f),
-                    _ => None,
-                })
-            }
-            _ => None,
-        })
-        .ok_or_else(|| {
-            format!(
-                "{name} derives no `Deserialize` and has no `FromStr` in the same file, so \
+    let from_str = trait_fn(name, "FromStr", items).ok_or_else(|| {
+        format!(
+            "{name} derives no `Deserialize` and has no `FromStr` in the same file, so \
                  its values are unknown"
-            )
-        })?;
+        )
+    })?;
     let refused = |what: &str| unread(&format!("{what} in the `from_str` of {name}"));
     let [syn::Stmt::Expr(Expr::Match(body), None)] = from_str.block.stmts.as_slice() else {
         return Err(refused("a body that is not one `match`"));
@@ -903,6 +1013,170 @@ mod tests {
         assert_eq!(
             render(&["crates/b/src/config.rs", "crates/b/src/x.rs"]),
             Err("Demo::a: more than one struct in the crate is `Part`".to_owned())
+        );
+    }
+
+    /// A struct with `#[serde(default)]` takes each default from its own
+    /// `impl Default`, although another one stands before it in the file.
+    #[test]
+    fn a_struct_default_renders_the_values_of_its_own_impl() {
+        let item = r#"
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields, default)]
+            struct Demo {
+                /// A.
+                a: bool,
+                /// B.
+                b: bool,
+                /// C.
+                c: Policy,
+                /// D.
+                #[serde(default)]
+                d: bool,
+            }
+        "#;
+        let rest = |body: &str| {
+            format!(
+                r#"
+                #[derive(Deserialize)]
+                #[serde(rename_all = "snake_case")]
+                enum Policy {{ Skip, Fail }}
+                impl Default for Other {{
+                    fn default() -> Self {{
+                        Other {{ a: false, b: true, c: Policy::Skip, d: true }}
+                    }}
+                }}
+                impl Default for Demo {{
+                    fn default() -> Self {{
+                        {body} {{ a: true, b: false, c: Policy::Fail, d: true }}
+                    }}
+                }}
+                "#
+            )
+        };
+        for body in ["Demo", "Self"] {
+            assert_eq!(
+                declared(item, &rest(body)),
+                Ok(
+                    "| Key | Type | Default | Description |\n|---|---|---|---|\n\
+                     | `a` | bool | `true` | A. |\n\
+                     | `b` | bool | `false` | B. |\n\
+                     | `c` | `skip` \\| `fail` | `fail` | C. |\n\
+                     | `d` | bool | `false` | D. |\n"
+                        .to_owned()
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn a_struct_default_the_generator_cannot_read_is_an_error() {
+        let demo = |body: &str| {
+            declared(
+                "#[derive(Deserialize)]\n#[serde(default)]\nstruct Demo {\n/// A.\na: bool,\n}",
+                &format!("impl Default for Demo {{ fn default() -> Self {{ {body} }} }}"),
+            )
+        };
+        assert!(demo("Demo { a: true }").is_ok());
+        for body in [
+            "let a = true; Demo { a }",
+            "Demo { ..other() }",
+            "Demo { a: true, ..other() }",
+            "Other { a: true }",
+            "other()",
+        ] {
+            assert_eq!(
+                demo(body),
+                Err(
+                    "the body of the `impl Default` of Demo is not read; extend \
+                     xtask/src/commands/option_docs.rs"
+                        .to_owned()
+                ),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_struct_default_value_the_generator_cannot_read_is_an_error() {
+        let demo = |value: &str| {
+            declared(
+                "#[derive(Deserialize)]\n#[serde(default)]\nstruct Demo {\n/// A.\na: Codec,\n}",
+                &format!(
+                    r#"
+                    enum Codec {{ None, Lz4 }}
+                    impl std::str::FromStr for Codec {{
+                        type Err = String;
+                        fn from_str(text: &str) -> Result<Self, String> {{
+                            match text {{
+                                "lz4" => Ok(Codec::Lz4),
+                                other => Err(other.to_owned()),
+                            }}
+                        }}
+                    }}
+                    impl Default for Demo {{ fn default() -> Self {{ Demo {{ a: {value} }} }} }}
+                    "#
+                ),
+            )
+        };
+        assert!(demo("Codec::Lz4").is_ok());
+        for value in ["codec()", "CODEC", "Other::Lz4", "Codec::None", "1"] {
+            assert_eq!(
+                demo(value),
+                Err(
+                    "Demo::a: the value in the `impl Default` of the struct is not read; extend \
+                     xtask/src/commands/option_docs.rs"
+                        .to_owned()
+                ),
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_enum_is_read_from_another_file() {
+        let words = |word: &str| {
+            format!(
+                "#[derive(Deserialize)]\n#[serde(rename_all = \"snake_case\")]\n\
+                 enum Policy {{ {word} }}"
+            )
+        };
+        let render = |beside: &str, others: &[(&str, &str)]| {
+            let demo =
+                format!("#[derive(Deserialize)]\nstruct Demo {{\n/// A.\na: Policy,\n}}\n{beside}");
+            let mut sources = vec![(PathBuf::from("crates/b/src/config.rs"), demo)];
+            sources.extend(
+                others
+                    .iter()
+                    .map(|(path, text)| (PathBuf::from(path), (*text).to_owned())),
+            );
+            find("Demo", &sources).expect("declares Demo once").1
+        };
+        let row = |ty: &str| {
+            Ok(format!(
+                "| Key | Type | Default | Description |\n|---|---|---|---|\n\
+                 | `a` | {ty} | `required` | A. |\n"
+            ))
+        };
+        let (far, near) = (words("Far"), words("Near"));
+        let part = "#[derive(Deserialize)]\nstruct Policy { a: String }";
+
+        assert_eq!(render("", &[("crates/a/src/x.rs", &far)]), row("`far`"));
+        assert_eq!(render("", &[("crates/b/src/x.rs", &far)]), row("`far`"));
+        assert_eq!(render(&near, &[("crates/a/src/x.rs", &far)]), row("`near`"));
+        assert_eq!(
+            render(
+                "",
+                &[("crates/a/src/x.rs", &far), ("crates/b/src/x.rs", part)]
+            ),
+            row("section")
+        );
+        assert_eq!(
+            render(
+                "",
+                &[("crates/a/src/x.rs", &far), ("crates/c/src/x.rs", &near)]
+            ),
+            Err("Demo::a: more than one file declares `enum Policy`".to_owned())
         );
     }
 
@@ -1406,10 +1680,26 @@ mod tests {
         );
         assert_eq!(
             declared(
-                "#[derive(Deserialize)]\n#[serde(default)]\nstruct Demo {}",
+                "#[derive(Default, Deserialize)]\n#[serde(default)]\nstruct Demo {}",
                 ""
             ),
-            Err("Demo: `#[serde(default)]` is not read; extend \
+            Err("Demo has `#[serde(default)]` and no `impl Default` in the same file".to_owned())
+        );
+        assert_eq!(
+            declared(
+                "#[derive(Deserialize)]\n#[serde(default = \"demo\")]\nstruct Demo {}",
+                ""
+            ),
+            Err("Demo: `#[serde(default = \"demo\")]` is not read; extend \
+                 xtask/src/commands/option_docs.rs"
+                .to_owned())
+        );
+        assert_eq!(
+            declared(
+                "#[derive(Deserialize)]\n#[serde(transparent)]\nstruct Demo {}",
+                ""
+            ),
+            Err("Demo: `#[serde(transparent)]` is not read; extend \
                  xtask/src/commands/option_docs.rs"
                 .to_owned())
         );
@@ -1532,6 +1822,7 @@ mod tests {
             "ClickHouseDistributedSection",
             "ClickHouseSinkConfig",
             "ClickHouseStoreConfig",
+            "JsonFormatConfig",
             "KafkaFeedConfig",
             "KafkaSinkConfig",
             "KafkaSourceConfig",

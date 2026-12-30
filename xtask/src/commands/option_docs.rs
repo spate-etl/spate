@@ -315,6 +315,7 @@ fn row(
         Some(None) => match word.as_str() {
             "bool" => "`false`".to_owned(),
             "string map" => "`{}`".to_owned(),
+            "integer" => "`0`".to_owned(),
             _ => match default_word(&ty, source)? {
                 Some(value) => format!("`{value}`"),
                 None => return Err(unread(&format!("the default of the type {word}"))),
@@ -360,7 +361,7 @@ fn type_word(ty: &Type, with: Option<&str>, source: &Source<'_>) -> Result<Strin
         ("String" | "Secret", ..) => "string",
         ("char", ..) => "char",
         ("bool", ..) => "bool",
-        ("usize", ..) => "integer",
+        ("usize" | "u32" | "u64" | "i64", ..) => "integer",
         ("ByteSize", ..) => "bytes",
         ("BTreeMap", _, ["String", "String" | "Secret"]) => "string map",
         ("TlsSection", ..) => "path",
@@ -1299,6 +1300,20 @@ mod tests {
     }
 
     #[test]
+    fn every_integer_type_renders_as_an_integer_with_zero_as_its_default() {
+        for ty in ["usize", "u32", "u64", "i64"] {
+            assert_eq!(
+                rows(
+                    &format!("/// A.\n#[serde(default)]\na: {ty},\n/// B.\nb: {ty},"),
+                    ""
+                ),
+                "| `a` | integer | `0` | A. |\n| `b` | integer | `required` | B. |\n",
+                "{ty}"
+            );
+        }
+    }
+
+    #[test]
     fn a_default_function_that_makes_an_empty_list_renders_brackets() {
         assert_eq!(
             rows(
@@ -1819,9 +1834,9 @@ mod tests {
                 format!("`char` with `text_or_none` {extend}"),
             ),
             (
-                "/// D.\n#[serde(default)]\na: usize,",
+                "/// D.\n#[serde(default)]\na: String,",
                 "",
-                format!("the default of the type integer {extend}"),
+                format!("the default of the type string {extend}"),
             ),
             (
                 "/// D.\n#[serde(default = \"d\")]\na: usize,",
@@ -2115,6 +2130,7 @@ mod tests {
             "ClickHouseSinkConfig",
             "ClickHouseStoreConfig",
             "CsvFormatConfig",
+            "DatagenSourceConfig",
             "JsonFormatConfig",
             "KafkaFeedConfig",
             "KafkaSinkConfig",

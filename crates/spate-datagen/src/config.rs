@@ -17,10 +17,6 @@ use serde::de::IgnoredAny;
 use spate_core::config::{ComponentConfig, ConfigError, SectionPath};
 use std::time::Duration;
 
-/// 2026-01-01T00:00:00Z, in milliseconds. The base for the `fixed` clock:
-/// a round instant a reader recognizes as synthetic.
-pub(crate) const DEFAULT_EPOCH_MS: i64 = 1_767_225_600_000;
-
 /// Most lanes a source will build. Every lane commits a generator, its rings
 /// and a batch-sized arena at `open`, so the count is bounded rather than left
 /// to a typo in a `u32` field.
@@ -52,8 +48,9 @@ fn default_events_per_tick() -> u32 {
     10
 }
 
+/// 2026-01-01T00:00:00Z, a round instant that a reader recognizes as synthetic.
 fn default_epoch_ms() -> i64 {
-    DEFAULT_EPOCH_MS
+    1_767_225_600_000
 }
 
 /// Which built-in dataset to generate.
@@ -106,41 +103,38 @@ pub enum DatagenClock {
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct DatagenSourceConfig {
-    /// The built-in dataset to generate.
+    /// The events to generate. There is one dataset.
     #[serde(default)]
     pub dataset: DatagenDataset,
-    /// Wire format of the payloads.
+    /// The format of the payloads. `avro` needs the feature
+    /// `datagen-apache-avro` on `spate`. See
+    /// [The events](https://spate.kainth.dev/docs/user/connectors/sources/datagen#the-events).
     #[serde(default)]
     pub encoding: DatagenEncoding,
-    /// How many lanes to run, and therefore how many framework partitions
-    /// the pipeline sees. Each lane owns a disjoint slice of the order-id
-    /// space and generates independently; no lane ever reads another's
-    /// state. At least 1, and at most 1024.
+    /// How many partitions the pipeline sees, from 1 to 1,024.
     #[serde(default = "default_partitions")]
     pub partitions: u32,
-    /// Seed of the whole stream. Lane `i` derives its own stream from it, so
-    /// changing `partitions` reshuffles which lane mints which order but
-    /// leaves each lane reproducible.
+    /// Another seed gives another stream.
     #[serde(default)]
     pub seed: u64,
-    /// How often a lane releases a batch. **`0s` means unthrottled**: the
-    /// lane generates as fast as the pipeline consumes, which is what a
-    /// throughput measurement wants and what a demo does not.
+    /// How often each partition releases events. With `0s`, there is no limit,
+    /// and the source generates events as fast as the pipeline takes them.
     #[serde(default = "default_tick_interval", with = "humantime_serde")]
     pub tick_interval: Duration,
-    /// Events released per lane per tick. Ignored when unthrottled. At
-    /// least 1.
+    /// How many events each partition releases in one interval. The minimum
+    /// is 1. It has no effect with `tick_interval: 0s`.
     #[serde(default = "default_events_per_tick")]
     pub events_per_tick: u32,
-    /// Stop after this many events **across all lanes**, then drain the
-    /// pipeline to a clean exit. Absent means the stream never ends.
+    /// Stop after this many events from all partitions together. It cannot be
+    /// less than `partitions`. Without it, the stream does not end.
     #[serde(default)]
     pub count: Option<u64>,
-    /// Where event timestamps come from.
+    /// Where timestamps come from. `fixed` starts at `epoch_ms` and adds 1 ms
+    /// for each event of a partition. `wall` is the time of the machine.
     #[serde(default)]
     pub clock: DatagenClock,
-    /// Base instant for the `fixed` clock, in milliseconds since the Unix
-    /// epoch. Ignored by the `wall` clock.
+    /// The start of the `fixed` clock, in milliseconds since 1970. The default
+    /// is the start of 2026 in UTC.
     #[serde(default = "default_epoch_ms")]
     pub epoch_ms: i64,
 }

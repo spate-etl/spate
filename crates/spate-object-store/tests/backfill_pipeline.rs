@@ -137,10 +137,19 @@ fn one_huge_object_spans_many_batches_in_order() {
         max_records: 64, // force ~47 batches through one object
         ..RuntimeOptions::default()
     };
-    let l = launch(&fx.config_yaml(""), options);
+    // The sink writes many small batches, one at a time. With two in flight a
+    // later batch can start first.
+    let yaml = PipelineYaml::file("s3-backfill-order", &fx.dir.path().join("data"))
+        .sink("chunk", "{ target_bytes: 512 }")
+        .sink("batch", "{ max_rows: 64 }")
+        .sink("inflight", "{ max_per_shard: 1 }")
+        .build();
+    let l = launch(&yaml, options);
     let report = l.run.wait_exit(spate_test::HANG).unwrap().unwrap();
     assert_eq!(report.state, ExitState::Completed);
     let rows = captured_rows(&l.script);
+    let writes = l.script.writes().len();
+    assert!(writes > 1, "one write cannot show the order between writes");
     assert_eq!(
         rows,
         recs("big", n),

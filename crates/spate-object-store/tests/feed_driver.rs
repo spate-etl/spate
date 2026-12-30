@@ -14,15 +14,11 @@ use spate_core::clock::tokio::{Clock as _, TestClock as IoTestClock};
 use spate_core::config::{FeedSection, PipelineConfig};
 use spate_core::feed::memory::{FeedCounts, MemoryFeed};
 use spate_core::feed::{Feed, FeedErrorKind, FeedOrigin, Receipt, STOP_RESERVE, Unit};
-use spate_core::pipeline::{ExitState, Pipeline, RuntimeOptions};
-use spate_core::sink::SinkPoolConfig;
+use spate_core::pipeline::{ExitState, RuntimeOptions};
 use spate_core::source::{Source, SourceCtx};
 use spate_object_store::s3::S3Source;
 use spate_object_store::{DescriptorObject, SplitDescriptor};
-use spate_test::{
-    FeedScript, PipelineRun, SinkScript, TestEncoder, WriteOutcome, capture_sink,
-    passthrough_runtime, scripted_feed, wait_until,
-};
+use spate_test::{FeedScript, SinkScript, WriteOutcome, scripted_feed, wait_until};
 use std::fs;
 use std::num::NonZeroUsize;
 use std::path::Path;
@@ -32,10 +28,10 @@ use support::scripted_store::{HeadAnswer, ScriptedStore};
 use support::spy::{SpyOptions, spying_local_store};
 use support::{
     DRAIN_TIMEOUT, HANG, Launched, NO_BUCKET, PipelineYaml, captured_rows, data_dir, etag_of, exit,
-    key_of, launch_customized, launch_customized_on_clock, launch_keyed_customized,
-    launch_keyed_on_notifications, launch_on_notifications, launch_with_feed,
-    launch_with_feed_on_clock, line_framer, lines_bytes, notification, recs, sorted, stop,
-    test_options, two_range_unit, unit_over,
+    key_of, launch_customized, launch_customized_on_clock, launch_customized_runtime,
+    launch_keyed_customized, launch_keyed_on_notifications, launch_on_notifications,
+    launch_with_feed, launch_with_feed_on_clock, line_framer, lines_bytes, notification, recs,
+    sorted, stop, test_options, two_range_unit, unit_over,
 };
 
 fn stage(data: &Path, name: &str, rows: &[String]) {
@@ -729,42 +725,16 @@ fn launch_one_row_writes(
     let yaml = PipelineYaml::file("s3-feed-row-writes", data)
         .fed_by_code()
         .threads(1)
-        .build()
-        .replace(
-            "sink: { capture: {} }",
-            "sink: { capture: {}, chunk: { target_bytes: 64 } }",
-        );
-    let mut config = PipelineConfig::from_str(&yaml).unwrap();
-    config.pipeline.name = spate_test::unique_name(&config.pipeline.name);
-    let name = config.pipeline.name.clone();
-    let pipeline = Pipeline::from_config(config).unwrap();
-    let io = pipeline.io_handle();
-    let source = S3Source::from_component_config(&pipeline.config().source, &io, line_framer)
-        .unwrap()
-        .with_feed(feed);
-    let mut pool = SinkPoolConfig::default();
-    pool.batch.max_rows = 1;
-    pool.batch.linger = Duration::from_millis(10);
-    let (sink, script) = capture_sink(1, 1);
-    pre(&script);
-    let runtime = passthrough_runtime(
-        pipeline,
-        source,
-        sink.with_pool_config(pool),
-        TestEncoder,
-        RuntimeOptions {
-            max_records: 4,
-            ..test_options()
-        },
-    );
-    let shutdown = runtime.shutdown_handle();
-    let run = PipelineRun::spawn(move || runtime.run());
-    Launched {
-        run,
-        script,
-        shutdown,
-        pipeline: name,
-    }
+        .sink("chunk", "{ target_bytes: 64 }")
+        .sink("batch", "{ max_rows: 1, linger: 10ms }")
+        .build();
+    let options = RuntimeOptions {
+        max_records: 4,
+        ..test_options()
+    };
+    launch_customized(&yaml, options, pre, move |source, _io| {
+        source.with_feed(feed)
+    })
 }
 
 /// Pins that a unit whose records span several sink writes, one of them
@@ -962,30 +932,18 @@ fn a_finished_unit_is_acknowledged_before_the_poll_timeout() {
     let yaml = PipelineYaml::file("s3-feed-wake", &data)
         .fed_by_code()
         .checkpoint("1h")
+        .sink("batch", "{ linger: 10ms }")
         .build();
-    let mut config = PipelineConfig::from_str(&yaml).unwrap();
-    config.pipeline.name = spate_test::unique_name(&config.pipeline.name);
-    let pipeline = Pipeline::from_config(config).unwrap();
-    let io = pipeline.io_handle();
-    let source = S3Source::from_component_config(&pipeline.config().source, &io, line_framer)
-        .unwrap()
-        .with_store(store)
-        .with_feed(Arc::new(feed));
-    let mut pool = SinkPoolConfig::default();
-    pool.batch.linger = Duration::from_millis(10);
-    let (sink, sink_script) = capture_sink(1, 1);
-    let runtime = passthrough_runtime(
-        pipeline,
-        source,
-        sink.with_pool_config(pool),
-        TestEncoder,
-        RuntimeOptions {
-            event_poll_timeout: Duration::from_hours(1),
-            ..test_options()
-        },
+    let options = RuntimeOptions {
+        event_poll_timeout: Duration::from_hours(1),
+        ..test_options()
+    };
+    let l = launch_customized(
+        &yaml,
+        options,
+        |_| {},
+        move |source, _io| source.with_store(store).with_feed(Arc::new(feed)),
     );
-    let shutdown = runtime.shutdown_handle();
-    let run = PipelineRun::spawn(move || runtime.run());
 
     wait_until(HANG, "the reader renews the unit", || {
         renewals_of(&script, receipt) > 0
@@ -995,13 +953,12 @@ fn a_finished_unit_is_acknowledged_before_the_poll_timeout() {
         script.acknowledged() == vec![receipt]
     });
 
-    shutdown.trigger();
+    l.shutdown.trigger();
     // The reader is parked for up to the poll timeout; only a scripted call
     // wakes it to see the shutdown.
     script.hold_publishes();
-    let report = run.wait_exit(HANG).expect("the run exits").unwrap();
-    assert_eq!(report.state, ExitState::Completed);
-    assert_eq!(sorted(captured_rows(&sink_script)), sorted(recs("w", 30)));
+    assert_eq!(exit(&l).state, ExitState::Completed);
+    assert_eq!(sorted(captured_rows(&l.script)), sorted(recs("w", 30)));
 }
 
 /// Pins that a unit whose last sink write resolves after its partition's
@@ -1018,42 +975,28 @@ fn a_unit_whose_write_outlasts_the_chase_is_acknowledged_before_the_tick() {
     let yaml = PipelineYaml::file("s3-feed-late-ack", &data)
         .fed_by_code()
         .checkpoint("300s")
+        .sink("batch", "{ linger: 10ms }")
         .build();
-    let mut config = PipelineConfig::from_str(&yaml).unwrap();
-    config.pipeline.name = spate_test::unique_name(&config.pipeline.name);
-    let pipeline = Pipeline::from_config(config).unwrap();
-    let io = pipeline.io_handle();
-    let source = S3Source::from_component_config(&pipeline.config().source, &io, line_framer)
-        .unwrap()
-        .with_feed(Arc::new(feed));
-    let mut pool = SinkPoolConfig::default();
-    pool.batch.linger = Duration::from_millis(10);
-    let (sink, sink_script) = capture_sink(1, 1);
-    sink_script.enqueue_global(WriteOutcome::ok().held());
-    let runtime = passthrough_runtime(
-        pipeline,
-        source,
-        sink.with_pool_config(pool),
-        TestEncoder,
-        RuntimeOptions {
-            event_poll_timeout: Duration::from_millis(100),
-            ..test_options()
-        },
-    )
-    .with_chase_window(Duration::ZERO);
-    let shutdown = runtime.shutdown_handle();
-    let run = PipelineRun::spawn(move || runtime.run());
+    let options = RuntimeOptions {
+        event_poll_timeout: Duration::from_millis(100),
+        ..test_options()
+    };
+    let l = launch_customized_runtime(
+        &yaml,
+        options,
+        |sink| sink.enqueue_global(WriteOutcome::ok().held()),
+        |runtime| runtime.with_chase_window(Duration::ZERO),
+        move |source, _io| source.with_feed(Arc::new(feed)),
+    );
 
-    wait_until(HANG, "the write is held", || sink_script.held_writes() == 1);
-    sink_script.release_writes();
+    wait_until(HANG, "the write is held", || l.script.held_writes() == 1);
+    l.script.release_writes();
     wait_until(HANG, "the unit is acknowledged", || {
         script.acknowledged() == vec![receipt]
     });
 
-    shutdown.trigger();
-    let report = run.wait_exit(HANG).expect("the run exits").unwrap();
-    assert_eq!(report.state, ExitState::Completed);
-    assert_eq!(sorted(captured_rows(&sink_script)), sorted(recs("w", 30)));
+    stop(&l);
+    assert_eq!(sorted(captured_rows(&l.script)), sorted(recs("w", 30)));
 }
 
 /// A unit naming a zero-byte object whose key ends in `/` is acknowledged

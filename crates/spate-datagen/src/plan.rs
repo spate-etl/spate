@@ -583,6 +583,9 @@ mod tests {
         };
         let at = EventPlan::new(&cfg, 0).next().1;
         // Any real host clock is past the fixed clock's synthetic epoch.
-        assert!(at > crate::config::DEFAULT_EPOCH_MS, "wall clock read {at}");
+        assert!(
+            at > DatagenSourceConfig::default().epoch_ms,
+            "wall clock read {at}"
+        );
     }
 }

@@ -4,6 +4,8 @@ description: "The Datagen source generates a stream of shop events for demos, te
 
 # Datagen source
 
+import SourceOptions from '../../../../_options/DatagenSourceConfig.mdx';
+
 The Datagen source generates a stream of shop events inside the pipeline's
 process. It connects to nothing, so a pipeline can run with no broker and no
 bucket.
@@ -37,17 +39,7 @@ the complete program, and it needs no server.
 These keys go under `source.datagen`. Each one has a default, so `datagen: {}`
 is a complete section. The source takes no `store`.
 
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `dataset` | `storefront` | `storefront` | The events to generate. There is one dataset. |
-| `encoding` | `json` \| `avro` | `json` | The format of the payloads. See [The events](#the-events). |
-| `partitions` | integer | `4` | How many partitions the pipeline sees, from 1 to 1,024. |
-| `seed` | integer | `0` | Another seed gives another stream. |
-| `tick_interval` | duration | `100ms` | How often each partition releases events. With `0s`, there is no limit, and the source generates events as fast as the pipeline takes them. |
-| `events_per_tick` | integer | `10` | How many events each partition releases in one interval. The minimum is 1. It has no effect with `tick_interval: 0s`. |
-| `count` | integer | `none` | Stop after this many events from all partitions together. It cannot be less than `partitions`. Without it, the stream does not end. |
-| `clock` | `fixed` \| `wall` | `fixed` | Where timestamps come from. `fixed` starts at `epoch_ms` and adds 1 ms for each event of a partition. `wall` is the time of the machine. |
-| `epoch_ms` | integer | `1767225600000` | The start of the `fixed` clock, in milliseconds since 1970. The default is the start of 2026 in UTC. |
+<SourceOptions />
 
 The highest rate is `partitions` × `events_per_tick` ÷ `tick_interval`, which is
 400 events each second with the defaults. A slow pipeline runs below that rate,

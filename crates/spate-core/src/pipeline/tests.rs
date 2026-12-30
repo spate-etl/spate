@@ -6832,7 +6832,8 @@ fn start_holding_acks(
     )
 }
 
-/// Hints `partition` and waits for the next pass, so a test may move the clock.
+/// Hints `partition` and waits for the next pass. The controller has then sent
+/// the hint's flush requests, and a test may move the clock.
 // The fake logs the hint as it hands it over, before the controller reads the
 // clock for the window's end. Advancing earlier would move that end.
 //
@@ -12517,11 +12518,7 @@ fn a_thread_reads_nothing_after_its_flush_panics() {
     reached.recv_timeout(HANG).expect("the first poll is held");
     // The flush request is on the thread's channel before the poll returns the
     // first batch, so it is served before a second poll.
-    h.script
-        .lock()
-        .unwrap()
-        .push_back(Script::CommitReady(vec![PartitionId(0)]));
-    wait_for_a_later_event_poll(&h, "the hint is delivered");
+    hint(&h, PartitionId(0));
     go.send(()).unwrap();
     joined(&h);
     assert_eq!(polls_of(&h, 0), 1);

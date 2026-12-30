@@ -3,6 +3,7 @@
 //! sink's check raised.
 
 use crate::error::FatalError;
+use crate::pipeline::RunFailure;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 /// A sink's refusal to write, with its reason. Once set it holds for the run.
@@ -18,7 +19,7 @@ pub(crate) type SinkRefusal = Arc<OnceLock<String>>;
 pub(crate) struct SinkFailures {
     abandoned: Arc<Mutex<Vec<(String, String)>>>,
     refusals: Arc<Mutex<Vec<(String, SinkRefusal)>>>,
-    fatal: Arc<OnceLock<FatalError>>,
+    run: RunFailure,
 }
 
 impl SinkFailures {
@@ -66,17 +67,17 @@ impl SinkFailures {
     ///
     /// The run's failure is set before the refusal, so a controller that
     /// sees a batch the refusal abandoned also finds the failure. Only the
-    /// first failure and the first refusal are kept.
+    /// run's first failure and the first refusal are kept. The caller logs the
+    /// refusal.
     pub(crate) fn refuse(&self, sink: &str, reason: &str) {
-        let _ = self
-            .fatal
-            .set(FatalError::new("sink", format!("sink `{sink}`: {reason}")));
+        self.run
+            .keep(FatalError::new("sink", format!("sink `{sink}`: {reason}")));
         let _ = self.refusal(sink).set(reason.to_owned());
     }
 
-    /// The failure a sink raised for the run, if any has.
-    pub(crate) fn fatal(&self) -> Option<FatalError> {
-        self.fatal.get().cloned()
+    /// The register of the run's first failure, which a refusal is kept in.
+    pub(crate) fn run_failure(&self) -> &RunFailure {
+        &self.run
     }
 }
 
@@ -108,12 +109,12 @@ mod tests {
     #[test]
     fn refusing_keeps_the_first_failure_and_stops_only_that_sink() {
         let failures = SinkFailures::new();
-        assert_eq!(failures.fatal(), None);
+        assert_eq!(failures.run_failure().get(), None);
         failures.refuse("a", "first");
         failures.refuse("b", "second");
         failures.refuse("a", "again");
         assert_eq!(
-            failures.fatal(),
+            failures.run_failure().get(),
             Some(FatalError::new("sink", "sink `a`: first"))
         );
         assert_eq!(

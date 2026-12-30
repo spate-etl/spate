@@ -164,6 +164,12 @@ So does a source call that does not return, with the component `source`.
 `ExitState::Failed` carries the failing component and reason; Kubernetes
 restarts the pod and the data replays.
 
+If more than one thing fails, `ExitState::Failed` carries the first failure.
+That failure is also logged at `ERROR` when it happens, so the log has the cause
+even if the process is killed before `run` returns. Later failures are logged
+too. One rate limit covers the later failures of all the pipeline threads, so
+some of those can be missing from the log.
+
 Two more fields say what a stop left behind. Neither changes the exit code.
 
 - **`unacknowledged_batches`** counts the batches past the last acknowledged
@@ -272,8 +278,8 @@ The `step` in the log line says what happened to the data:
 - **`before the drain`**: the sink abandons what it holds, and that data
   replays. `final_watermarks` is empty.
 
-The report names the component `source`, or an earlier failure if `run` knows of
-one. It can miss a failure that came just before the call.
+If something failed the run before `run` gave up, the report names that failure.
+Otherwise it names the component `source`.
 
 Restart the process to end the call. Until the call returns, a pipeline with the
 same name cannot start in that process.

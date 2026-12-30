@@ -13,8 +13,9 @@
 //!
 //! Communication: the controller sends `ThreadControl` messages to
 //! drivers (lane assignment, drain barriers); drivers send `DriverEvent`
-//! requests back (pause/resume and fatal reports). Only the controller
-//! touches the [`Source`](crate::source::Source). All channels are unbounded
+//! requests back (pause/resume). A failure on any thread goes in one
+//! `RunFailure`. Only the controller touches the
+//! [`Source`](crate::source::Source). All channels are unbounded
 //! crossbeam channels; control traffic is rare and must never block a poll
 //! loop.
 //!
@@ -36,8 +37,11 @@
 mod builder;
 mod controller;
 pub(crate) mod driver;
+mod run_failure;
 mod runtime;
 mod state_gauge;
+
+pub(crate) use run_failure::RunFailure;
 
 pub use builder::{BuildError, ChainCtx, Pipeline, PipelineError, SinkOptions};
 pub use runtime::{PipelineRuntime, RuntimeOptions, ShutdownHandle, StartError};
@@ -102,7 +106,8 @@ pub(crate) enum PauseCause {
     Ceiling { epoch: u32 },
 }
 
-/// Requests and reports a driver thread sends the controller.
+/// Requests a driver thread sends the controller. It records a failure in the
+/// run's [`RunFailure`].
 #[derive(Debug)]
 pub(crate) enum DriverEvent {
     /// Pause these lanes at the source for `cause`.
@@ -116,8 +121,6 @@ pub(crate) enum DriverEvent {
         lanes: Vec<LaneId>,
         cause: PauseCause,
     },
-    /// The chain failed, or the thread panicked; the pipeline must stop.
-    Fatal { thread: usize, error: FatalError },
 }
 
 /// What the sink reported when draining at shutdown, as
@@ -192,7 +195,8 @@ pub enum ExitState {
     /// [`ExitReport::hand_back_error`] report.
     Completed,
     /// A fatal error stopped the pipeline; the process should exit
-    /// non-zero.
+    /// non-zero. It carries the first failure of the run. Later ones are only
+    /// logged, and those of the pipeline threads are rate-limited.
     Failed(FatalError),
 }
 

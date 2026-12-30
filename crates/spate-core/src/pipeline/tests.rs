@@ -1892,6 +1892,36 @@ fn drained_with_failing_commit_fails_instead_of_completing() {
     );
 }
 
+/// A drained source with a failed final flush fails the run, although its last
+/// commit succeeded.
+#[test]
+fn drained_with_only_a_failing_flush_fails_instead_of_completing() {
+    let h = start(|shared, log| FakeChain {
+        shared,
+        log,
+        mode: ChainMode::Ok,
+        batches_seen: 0,
+    });
+    h.shared.lock().unwrap().fail_flushes = true;
+    assign_one_lane(&h, &[0..10, 10..20]);
+    wait_until(HANG, "all payloads consumed", || {
+        h.chain.consumed.load(Ordering::Relaxed) == 20
+    });
+    h.script.lock().unwrap().push_back(Script::Drained);
+    let report = h.join.join().unwrap().unwrap();
+    let ExitState::Failed(failure) = report.state else {
+        panic!("drained exit with a failed flush must fail, not complete");
+    };
+    assert_eq!(failure.component, "source");
+    assert!(
+        failure
+            .reason
+            .contains("(0 partition(s) uncommitted, final flush failed)"),
+        "{}",
+        failure.reason
+    );
+}
+
 /// The last commit of a stop goes through `Source::commit`, once, after the
 /// drain.
 #[test]
@@ -7946,7 +7976,7 @@ fn a_fatal_check_refuses_its_sink_for_the_rest_of_the_run() {
         "a refused sink's check is not run again"
     );
     assert_eq!(
-        failures.fatal(),
+        failures.run_failure().get(),
         Some(FatalError::new(
             "sink",
             "sink `a`: sink error (Fatal): scripted check"
@@ -8022,7 +8052,7 @@ fn a_check_that_cannot_tell_leaves_readiness_and_sets_its_gauge() {
                     health.unready()
                 );
                 assert_eq!(failing(), 1.0, "round {round}");
-                assert_eq!(failures.fatal(), None, "round {round}");
+                assert_eq!(failures.run_failure().get(), None, "round {round}");
                 assert!(failures.refusal("a").get().is_none(), "round {round}");
                 assert_eq!(count("could not tell"), 1, "round {round}");
                 tokio::time::sleep(Duration::from_secs(4)).await;
@@ -8100,7 +8130,7 @@ fn a_check_that_never_answers_sets_its_gauge_and_not_the_probe() {
         drop(task);
     });
     assert_eq!(
-        failures.fatal(),
+        failures.run_failure().get(),
         None,
         "a check that never answers refuses nothing"
     );
@@ -8778,7 +8808,7 @@ fn every_check_runs_past_a_failed_probe_and_a_panicking_check() {
     assert_eq!(calls.load(Ordering::SeqCst), 3);
     assert_eq!(health.unready(), ["awaiting sink connection"]);
     assert_eq!(failing(), 1.0, "a panic could not tell");
-    assert_eq!(failures.fatal(), None, "a panic is no answer");
+    assert_eq!(failures.run_failure().get(), None, "a panic is no answer");
 }
 
 /// Pins that a sink probe panicking after a successful probe turns readiness
@@ -8891,6 +8921,8 @@ struct HookedSource {
     on_stop_reading: Option<Hook>,
     on_commit: Option<Hook>,
     on_flush: Option<Hook>,
+    /// Shared, so a test can set it while the source runs.
+    on_pause: Arc<Mutex<Option<Hook>>>,
     /// Claim the gauge `depth` in `attach_metrics`, as a connector would.
     claim_gauge: bool,
     claimed: Option<crate::metrics::ClaimedGauge>,
@@ -8908,6 +8940,7 @@ impl HookedSource {
             on_stop_reading: None,
             on_commit: None,
             on_flush: None,
+            on_pause: Arc::default(),
             claim_gauge: false,
             claimed: None,
             refuse_feed: false,
@@ -8952,6 +8985,11 @@ impl Source for HookedSource {
     fn flush_commits(&mut self) -> Result<(), SourceError> {
         run_hook(&mut self.on_flush);
         self.inner.flush_commits()
+    }
+    fn pause(&mut self, lanes: &[LaneId]) -> Result<(), SourceError> {
+        let mut hook = self.on_pause.lock().unwrap().take();
+        run_hook(&mut hook);
+        self.inner.pause(lanes)
     }
     fn configure_feed(
         &mut self,
@@ -10128,9 +10166,8 @@ fn a_run_that_gives_up_before_the_drain_keeps_a_thread_failure() {
     run.shutdown.trigger();
     let line = run.gives_up_after(TEST_DRAIN + HELD_GRACE);
     assert!(line.contains("step=\"before the drain\""), "{line}");
-    let logged = run
-        .logs
-        .wait_for_line(HANG, "pipeline thread reported fatal");
+    let logged = run.logs.wait_for_line(HANG, "the run failed");
+    assert!(logged.contains("thread=0"), "{logged}");
     assert!(logged.contains("the disk is gone"), "{logged}");
     drop(release);
     run.wait_for_the_teardown();
@@ -10138,6 +10175,278 @@ fn a_run_that_gives_up_before_the_drain_keeps_a_thread_failure() {
     let (component, reason) = failure(&report);
     assert_eq!(component, "driver-0");
     assert!(reason.contains("the disk is gone"), "{reason}");
+}
+
+/// Script `run`'s one lane, wait until it has delivered both batches, and
+/// have the next commit fail fatally.
+fn deliver_then_refuse_the_commit(shared: &SharedLog, script: &SharedScript) {
+    shared
+        .lock()
+        .unwrap()
+        .commit_errors
+        .push_back(SourceError::fatal("the credentials were rejected"));
+    script
+        .lock()
+        .unwrap()
+        .push_back(Script::Assign(vec![lane(0, 0, &[0..5, 5..10])]));
+    wait_until(HANG, "the lane to deliver its batches", || {
+        shared.lock().unwrap().lane_polls.len() > 2
+    });
+}
+
+/// A config with no commit tick inside a test.
+fn no_tick_config(threads: usize) -> PipelineConfig {
+    let mut cfg = test_config(threads);
+    cfg.checkpoint.interval = Duration::from_secs(3600);
+    cfg
+}
+
+/// A revocation's commit that fails fatally is what the run fails on, and is
+/// logged, when the flush after it never returns. Once released, the
+/// controller drains to the stop's deadline, which has passed, so the teardown
+/// ends without the clock moving. Regression for #3073.
+#[test]
+fn a_run_that_gives_up_before_the_drain_keeps_a_failed_commit() {
+    let (source, shared, script) = FakeSource::new();
+    let (source, entered, release) = holding(source, |s| &mut s.on_flush);
+    let run = run_held(no_tick_config(1), source, None);
+    deliver_then_refuse_the_commit(&shared, &script);
+    script
+        .lock()
+        .unwrap()
+        .push_back(Script::Revoke(vec![LaneId(0)]));
+    entered.recv_timeout(HANG).expect("the revocation flushes");
+    let logged = run.logs.wait_for_line(HANG, "the run failed");
+    assert!(logged.contains("the credentials were rejected"), "{logged}");
+    run.shutdown.trigger();
+    let line = run.gives_up_after(TEST_DRAIN + HELD_GRACE);
+    assert!(line.contains("step=\"before the drain\""), "{line}");
+    drop(release);
+    run.wait_for_the_teardown();
+    let report = run.report();
+    let (component, reason) = failure(&report);
+    assert_eq!(component, "source");
+    assert!(reason.contains("the credentials were rejected"), "{reason}");
+}
+
+/// A final commit that fails fatally is what the run fails on when the final
+/// flush after it never returns.
+#[test]
+fn a_run_that_gives_up_on_its_final_flush_keeps_a_failed_final_commit() {
+    let (source, shared, script) = FakeSource::new();
+    let (source, entered, release) = holding(source, |s| &mut s.on_flush);
+    let run = run_held(no_tick_config(1), source, None);
+    deliver_then_refuse_the_commit(&shared, &script);
+    run.shutdown.trigger();
+    entered.recv_timeout(HANG).expect("the final flush runs");
+    let line = run.gives_up_after(TEST_DRAIN + HELD_GRACE);
+    assert!(line.contains("step=\"final commit\""), "{line}");
+    drop(release);
+    run.wait_for_the_teardown();
+    let report = run.report();
+    let (_, reason) = failure(&report);
+    assert!(reason.contains("the credentials were rejected"), "{reason}");
+    let error = report.final_commit_error.as_ref().map(SourceError::reason);
+    assert!(
+        error.is_some_and(|e| e.contains("did not return")),
+        "{error:?}"
+    );
+}
+
+/// A source that panics after its commit failed fatally leaves the commit as
+/// the run's failure.
+#[test]
+fn a_controller_panic_keeps_an_earlier_failure() {
+    let (source, shared, script) = FakeSource::new();
+    let mut source = HookedSource::new(source);
+    source.on_flush = Some(Box::new(|| panic!("scripted flush panic")));
+    let run = run_held(no_tick_config(1), source, None);
+    deliver_then_refuse_the_commit(&shared, &script);
+    script
+        .lock()
+        .unwrap()
+        .push_back(Script::Revoke(vec![LaneId(0)]));
+    run.wait_for_the_teardown();
+    let report = run.report();
+    let (component, reason) = failure(&report);
+    assert_eq!(component, "source");
+    assert!(reason.contains("the credentials were rejected"), "{reason}");
+}
+
+/// A pipeline thread's failure ends the controller's pass before it serves a
+/// pause another thread asked for, so a `pause` that never returns does not
+/// hold the run. Regression for #3073.
+#[test]
+fn a_thread_failure_ends_the_run_before_a_pending_pause() {
+    let (source, shared, script) = FakeSource::new();
+    let (source, committing, release_commit) = holding(source, |s| &mut s.on_commit);
+    let on_pause = Arc::clone(&source.on_pause);
+    let (hook, pausing, release_pause) = blocking_hook();
+    let mut cfg = test_config(2);
+    cfg.checkpoint.max_pending_batches = 1;
+    let (reached_tx, reached) = mpsc::channel();
+    let (release_poll, poll_held) = mpsc::channel();
+    shared
+        .lock()
+        .unwrap()
+        .held_polls
+        .insert(LaneId(1), (reached_tx, poll_held));
+    let run = run_held(cfg, source, None);
+    let one = std::slice::from_ref(&(0..5));
+    script
+        .lock()
+        .unwrap()
+        .push_back(Script::Assign(vec![lane(0, 0, one), lane(1, 1, one)]));
+    reached.recv_timeout(HANG).expect("lane 1's poll is held");
+    committing
+        .recv_timeout(HANG)
+        .expect("a tick's commit is held");
+    // Set only now, because a slow controller can serve a pause of lane 0
+    // before its first commit.
+    *on_pause.lock().unwrap() = Some(hook);
+    shared
+        .lock()
+        .unwrap()
+        .lane_poll_errors
+        .push_back(SourceError::fatal("the disk is gone"));
+    run.logs.wait_for_line(HANG, "the disk is gone");
+    // Nothing is harvested while the commit is held, so lane 1 stays at the
+    // ceiling and its thread asks for a pause.
+    drop(release_poll);
+    run.logs
+        .wait_for_line(HANG, "pausing its lanes at the source partition=1");
+    let passes = || {
+        let log = shared.lock().unwrap();
+        log.finished_calls.get(&LaneId(1)).copied()
+    };
+    // The line comes before the request, and the next pass after it.
+    let before = passes();
+    wait_until(HANG, "lane 1's next pass", || passes() > before);
+    drop(release_commit);
+    run.wait_for_the_teardown();
+    assert!(pausing.try_recv().is_err(), "the source was paused");
+    drop(release_pause);
+    let report = run.report();
+    let (_, reason) = failure(&report);
+    assert!(reason.contains("the disk is gone"), "{reason}");
+}
+
+/// A thread that fails as `run` stops it is no cause: a run that gave up on
+/// its source names the source, and one with a panicked controller names the
+/// controller.
+#[test]
+fn a_thread_that_fails_as_run_stops_it_is_not_the_cause() {
+    for held in [true, false] {
+        let (source, shared, script) = FakeSource::new();
+        let (source, entered, release) = holding(source, |s| &mut s.on_commit);
+        shared.lock().unwrap().panicking_drops.insert(LaneId(0));
+        let run = run_held(test_config(1), source, None);
+        let one = std::slice::from_ref(&(0..5));
+        script
+            .lock()
+            .unwrap()
+            .push_back(Script::Assign(vec![lane(0, 0, one)]));
+        entered.recv_timeout(HANG).expect("a tick's commit is held");
+        let want = if held {
+            run.shutdown.trigger();
+            run.gives_up_after(TEST_DRAIN + HELD_GRACE);
+            drop(release);
+            "source"
+        } else {
+            script.lock().unwrap().push_back(Script::PanicPoll);
+            drop(release);
+            "controller"
+        };
+        run.wait_for_the_teardown();
+        let late = run
+            .logs
+            .wait_for_line(HANG, "another failure after the run failed");
+        assert!(late.contains("component=driver-0"), "{late}");
+        assert_eq!(failure(&run.report()).0, want);
+    }
+}
+
+/// A source that drained its input while a pipeline thread did not stop fails
+/// on the thread. The batch it left unacknowledged is still counted.
+#[test]
+fn a_drained_run_names_the_thread_that_did_not_stop() {
+    let (source, shared, script) = FakeSource::new();
+    {
+        let mut log = shared.lock().unwrap();
+        log.log_lane_drops = true;
+        log.lost_acks.insert(LaneId(0), LostAck::Error);
+    }
+    let run = run_held(test_config(2), HookedSource::new(source), None);
+    script.lock().unwrap().push_back(Script::Assign(vec![lane(
+        0,
+        0,
+        std::slice::from_ref(&(0..5)),
+    )]));
+    wait_until(HANG, "the lane to lose its batch", || {
+        shared.lock().unwrap().lost_acks.is_empty()
+    });
+    let (reached_tx, reached) = mpsc::channel();
+    let (release_poll, poll_held) = mpsc::channel();
+    shared
+        .lock()
+        .unwrap()
+        .held_polls
+        .insert(LaneId(0), (reached_tx, poll_held));
+    reached.recv_timeout(HANG).expect("the lane's poll is held");
+    {
+        let mut script = script.lock().unwrap();
+        // Its own event, so the lane goes to the thread that has none.
+        script.push_back(Script::Add(vec![lane(1, 1, &[])]));
+        script.push_back(Script::Drained);
+    }
+    // The free thread drops its lane on its `Shutdown`, which the controller
+    // sends after it has read the threads' deadline.
+    wait_until(HANG, "the free thread to drop its lane", || {
+        let log = shared.lock().unwrap();
+        log.log.iter().any(|e| *e == "lane-dropped")
+    });
+    run.clock.advance(TEST_DRAIN + Duration::from_millis(500));
+    wait_until(HANG, "run to return", || run.join.is_finished());
+    drop(release_poll);
+    run.wait_for_the_teardown();
+    let report = run.report();
+    assert_eq!(failure(&report).0, "driver-0");
+    assert_eq!(report.unacknowledged_batches, Some(1));
+}
+
+/// A source that drains in the poll a stop arrived in keeps the whole
+/// `drain_timeout`, even when the stop's own deadline has passed.
+#[test]
+fn a_source_that_drains_as_a_stop_arrives_keeps_its_drain_timeout() {
+    let (source, _shared, script) = FakeSource::new();
+    let (source, entered, release) = holding(source, |s| &mut s.on_poll);
+    script.lock().unwrap().push_back(Script::Drained);
+    let run = run_held(test_config(1), source, None);
+    entered.recv_timeout(HANG).expect("a poll is held");
+    run.shutdown.trigger();
+    run.clock.advance(TEST_DRAIN);
+    drop(release);
+    run.wait_for_the_teardown();
+    assert_eq!(*run.budgets.lock().unwrap(), vec![TEST_DRAIN]);
+    assert_eq!(run.report().state, ExitState::Completed);
+}
+
+/// A sink refused while the source opens fails the run, and the source that
+/// did open is still asked to hand back and to flush.
+#[test]
+fn a_sink_refused_during_open_still_ends_the_source_in_order() {
+    let (source, shared, _script) = FakeSource::new();
+    let (source, entered, release) = holding(source, |s| &mut s.on_open);
+    let run = run_held(test_config(1), source, None);
+    entered.recv_timeout(HANG).expect("the source opens");
+    run.failures.refuse("default", "the table is gone");
+    drop(release);
+    run.wait_for_the_teardown();
+    {
+        let log = shared.lock().unwrap();
+        assert_eq!((log.stop_reading_calls, log.flush_commits_calls), (1, 1));
+    }
+    assert_eq!(failure(&run.report()).0, "sink");
 }
 
 /// A run that gives up on its final flush after a pipeline thread did not stop

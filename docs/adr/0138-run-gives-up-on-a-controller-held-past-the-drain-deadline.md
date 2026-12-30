@@ -5,7 +5,7 @@ description: "Pipeline::run gives up on a source call that outlasts the drain de
 # ADR-0138 — `run` gives up on a controller held past the drain deadline
 
 - **Status:** accepted
-- **Date:** 2026-12-28
+- **Date:** 2026-12-30
 - **Supersedes:** —
 - **Superseded by:** —
 
@@ -57,12 +57,12 @@ a shipped source is inside its own bounds.
 grace. It counts from the drain deadline, or from the controller's last report
 when `run` handled that later. The controller reports when the drain begins,
 when the lanes have drained, and just before the final commit. The last of these
-carries the state of the run, and `run` returns it when the commit does not end.
-The first report carries the failure that began the drain, and `run` reads for
-itself a pipeline thread's failure or a sink's refusal that the held controller
-has not taken. The exit report keeps such a failure. One the controller took
-before a call held it, ahead of its first report, is missing from the exit
-report.
+carries what the run has committed and left behind, and `run` returns it when
+the commit does not end. The controller, the pipeline threads, the sinks' checks
+and `run` record a failure in one register, which keeps the first. `run` reads
+it when it gives up, so the exit report carries an earlier failure whichever
+thread found it. A failure passed along in the controller's reports would be
+lost when a call held the controller before its next one.
 
 Bounding the final commit alone left a hang in `poll_events`. A grace of 3 s
 would fail a Kafka run on a coordinator that takes 3 to 10 s to answer, and that
@@ -106,8 +106,10 @@ The tests in `crates/spate-core/src/pipeline/tests.rs`:
 `an_open_that_never_returns_does_not_hold_a_stop`,
 `a_failed_run_gives_up_on_a_source_call_in_its_drain`,
 `the_grace_of_the_final_commit_counts_from_a_late_sink_drain`,
-`giving_up_on_the_source_closes_the_feed` and
-`a_refused_teardown_thread_does_not_hold_run`, and
+`giving_up_on_the_source_closes_the_feed`,
+`a_refused_teardown_thread_does_not_hold_run`,
+`a_run_that_gives_up_before_the_drain_keeps_a_failed_commit` and
+`a_run_that_gives_up_on_its_final_flush_keeps_a_failed_final_commit`, and
 `a_run_nothing_asked_to_end_is_not_bounded` in
 `crates/spate-core/src/pipeline/runtime.rs`.
 

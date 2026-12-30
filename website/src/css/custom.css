@@ -44,6 +44,7 @@
   --ifm-navbar-search-input-placeholder-color: var(--spate-muted);
   --search-local-hit-active-color: var(--spate-bg);
   --search-local-muted-color: var(--spate-muted);
+  --search-local-modal-width: min(560px, 100vw - 2 * var(--spate-gutter));
   --ifm-footer-background-color: var(--spate-surface-2);
   --ifm-footer-color: var(--spate-muted);
   --ifm-footer-link-color: var(--spate-muted);

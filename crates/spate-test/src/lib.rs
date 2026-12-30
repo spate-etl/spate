@@ -72,6 +72,9 @@
 //! assert_eq!(handle.last_committed(p), Some(1));
 //! ```
 //!
+//! To check what a whole pipeline wrote, read the rows of the sink's successful
+//! writes with [`SinkScript::written_rows`].
+//!
 //! To test a source that reads a work feed, script its deliveries,
 //! redeliveries, publish outcomes, refused feed calls and depth reads with
 //! [`scripted_feed`].

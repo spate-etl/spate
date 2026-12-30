@@ -143,16 +143,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     shutdown.trigger();
     let report = join.join().expect("pipeline thread")?;
 
-    let rows: Vec<String> = script
-        .writes()
-        .iter()
-        .flat_map(|w| spate_test::decode_rows(&w.payload))
-        .map(|r| String::from_utf8_lossy(&r).into_owned())
-        .collect();
+    let rows = script.written_rows();
 
     assert_eq!(rows.len(), 3, "{rows:?}");
-    assert_eq!((rows[0].as_str(), rows[2].as_str()), ("alpha", "gamma"));
-    assert!(rows[1].starts_with('#') && rows[1] != "beta", "{rows:?}");
+    assert_eq!(rows[0], "alpha");
+    assert_eq!(rows[2], "gamma");
+    assert!(rows[1].starts_with(b"#") && rows[1] != "beta", "{rows:?}");
 
     println!("pipeline exit: {:?}", report.state);
     println!("rows written ({}): {rows:?}", rows.len());

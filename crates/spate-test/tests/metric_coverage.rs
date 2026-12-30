@@ -13,7 +13,7 @@ use spate_core::metrics::names;
 use spate_core::pipeline::{Pipeline, RuntimeOptions};
 use spate_core::record::PartitionId;
 use spate_core::source::LaneId;
-use spate_test::{TestEncoder, capture_sink, decode_rows, passthrough_runtime, scripted_source};
+use spate_test::{TestEncoder, capture_sink, passthrough_runtime, scripted_source};
 use std::collections::BTreeSet;
 
 // A drain that runs out of its deadline still exits clean, so the deadline
@@ -94,11 +94,8 @@ fn run_scenario(config: &str) -> Coverage {
     assert_eq!(report.exit_code(), 0, "clean drain");
 
     // The run moved records, so the witness describes a working pipeline.
-    let rows: Vec<Vec<u8>> = script
-        .writes()
-        .iter()
-        .flat_map(|w| decode_rows(&w.payload))
-        .collect();
+    let mut rows = script.written_rows();
+    rows.sort();
     assert_eq!(
         rows,
         vec![b"alpha".to_vec(), b"beta".to_vec(), b"gamma".to_vec()]

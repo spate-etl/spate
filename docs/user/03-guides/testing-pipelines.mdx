@@ -22,7 +22,7 @@ need `spate` and `spate-test`, the latter as a dev-dependency.
 | Mock | Handle | Role |
 |---|---|---|
 | `scripted_source()` → `ScriptedSource` | `SourceScript` | Scripts lane assignments/revocations, pushes payloads, refuses calls, observes commits and pauses. |
-| `capture_sink(shards, replicas)` → `CaptureSink` | `SinkScript` | A full `SinkBundle` over a `CaptureWriter`; records every write, scripts failures and probe health. |
+| `capture_sink(shards, replicas)` → `CaptureSink` | `SinkScript` | A full `SinkBundle` over a `CaptureWriter`; records every write attempt, reads back the rows written, scripts failures and probe health. |
 | `scripted_feed()` → `ScriptedFeed` | `FeedScript` | A work feed for a source that reads one; scripts deliveries, redeliveries and refused calls, and records what the source acknowledges. |
 | [`passthrough_runtime`](https://docs.rs/spate-test/latest/spate_test/fn.passthrough_runtime.html) | — | Assembles the usual test pipeline: one chain from a source through an encoder to one sink, with signal handling off. |
 | [`chain_runtime`](https://docs.rs/spate-test/latest/spate_test/fn.chain_runtime.html) | — | Assembles the same pipeline around a chain the test builds, for a test that needs its own deserializer, operators, error policy or router. |
@@ -67,8 +67,8 @@ is process-wide:
   after another may share a name.
 
 Each mock comes back paired with its handle. The source handle pushes
-records and reads committed watermarks back; the sink script reads every
-durable write back:
+records and reads committed watermarks back; the sink script reads back
+the rows of every write that succeeded:
 
 ```rust file=crates/spate/examples/memory_pipeline.rs region=mocks
 ```
@@ -135,19 +135,26 @@ because a wall-clock bound close to the real time fails whenever the machine
 is busy. `handle.committed()` returns every watermark ever committed, in call
 order, when you need more than the latest.
 
-## Asserting the writes: `SinkScript` and `decode_rows`
+## Asserting the writes: `SinkScript`
 
-Everything the sink wrote is captured, in the order the writes started, with
-shard/replica targeting, row and byte counts, and the batch's dedup token.
-A shard writes up to two batches at once by default, so the later batch can
-start first. When a test pushes several payloads, sort the rows before you
-compare them:
+`script.written_rows()` returns the rows of every write that succeeded, in the
+order the writes started. A shard writes up to two batches at once by default,
+so the later batch can start first. When a test pushes several payloads, sort
+the rows before you compare them:
 
 ```rust file=crates/spate/examples/memory_pipeline.rs region=capture
 ```
 
-`decode_rows` inverts `TestEncoder`'s length-prefixed framing back into the
-row payloads.
+Each row is a `Bytes`, which compares with a string or a byte slice.
+
+`script.writes()` returns every write attempt, failed ones included, with its
+shard and replica, row and byte counts, dedup token, payload and result. A
+batch that is retried appears once for each attempt, so read it to assert on
+the attempts, and use `written_rows` to assert on the rows.
+
+Both `written_rows` and `decode_rows` read the framing `TestEncoder` writes, so
+`written_rows` needs a chain that ends in `TestEncoder`. `decode_rows` reads one
+payload or one chunk, for a test that has no sink.
 
 ### Scripting failures
 

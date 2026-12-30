@@ -31,6 +31,7 @@
 // Examples talk to their user on stdout/stderr by design.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
+use bytes::Bytes;
 use serde::Deserialize;
 use spate::hash::FastMap;
 use spate::json::JsonFormat;
@@ -89,7 +90,7 @@ sink: {{ capture: {{}} }}
 }
 
 /// One full pipeline run; returns the rows the sink durably wrote.
-fn run_once(yaml: &str) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+fn run_once(yaml: &str) -> Result<Vec<Bytes>, Box<dyn std::error::Error>> {
     // The S3 source is a transport; the format supplies the framer. One
     // `JsonFormat` built from the `deserializer: { json: {} }` section hands
     // out both the JSON Lines framer (bounded at 64 MiB per record), so each
@@ -155,12 +156,7 @@ fn run_once(yaml: &str) -> Result<Vec<String>, Box<dyn std::error::Error>> {
 
     println!("pipeline exit: {:?}", report.state);
     assert_eq!(report.state, ExitState::Completed);
-    Ok(script
-        .writes()
-        .iter()
-        .flat_map(|w| spate_test::decode_rows(&w.payload))
-        .map(|r| String::from_utf8_lossy(&r).into_owned())
-        .collect())
+    Ok(script.written_rows())
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {

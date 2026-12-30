@@ -733,3 +733,91 @@ async fn a_dropped_delayed_write_stays_pending() {
     assert_eq!(writes.len(), 1);
     assert_eq!(writes[0].result, ScriptedResult::Pending);
 }
+
+/// A batch holding `rows` as [`TestEncoder`] frames them.
+fn sealed_rows(token: &str, rows: &[&str]) -> SealedBatch {
+    let mut buf = bytes::BytesMut::new();
+    for row in rows {
+        TestEncoder
+            .encode(&record(row.as_bytes().to_vec()), &mut buf)
+            .unwrap();
+    }
+    sealed(token, &buf)
+}
+
+const EP: ReplicaTag = ReplicaTag {
+    shard: 0,
+    replica: 0,
+};
+
+/// Pins that a retried batch gives its rows once, and that a write that
+/// failed gives none.
+#[tokio::test]
+async fn written_rows_leaves_out_failed_writes() {
+    let (writer, script) = capture_writer();
+    script.enqueue_global(WriteOutcome::retryable("down"));
+    script.enqueue_global(WriteOutcome::ok());
+    script.enqueue_global(WriteOutcome::fatal("refused"));
+
+    let batch = sealed_rows("retried", &["a", "b"]);
+    writer.write_batch(&EP, &batch).await.unwrap_err();
+    assert!(script.written_rows().is_empty());
+    writer.write_batch(&EP, &batch).await.unwrap();
+    writer
+        .write_batch(&EP, &sealed_rows("refused", &["c"]))
+        .await
+        .unwrap_err();
+
+    assert_eq!(script.writes().len(), 3);
+    assert_eq!(script.written_rows(), ["a", "b"]);
+}
+
+/// Pins that a held write gives no rows until it succeeds.
+#[tokio::test]
+async fn written_rows_leaves_out_a_held_write_until_it_succeeds() {
+    let (writer, script) = capture_writer();
+    script.enqueue_global(WriteOutcome::ok().held());
+    let batch = sealed_rows("held", &["a"]);
+    let mut write = std::pin::pin!(writer.write_batch(&EP, &batch));
+    assert!(poll_once(write.as_mut()).await.is_pending());
+    assert_eq!(script.held_writes(), 1);
+    assert!(script.written_rows().is_empty());
+
+    script.release_writes();
+    write.await.unwrap();
+    assert_eq!(script.written_rows(), ["a"]);
+}
+
+/// Pins that rows come back in the order their writes started, whatever the
+/// order they resolved in and whatever the rows hold.
+#[tokio::test]
+async fn written_rows_keeps_the_order_the_writes_started() {
+    let (writer, script) = capture_writer();
+    script.enqueue_global(WriteOutcome::ok().held());
+    let first = sealed_rows("first", &["z", "y"]);
+    let mut held = std::pin::pin!(writer.write_batch(&EP, &first));
+    assert!(poll_once(held.as_mut()).await.is_pending());
+    writer
+        .write_batch(&EP, &sealed_rows("second", &["a"]))
+        .await
+        .unwrap();
+    script.release_writes();
+    held.await.unwrap();
+
+    assert_eq!(script.written_rows(), ["z", "y", "a"]);
+}
+
+/// Pins that a payload `written_rows` cannot decode panics in the test alone:
+/// the script and its writer still work.
+#[tokio::test]
+async fn a_payload_written_rows_cannot_decode_leaves_the_script_usable() {
+    let (writer, script) = capture_writer();
+    let whole = sealed_rows("whole", &["row"]);
+    let cut = &whole.frames[0][..whole.frames[0].len() - 1];
+    writer.write_batch(&EP, &sealed("cut", cut)).await.unwrap();
+
+    let decoded = std::panic::catch_unwind(|| script.written_rows());
+    assert!(decoded.is_err(), "a truncated row decoded");
+    writer.write_batch(&EP, &whole).await.unwrap();
+    assert_eq!(script.writes().len(), 2);
+}

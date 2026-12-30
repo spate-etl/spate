@@ -64,7 +64,7 @@ use spate::json::JsonFormat;
 use spate::prelude::*;
 use spate::s3::S3Source;
 use spate::sqs::SqsFeed;
-use spate_test::{TestDeserializer, TestEncoder, capture_sink, decode_rows};
+use spate_test::{TestDeserializer, TestEncoder, capture_sink};
 use std::sync::Arc;
 
 const OBJECTS: usize = 12;
@@ -194,11 +194,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
         .run(source)?;
 
-    let rows: usize = script
-        .writes()
-        .iter()
-        .map(|w| decode_rows(&w.payload).len())
-        .sum();
+    let rows = script.written_rows().len();
     println!("pipeline exit: {:?}; rows written: {rows}", report.state);
     Ok(())
 }

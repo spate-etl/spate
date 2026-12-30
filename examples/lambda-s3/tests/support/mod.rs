@@ -9,7 +9,7 @@ use spate::object_store::{DescriptorObject, SplitDescriptor};
 use spate::prelude::*;
 use spate::s3::S3Source;
 use spate_example_lambda_s3::{BoxError, MAX_RECORD_BYTES, Message};
-use spate_test::{HANG, SinkScript, decode_rows};
+use spate_test::{HANG, SinkScript};
 use std::fs;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -111,11 +111,9 @@ pub(crate) fn assemble(
 
 pub(crate) fn rows(script: &SinkScript) -> Vec<String> {
     let mut rows: Vec<String> = script
-        .writes()
-        .iter()
-        .filter(|w| w.result == spate_test::ScriptedResult::Ok)
-        .flat_map(|w| decode_rows(&w.payload))
-        .map(|r| String::from_utf8(r).unwrap())
+        .written_rows()
+        .into_iter()
+        .map(|r| String::from_utf8(r.into()).unwrap())
         .collect();
     rows.sort();
     rows

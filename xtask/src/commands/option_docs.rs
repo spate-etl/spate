@@ -273,7 +273,9 @@ fn trait_fn<'a>(name: &str, of: &str, items: &'a [Item]) -> Option<&'a syn::Impl
             let (path, _) = i.trait_.as_ref()?;
             path.segments.last().filter(|s| s.ident == of)?;
             i.items.iter().find_map(|item| match item {
-                // `Default` and `FromStr` have no other method.
+                // `Default` and `FromStr` have one method. `Deserialize` also has
+                // `deserialize_in_place`. If an `impl` writes that one first, the
+                // caller finds no `visit_str`, and the command fails.
                 syn::ImplItem::Fn(f) => Some(f),
                 _ => None,
             })

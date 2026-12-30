@@ -5748,6 +5748,81 @@ mod cluster {
             .push_back(intent);
     }
 
+    /// The warnings about the committed-offset lookup that `d` logs while it
+    /// takes an assignment of `partitions`.
+    fn lookup_warnings(d: &mut Driver, partitions: &[(&str, i32)]) -> Vec<String> {
+        let mut tpl = TopicPartitionList::new();
+        for (topic, partition) in partitions {
+            tpl.add_partition(topic, *partition);
+        }
+        push_intent(d, Intent::Assign(tpl));
+        let mut lines = spate_test::capture_logs(tracing::Level::WARN, || d.serve_intents());
+        lines.retain(|l| l.contains("committed offset lookup"));
+        lines
+    }
+
+    /// A partition whose committed offset comes back with an error is named in
+    /// a warning, and the rest of the assignment still starts from its commit.
+    /// Regression for #3091.
+    #[test]
+    fn a_partition_whose_lookup_fails_is_logged() {
+        let group = spate_test::unique_name("partition-lookup-error");
+        let cluster = committed_within_the_log(&group);
+        let (_, _core, _producer, mut d) = parts_for(&cluster.bootstrap_servers(), &group);
+        let sought = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seeks = Arc::clone(&sought);
+        d.seek_with = Some(Box::new(move |list, _| {
+            let starts = list.elements();
+            let starts = starts.iter().map(|e| (e.partition(), e.offset()));
+            seeks.lock().unwrap().extend(starts);
+            Ok(list)
+        }));
+        // The topic has one partition, so the broker answers 99 with an error.
+        let lines = lookup_warnings(&mut d, &[("units", 0), ("units", 99)]);
+        assert_eq!(lines.len(), 1, "{lines:#?}");
+        for part in ["lookup failed", "error=", "`units` partition 99"] {
+            assert!(lines[0].contains(part), "{part}: {lines:#?}");
+        }
+        assert_eq!(*sought.lock().unwrap(), [(0, Offset::Offset(2))]);
+    }
+
+    /// A committed-offset lookup the broker refuses whole is one warning
+    /// naming every partition of the assignment.
+    #[test]
+    fn a_lookup_refused_whole_names_every_partition() {
+        let cluster = cluster_with(1);
+        let group = spate_test::unique_name("whole-lookup-error");
+        let (_, _core, _producer, mut d) = parts_for(&cluster.bootstrap_servers(), &group);
+        cluster.request_errors(
+            RDKafkaApiKey::OffsetFetch,
+            &[RDKafkaRespErr::RD_KAFKA_RESP_ERR_GROUP_AUTHORIZATION_FAILED],
+        );
+        let lines = lookup_warnings(&mut d, &[("units", 0), ("units-retry", 0)]);
+        assert_eq!(lines.len(), 1, "{lines:#?}");
+        for part in [
+            "lookup failed",
+            "error=",
+            "`units` partition 0; `units-retry` partition 0",
+        ] {
+            assert!(lines[0].contains(part), "{part}: {lines:#?}");
+        }
+    }
+
+    /// With no time left for the committed-offset lookup, none is made, and a
+    /// warning names the partitions. Regression for #3091.
+    #[test]
+    fn a_lookup_with_no_time_left_is_logged() {
+        let cluster = cluster_with(1);
+        let group = spate_test::unique_name("no-lookup-time");
+        let (_, _core, _producer, mut d) = parts_for(&cluster.bootstrap_servers(), &group);
+        d.call_bound = Duration::ZERO;
+        let lines = lookup_warnings(&mut d, &[("units", 0)]);
+        assert_eq!(lines.len(), 1, "{lines:#?}");
+        for part in ["no time left", "`units` partition 0"] {
+            assert!(lines[0].contains(part), "{part}: {lines:#?}");
+        }
+    }
+
     /// A partition whose seek to its commit is refused stays paused while the
     /// rest of the assignment is read, and a later accepted seek resumes it
     /// from its commit.

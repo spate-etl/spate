@@ -877,6 +877,66 @@ pub(crate) fn named_by_topic<'a>(partitions: impl IntoIterator<Item = (&'a str, 
         .join("; ")
 }
 
+/// The group's committed offset for each partition of `tpl`, read within
+/// `budget`. `None` when nothing was read: the lookup failed, or no time was
+/// left for it. A partition with an error in the reply keeps the error in the
+/// list. Each of these logs a warning naming the partitions, as
+/// [`named_by_topic`] lists them.
+///
+/// `tpl` has passed [`check_assignment`]: a topic name that is not UTF-8
+/// panics here.
+pub(crate) fn read_committed<C: ConsumerContext>(
+    consumer: &BaseConsumer<C>,
+    tpl: &TopicPartitionList,
+    budget: Duration,
+) -> Option<TopicPartitionList> {
+    let asked = || named_by_topic(tpl.elements().iter().map(|e| (e.topic(), e.partition())));
+    if budget.is_zero() {
+        tracing::warn!(
+            partitions = %asked(),
+            "no time left for the committed offset lookup; librdkafka resolves the start offsets"
+        );
+        return None;
+    }
+    match consumer.committed_offsets(tpl.clone(), budget) {
+        Ok(committed) => {
+            for (error, partitions) in failed_by_error(&committed) {
+                tracing::warn!(
+                    %error,
+                    %partitions,
+                    "committed offset lookup failed; librdkafka resolves the start offsets"
+                );
+            }
+            Some(committed)
+        }
+        Err(e) => {
+            tracing::warn!(
+                error = %e,
+                partitions = %asked(),
+                "committed offset lookup failed; librdkafka resolves the start offsets"
+            );
+            None
+        }
+    }
+}
+
+/// Each distinct error among the elements of `list`, with the partitions that
+/// have it as [`named_by_topic`] lists them.
+fn failed_by_error(list: &TopicPartitionList) -> Vec<(String, String)> {
+    let elements = list.elements();
+    let mut failed: BTreeMap<String, Vec<(&str, i32)>> = BTreeMap::new();
+    for elem in &elements {
+        if let Err(e) = elem.error() {
+            let partition = (elem.topic(), elem.partition());
+            failed.entry(e.to_string()).or_default().push(partition);
+        }
+    }
+    failed
+        .into_iter()
+        .map(|(error, partitions)| (error, named_by_topic(partitions)))
+        .collect()
+}
+
 /// Why [`check_assignment`] refused a group's assignment.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Refused {
@@ -1455,6 +1515,7 @@ pub(crate) mod testing {
 
 #[cfg(test)]
 mod tests {
+    use super::testing::mark_errors;
     use super::*;
     use crate::config::Consumer;
     use crate::context::SourceHooks;
@@ -1552,6 +1613,31 @@ mod tests {
             let why = check_topic_name(&name).expect_err(&name);
             assert!(why.starts_with(reason), "{name:?}: {why}");
         }
+    }
+
+    /// Pins that failed partitions are grouped by their error, each group
+    /// with its own partitions, and that a partition with no error is in none.
+    #[test]
+    fn failed_partitions_are_grouped_by_their_error() {
+        let mut list = TopicPartitionList::new();
+        for (topic, partition) in [("a", 0), ("a", 1), ("a", 2), ("b", 0)] {
+            list.add_partition(topic, partition);
+        }
+        assert_eq!(failed_by_error(&list), []);
+        let denied = RDKafkaRespErr::RD_KAFKA_RESP_ERR_TOPIC_AUTHORIZATION_FAILED;
+        let unknown = RDKafkaRespErr::RD_KAFKA_RESP_ERR_UNKNOWN_TOPIC_OR_PART;
+        mark_errors(&mut list, |topic, partition| match (topic, partition) {
+            ("a", 1) => None,
+            ("a", 2) => Some(unknown),
+            _ => Some(denied),
+        });
+        let text = |code: RDKafkaRespErr| KafkaError::OffsetFetch(code.into()).to_string();
+        let mut expected = [
+            (text(denied), "`a` partition 0; `b` partition 0".to_owned()),
+            (text(unknown), "`a` partition 2".to_owned()),
+        ];
+        expected.sort();
+        assert_eq!(failed_by_error(&list), expected);
     }
 
     /// An assignment passes when each element is a distinct partition,

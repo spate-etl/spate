@@ -87,7 +87,7 @@ use super::write::{
 use super::{Closing, Core, Gating, LatchOnPanic, State, Topics};
 use crate::client::{
     CLOSE_WAIT, PendingCommit, check_assignment, close_in_background, create_partitions, epoch_of,
-    last_header, message_epoch, read_position, send_commit, set_epoch,
+    last_header, message_epoch, read_committed, read_position, send_commit, set_epoch,
 };
 use crate::context::{Intent, SourceContext};
 #[cfg(test)]
@@ -655,24 +655,13 @@ impl Driver {
             (tpl.clone(), TopicPartitionList::new(), started)
         };
         let budget = self.budget(until);
-        // INV-1 exemption: as for a lookup that fails, below.
-        if budget.is_zero() {
-            return unread(tpl);
-        }
-        let mut committed = match self.consumer.committed_offsets(tpl.clone(), budget) {
-            Ok(committed) => committed,
+        let Some(mut committed) = read_committed(&self.consumer, tpl, budget) else {
             // INV-1 exemption: librdkafka starts from the commit unchecked.
             // It checks a start only on a seek with the commit's epoch, and
-            // the failed lookup returned no epoch to seek with. If the log
-            // was truncated below the commit, the units written since at the
+            // no lookup returned an epoch to seek with. If the log was
+            // truncated below the commit, the units written since at the
             // reused offsets are never read. Nothing counts them.
-            Err(e) => {
-                tracing::warn!(
-                    error = %e,
-                    "committed offset lookup failed; librdkafka resolves the start offsets"
-                );
-                return unread(tpl);
-            }
+            return unread(tpl);
         };
         for mut elem in committed.elements() {
             // INV-1 exemption: a partition with an error here starts as for a

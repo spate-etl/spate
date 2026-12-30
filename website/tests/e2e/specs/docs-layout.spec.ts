@@ -357,6 +357,42 @@ test('the search box takes the typeface of the page', async ({page, colorMode}) 
   await expect(page.locator('.navbar__search-input')).toHaveCSS('font-family', family);
 });
 
+/** The hint reads "ctrl K" here. On a Mac it is the shorter "⌘ K". */
+test.describe('the search shortcut hint off a Mac', () => {
+  test.use({userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'});
+
+  for (const {width, text, shown} of [
+    {width: 577, text: 16, shown: false},
+    {width: 996, text: 16, shown: false},
+    {width: 997, text: 16, shown: true},
+    {width: 1084, text: 28, shown: false},
+    {width: 997, text: 32, shown: false},
+    {width: 1228, text: 32, shown: false},
+    {width: 1281, text: 32, shown: true},
+  ]) {
+    test(`${shown ? 'clears the placeholder' : 'is hidden'} at ${width}px and ${text}px text`, async ({page, colorMode}) => {
+      await page.setViewportSize({width, height: 844});
+      await gotoRoute(page, 'deliveryGuarantees', colorMode);
+      if (text !== 16) await setBrowserText(page, text);
+      const hint = page.locator('.navbar__search [class*="searchHintContainer_"]');
+      // The hint is drawn on hydration, so a check that it is hidden waits for its text.
+      await expect(hint).toHaveText('ctrlK');
+      if (!shown) {
+        await expect(hint).toBeHidden();
+        return;
+      }
+      const placeholderEnd = await page.locator('.navbar__search-input').evaluate((el: HTMLInputElement) => {
+        const style = getComputedStyle(el);
+        const context = document.createElement('canvas').getContext('2d')!;
+        context.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+        const start = el.getBoundingClientRect().left + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft);
+        return start + context.measureText(el.placeholder).width;
+      });
+      expect((await box(hint)).x).toBeGreaterThanOrEqual(placeholderEnd);
+    });
+  }
+});
+
 for (const width of [320, 390, 576]) {
   test(`the header's parts stay apart at 200% text and ${width}px, with Menu at the right edge`, async ({page, colorMode}) => {
     await page.setViewportSize({width, height: 844});

@@ -275,6 +275,11 @@ topic from the other three. `delivery_timeout` runs from 1ms to about 24.8
 days. The feed's `rdkafka:` map configures every client of the feed, after
 the store's, and it refuses each property any of them owns.
 
+By default, the feed does not check for messages that were damaged in storage or
+on the network, and reads them as they are. To stop the feed at a damaged
+message, set `check.crcs: "true"` in an `rdkafka:` map. The feed then stops at
+that message again after each restart.
+
 The
 [Kafka feed page](https://spate.kainth.dev/docs/user/connectors/feeds/kafka#configuration)
 has the full key table, and its

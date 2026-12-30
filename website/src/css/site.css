@@ -136,8 +136,9 @@ html.docs-wrapper .main-wrapper > div {
   padding-right: 2rem;
 }
 
-/* The closed box on a phone has no room for the padding, and shows no button.
- * The plugin closes it up to this width. */
+/* Up to this width the plugin hides the button while the box has no focus, and
+ * closes the box to its icon, which leaves no room for the padding. With large
+ * text the box stays at full width in the 18rem layout below. */
 @media (max-width: 576px) {
   .navbar__search:has(> button) .navbar__search-input:not(:focus) {
     padding-right: 0.5rem;
@@ -219,7 +220,8 @@ html.docs-wrapper .main-wrapper > div {
     margin-left: auto;
   }
 
-  /* With large text the search box and Menu wrap below the wordmark. */
+  /* With large text, in a window wider than the 18rem layout below, the search box
+   * and Menu wrap below the wordmark. */
   .navbar__inner > .navbar__items {
     flex: none;
   }

@@ -9,80 +9,147 @@
 //!
 //! Generation borrows: a region or a SKU is an entry in [`crate::dims`], so
 //! producing an event copies no bytes. Consumption owns: an example decodes
-//! these types back out of JSON with `serde_deserializer::<StorefrontEvent>()`, and
-//! `&'static str` has no `Deserialize` impl to decode *into*. `Cow` is the one
+//! these types from JSON or Avro with `serde_deserializer::<StorefrontEvent>()`,
+//! and `&'static str` has no `Deserialize` impl to decode *into*. `Cow` is the one
 //! spelling that serves both, with `Cow::Borrowed` on the way out and
 //! `Cow::Owned` on the way back in. `PartialEq` compares the strings either way, so a
 //! round-trip test can assert equality against the value that was generated.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::borrow::Cow;
 
-/// The Avro schema of a [`StorefrontEvent`], as JSON.
-///
-/// A top-level union of the three record types, the idiomatic Avro spelling
-/// of a sum type, and what `encoding: avro` writes a bare datum against. The
-/// JSON encoding tags the same three shapes with a `type` field instead;
-/// neither derives from the other, so this constant is what a downstream
-/// reader is pinned to.
-pub const EVENT_SCHEMA_JSON: &str = r#"[
-  {
-    "type": "record",
-    "name": "OrderPlaced",
-    "namespace": "spate.datagen",
-    "fields": [
-      {"name": "order_id", "type": "long"},
-      {"name": "customer_id", "type": "int"},
-      {"name": "region", "type": "string"},
-      {"name": "placed_at", "type": {"type": "long", "logicalType": "timestamp-millis"}},
-      {"name": "lines", "type": {"type": "array", "items": {
-        "type": "record",
-        "name": "OrderLine",
-        "fields": [
-          {"name": "sku", "type": "string"},
-          {"name": "qty", "type": "int"},
-          {"name": "unit_cents", "type": "int"}
-        ]
-      }}}
-    ]
-  },
-  {
-    "type": "record",
-    "name": "PaymentCaptured",
-    "namespace": "spate.datagen",
-    "fields": [
-      {"name": "order_id", "type": "long"},
-      {"name": "amount_cents", "type": "long"}
-    ]
-  },
-  {
-    "type": "record",
-    "name": "RefundIssued",
-    "namespace": "spate.datagen",
-    "fields": [
-      {"name": "order_id", "type": "long"},
-      {"name": "amount_cents", "type": "long"},
-      {"name": "reason", "type": "string"}
-    ]
-  }
-]"#;
+/// Joins the schemas of records into the JSON of an Avro union.
+macro_rules! avro_union {
+    ($first:literal $(, $rest:literal)*) => {
+        concat!("[", $first, $(",\n", $rest,)* "]")
+    };
+}
 
-/// One event in the storefront stream, tagged by `type` in the encoded
-/// payload (`order_placed`, `payment_captured`, `refund_issued`).
-///
-/// It decodes JSON payloads only. An Avro payload has no `type` field, so every
-/// event is a bad record: decode it into an enum with no `serde` tag and with
-/// the variants in the order of [`EVENT_SCHEMA_JSON`].
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-#[non_exhaustive]
-pub enum StorefrontEvent {
+/// Declares each kind of event as its record type and that record's Avro schema.
+/// From this list come [`StorefrontEvent`], its two serde forms,
+/// [`EVENT_SCHEMA_JSON`] and the branch numbers of the union.
+macro_rules! storefront_events {
+    ($($(#[$doc:meta])* $kind:ident = $schema:literal,)+) => {
+        /// The Avro schema of a [`StorefrontEvent`], as JSON.
+        ///
+        /// A top-level union of the three record types, the idiomatic Avro
+        /// spelling of a sum type, and what `encoding: avro` writes a bare
+        /// datum against. The JSON encoding tags the same three shapes with a
+        /// `type` field instead.
+        pub const EVENT_SCHEMA_JSON: &str = avro_union!($($schema),+);
+
+        /// One event in the storefront stream.
+        ///
+        /// It reads the payloads of both encodings. The serde format decides
+        /// the form that the type reads and writes:
+        ///
+        /// - A human-readable format, such as JSON, has a `type` field with the
+        ///   kind of the event: `order_placed`, `payment_captured` or
+        ///   `refund_issued`.
+        /// - A binary format, such as Avro, has a plain enum with no `type`
+        ///   field. Its variants are in the order of [`EVENT_SCHEMA_JSON`].
+        ///
+        /// An Avro event is a bad record in these cases:
+        ///
+        /// - The type is inside a `#[serde(untagged)]` enum or a
+        ///   `#[serde(flatten)]` field, which hides the format from it.
+        /// - The application calls `apache_avro::util::set_serde_human_readable`
+        ///   with `true`, and decodes with `serde_deserializer`.
+        #[derive(Clone, Debug, PartialEq, Eq)]
+        #[non_exhaustive]
+        pub enum StorefrontEvent {
+            $($(#[$doc])* $kind($kind),)+
+        }
+
+        /// The form of a [`StorefrontEvent`] in a human-readable format.
+        #[derive(Deserialize, Serialize)]
+        #[serde(remote = "StorefrontEvent", tag = "type", rename_all = "snake_case")]
+        enum TaggedForm {
+            $($kind($kind),)+
+        }
+
+        /// The form of a [`StorefrontEvent`] in a binary format.
+        #[derive(Deserialize, Serialize)]
+        #[serde(remote = "StorefrontEvent")]
+        enum PlainForm {
+            $($kind($kind),)+
+        }
+
+        /// The branch of each kind in the union of [`EVENT_SCHEMA_JSON`]. Cast
+        /// it to an integer for the index.
+        #[cfg(feature = "apache-avro")]
+        #[derive(Clone, Copy, Debug)]
+        pub(crate) enum UnionBranch {
+            $($kind,)+
+        }
+    };
+}
+
+// The order is part of the Avro encoding, because a datum names its kind by the
+// position in the union. Add a kind at the end.
+storefront_events! {
     /// A customer placed an order.
-    OrderPlaced(OrderPlaced),
+    OrderPlaced = r#"{
+  "type": "record",
+  "name": "OrderPlaced",
+  "namespace": "spate.datagen",
+  "fields": [
+    {"name": "order_id", "type": "long"},
+    {"name": "customer_id", "type": "int"},
+    {"name": "region", "type": "string"},
+    {"name": "placed_at", "type": {"type": "long", "logicalType": "timestamp-millis"}},
+    {"name": "lines", "type": {"type": "array", "items": {
+      "type": "record",
+      "name": "OrderLine",
+      "fields": [
+        {"name": "sku", "type": "string"},
+        {"name": "qty", "type": "int"},
+        {"name": "unit_cents", "type": "int"}
+      ]
+    }}}
+  ]
+}"#,
     /// The payment for an order that was already placed came through.
-    PaymentCaptured(PaymentCaptured),
+    PaymentCaptured = r#"{
+  "type": "record",
+  "name": "PaymentCaptured",
+  "namespace": "spate.datagen",
+  "fields": [
+    {"name": "order_id", "type": "long"},
+    {"name": "amount_cents", "type": "long"}
+  ]
+}"#,
     /// Part or all of a captured payment was refunded.
-    RefundIssued(RefundIssued),
+    RefundIssued = r#"{
+  "type": "record",
+  "name": "RefundIssued",
+  "namespace": "spate.datagen",
+  "fields": [
+    {"name": "order_id", "type": "long"},
+    {"name": "amount_cents", "type": "long"},
+    {"name": "reason", "type": "string"}
+  ]
+}"#,
+}
+
+impl Serialize for StorefrontEvent {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if serializer.is_human_readable() {
+            TaggedForm::serialize(self, serializer)
+        } else {
+            PlainForm::serialize(self, serializer)
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for StorefrontEvent {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        if deserializer.is_human_readable() {
+            TaggedForm::deserialize(deserializer)
+        } else {
+            PlainForm::deserialize(deserializer)
+        }
+    }
 }
 
 impl StorefrontEvent {
@@ -169,6 +236,21 @@ mod tests {
         })
     }
 
+    fn one_of_each() -> [StorefrontEvent; 3] {
+        [
+            placed(),
+            StorefrontEvent::PaymentCaptured(PaymentCaptured {
+                order_id: 12,
+                amount_cents: 15_800,
+            }),
+            StorefrontEvent::RefundIssued(RefundIssued {
+                order_id: 12,
+                amount_cents: 500,
+                reason: Cow::Borrowed("damaged"),
+            }),
+        ]
+    }
+
     /// The encoded shape is a contract: a demo pipeline's YAML, a ClickHouse
     /// column list and a docs page all name these keys.
     #[test]
@@ -195,22 +277,37 @@ mod tests {
     /// documented above would be buying nothing.
     #[test]
     fn every_variant_round_trips_through_json() {
-        for event in [
-            placed(),
-            StorefrontEvent::PaymentCaptured(PaymentCaptured {
-                order_id: 12,
-                amount_cents: 15_800,
-            }),
-            StorefrontEvent::RefundIssued(RefundIssued {
-                order_id: 12,
-                amount_cents: 500,
-                reason: Cow::Borrowed("damaged"),
-            }),
-        ] {
+        for event in one_of_each() {
             let bytes = serde_json::to_vec(&event).unwrap();
             let back: StorefrontEvent = serde_json::from_slice(&bytes).unwrap();
             assert_eq!(back, event, "round trip changed the value");
             assert_eq!(back.order_id(), 12);
+        }
+    }
+
+    /// A binary format writes a plain enum, which selects the kind by its
+    /// position, and reads the same value back.
+    #[cfg(feature = "apache-avro")]
+    #[test]
+    fn every_variant_round_trips_through_a_binary_format_with_no_tag() {
+        use apache_avro::types::Value;
+
+        for (event, branch, name) in one_of_each()
+            .into_iter()
+            .zip(0..)
+            .zip(["OrderPlaced", "PaymentCaptured", "RefundIssued"])
+            .map(|((event, branch), name)| (event, branch, name))
+        {
+            let value = apache_avro::to_value(&event).unwrap();
+            let Value::Record(fields) = &value else {
+                panic!("an enum with data is a record; got {value:?}");
+            };
+            assert_eq!(
+                fields[0],
+                ("type".to_owned(), Value::Enum(branch, name.to_owned()))
+            );
+            let back: StorefrontEvent = apache_avro::from_value(&value).unwrap();
+            assert_eq!(back, event, "round trip changed the value");
         }
     }
 

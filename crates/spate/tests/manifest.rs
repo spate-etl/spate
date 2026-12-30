@@ -349,7 +349,8 @@ fn connector_features(src: &str, declared: &BTreeSet<&str>) -> BTreeSet<String> 
 /// Every test target requires exactly the features it reaches: the connector
 /// modules its source names and, for a scenario including the shared harness,
 /// the harness's modules plus the `required-features` of each example it names
-/// as a quoted literal.
+/// as a quoted literal. A source that names `DatagenEncoding::Avro` reaches
+/// `datagen-apache-avro` in place of the `datagen` it implies.
 ///
 /// Requiring less fails to compile under the declared set; requiring more
 /// builds connectors the test never touches.
@@ -379,6 +380,11 @@ fn test_targets_require_what_they_reach() {
         let src = std::fs::read_to_string(&target.src_path)
             .unwrap_or_else(|e| panic!("read {}: {e}", target.src_path.display()));
         let mut needs = connector_features(&src, &declared);
+        // The encoder is chosen by a value, so no module path names its feature.
+        if src.contains("DatagenEncoding::Avro") {
+            needs.remove("datagen");
+            needs.insert("datagen-apache-avro".to_owned());
+        }
         if src.contains(HARNESS) {
             includes += 1;
             needs.extend(harness.iter().cloned());

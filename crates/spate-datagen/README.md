@@ -64,7 +64,8 @@ The three event kinds under `encoding: json`, with illustrative values:
 
 Under `encoding: avro`, each payload is a bare Avro datum against
 `spate_datagen::EVENT_SCHEMA_JSON`, a union of the three records, and carries
-no `type` field.
+no `type` field. `spate_datagen::StorefrontEvent` reads the payloads of both
+encodings.
 
 There is no `fields:` map, by design. A payment has to name an order that was
 really placed, for an amount that matches its lines, on the same partition, at

@@ -2234,16 +2234,16 @@ fn the_beta_issue_reports_the_outcome_of_every_step() {
                 .filter(|l| text.contains(&format!("output of {l}")))
                 .collect();
             assert_eq!(shown, [log], "{name} {file}: {text}");
+            for part in says {
+                assert!(text.contains(part), "{name} {file}: {part}: {text}");
+            }
+            assert_eq!(
+                text.matches("on the same run").count(),
+                says.len(),
+                "{name} {file}: {text}"
+            );
         }
         let text = beta.read("body.md");
-        for part in says {
-            assert!(text.contains(part), "{name}: {part}: {text}");
-        }
-        assert_eq!(
-            text.matches("on the same run").count(),
-            says.len(),
-            "{name}: {text}"
-        );
         assert!(
             text.contains("Clippy, the tests and rustdoc pass on beta."),
             "{name}: {text}"

@@ -95,7 +95,7 @@ jobs:
             title='[bug] Clippy fails on the beta toolchain'
             log="$RUNNER_TEMP/clippy.log"
             what="\`cargo xtask clippy\` failed on beta, on the [weekly run]($RUN_URL). Once beta becomes stable this blocks every pull request, because the lint job denies warnings."
-            what="$what$(also test "$TEST_OUTCOME")$(also doc "$DOC_OUTCOME")"
+            others="$(also test "$TEST_OUTCOME")$(also doc "$DOC_OUTCOME")"
             # Cargo prints one of these for a compile error, a lint at `deny` or
             # a failed build script, and neither for a denied warning.
             if grep -qE 'could not compile|failed to run custom build command' "$log"; then
@@ -105,12 +105,12 @@ jobs:
             title='[bug] Rustdoc fails on the beta toolchain'
             log="$RUNNER_TEMP/doc.log"
             what="\`cargo xtask doc\` failed on beta while \`cargo xtask clippy\` passed, on the [weekly run]($RUN_URL). Once beta becomes stable this blocks every pull request, because the rustdoc job denies warnings."
-            what="$what$(also test "$TEST_OUTCOME")"
+            others=$(also test "$TEST_OUTCOME")
           else
             title='[bug] Tests fail on the beta toolchain'
             log="$RUNNER_TEMP/test.log"
             what="\`cargo xtask test\` failed on beta while \`cargo xtask clippy\` passed, on the [weekly run]($RUN_URL). Clippy stops at the check build, so this is codegen, linking or behavior."
-            what="$what$(also doc "$DOC_OUTCOME")"
+            others=$(also doc "$DOC_OUTCOME")
           fi
           # The title is written before xtask runs, so the filing step has it
           # when beta cannot build xtask.
@@ -121,10 +121,10 @@ jobs:
           cargo xtask bug-report --out "$RUNNER_TEMP/body.md" \
             --answer components="$where" \
             --answer version="$version" \
-            --answer what="$what$incomplete" \
+            --answer what="$what$others$incomplete" \
             --answer expected="$expected" \
             --answer-file logs="$log"
-          again="Still failing at $SHA, in the [weekly run]($RUN_URL).$incomplete"
+          again="Still failing at $SHA, in the [weekly run]($RUN_URL).$others$incomplete"
           cargo xtask bug-report --out "$RUNNER_TEMP/comment.md" \
             --answer what="$again" \
             --answer-file logs="$log"

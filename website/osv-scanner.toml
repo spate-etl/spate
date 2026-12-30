@@ -35,3 +35,43 @@ reason = "domutils reaches this tree only through the Docusaurus build, by way o
 id = "GHSA-pvqx-4ghw-x6gp"
 effectiveUntil = 2027-02-23
 reason = "domutils reaches this tree only through the Docusaurus build, by way of cheerio, css-select and htmlparser2. The pages it reads are built from this repository, and the deployed site is static files. cheerio-select 2.1.0, its newest release, calls a helper that domutils 4 removed, so no override clears the advisory. Remove this entry once every domutils in the lockfile is a patched release (#2885)."
+
+[[IgnoredVulns]]
+id = "GHSA-fqqw-8w82-9whr"
+effectiveUntil = 2027-02-23
+reason = "html-minifier-terser reaches this tree only through the Docusaurus build, by way of @docusaurus/bundler and html-webpack-plugin. The site minifies its HTML with SWC and never calls it. The pages are built from this repository, and the deployed site is static files. No release is patched. Remove this entry once every html-minifier-terser in the lockfile is a patched release (#3121)."
+
+[[IgnoredVulns]]
+id = "GHSA-8hjf-fpv2-qp3w"
+effectiveUntil = 2027-02-23
+reason = "html-minifier-terser reaches this tree only through the Docusaurus build, by way of @docusaurus/bundler and html-webpack-plugin. The site minifies its HTML with SWC and never calls it. The pages are built from this repository, and the deployed site is static files. No release is patched. Remove this entry once every html-minifier-terser in the lockfile is a patched release (#3121)."
+
+[[IgnoredVulns]]
+id = "GHSA-8qm5-hj8f-2jcg"
+effectiveUntil = 2027-02-23
+reason = "html-minifier-terser reaches this tree only through the Docusaurus build, by way of @docusaurus/bundler and html-webpack-plugin. The site minifies its HTML with SWC and never calls it. The pages are built from this repository, and the deployed site is static files. No release is patched. Remove this entry once every html-minifier-terser in the lockfile is a patched release (#3121)."
+
+[[IgnoredVulns]]
+id = "GHSA-rhj3-8v7v-9x9v"
+effectiveUntil = 2027-02-23
+reason = "html-minifier-terser reaches this tree only through the Docusaurus build, by way of @docusaurus/bundler and html-webpack-plugin. The site minifies its HTML with SWC and never calls it. The pages are built from this repository, and the deployed site is static files. No release is patched. Remove this entry once every html-minifier-terser in the lockfile is a patched release (#3121)."
+
+[[IgnoredVulns]]
+id = "GHSA-w94h-pxwq-2r67"
+effectiveUntil = 2027-02-23
+reason = "html-minifier-terser reaches this tree only through the Docusaurus build, by way of @docusaurus/bundler and html-webpack-plugin. The site minifies its HTML with SWC and never calls it. The pages are built from this repository, and the deployed site is static files. No release is patched. Remove this entry once every html-minifier-terser in the lockfile is a patched release (#3121)."
+
+[[IgnoredVulns]]
+id = "GHSA-xwg2-h89f-j6f4"
+effectiveUntil = 2027-02-23
+reason = "html-minifier-terser reaches this tree only through the Docusaurus build, by way of @docusaurus/bundler and html-webpack-plugin. The site minifies its HTML with SWC and never calls it. The pages are built from this repository, and the deployed site is static files. No release is patched. Remove this entry once every html-minifier-terser in the lockfile is a patched release (#3121)."
+
+[[IgnoredVulns]]
+id = "GHSA-64vc-xmc6-68xc"
+effectiveUntil = 2027-02-23
+reason = "html-minifier-terser reaches this tree only through the Docusaurus build, by way of @docusaurus/bundler and html-webpack-plugin. The site minifies its HTML with SWC and never calls it. The pages are built from this repository, and the deployed site is static files. No release is patched. Remove this entry once every html-minifier-terser in the lockfile is a patched release (#3121)."
+
+[[IgnoredVulns]]
+id = "GHSA-xj2w-hgmw-33h3"
+effectiveUntil = 2027-02-23
+reason = "html-minifier-terser reaches this tree only through the Docusaurus build, by way of @docusaurus/bundler and html-webpack-plugin. The site minifies its HTML with SWC and never calls it. The pages are built from this repository, and the deployed site is static files. No release is patched. Remove this entry once every html-minifier-terser in the lockfile is a patched release (#3121)."

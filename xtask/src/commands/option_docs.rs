@@ -436,7 +436,8 @@ fn parsed_values(name: &str, items: &[Item]) -> Result<Vec<Value>, String> {
                 let (path, _) = i.trait_.as_ref()?;
                 path.segments.last().filter(|s| s.ident == "FromStr")?;
                 i.items.iter().find_map(|item| match item {
-                    syn::ImplItem::Fn(f) if f.sig.ident == "from_str" => Some(f),
+                    // The trait has no other method.
+                    syn::ImplItem::Fn(f) => Some(f),
                     _ => None,
                 })
             }

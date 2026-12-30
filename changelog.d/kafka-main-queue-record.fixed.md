@@ -1,5 +1,5 @@
-**A Kafka record that the client delivers in the wrong place stops the pipeline** (`spate-kafka`)
+**A Kafka partition added to a topic no longer stalls after a reassignment** (`spate-kafka`)
 
-The Kafka source stops with a fatal error when the client delivers a record outside its partition's queue. The error names the partition and the offset, and a restart resumes the partition from its committed offset. In previous versions the source moved the partition back to the record and continued. If that move failed, the source skipped the record and committed past it, and logged `seek for main-queue rewind failed`.
+With `consumers` above 1, a source could be assigned a partition that was just added to the topic, and then assign it again before its client had the partition's metadata. The client then delivered the partition's records outside its queue. In previous versions the source moved the partition back to the record each time, so the partition made no progress. If that move failed, the source could skip the record and commit past it, and it logged `seek for main-queue rewind failed`. The source now reads the partition.
 
-No known case makes the client deliver a record this way, so this change needs no action.
+If the client still delivers a record outside its partition's queue, the source stops with a fatal error that contains `outside its lane` and names the partition and the offset. A restart resumes the partition from its committed offset.

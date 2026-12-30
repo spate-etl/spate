@@ -47,7 +47,10 @@
 //!    librdkafka files a partition's offset reset under `auto.offset.reset:
 //!    error` on its fetch queue, and until the split that queue forwards to the
 //!    main queue, where the error loses its partition. The split also creates
-//!    the partition's client object, which `pause` needs;
+//!    the partition's client object, which `pause` needs. A consumer that
+//!    still holds an assignment is given an empty one first, because `assign`
+//!    replaces the object of a partition the client has no metadata for, such
+//!    as one just added to the topic, and the new object is not split;
 //! 3. `pause(tpl)` — before `assign`, so no partition fetches before its lane
 //!    exists and no fetch is discarded and made again;
 //! 4. `assign(tpl)` — accept the partitions. With concrete offsets the
@@ -108,9 +111,9 @@
 //! sets `RD_KAFKA_Q_F_FWD_APP` on the partition's fetch queue, librdkafka
 //! refuses to re-forward a queue carrying that flag, and nothing clears
 //! it, so neither dropping the `PartitionQueue` nor a later unassign
-//! restores main-queue forwarding. If a record does reach the main queue,
-//! librdkafka has stopped holding that contract, and [`Source::poll_events`]
-//! fails with a fatal error.
+//! restores main-queue forwarding while the client keeps that partition's
+//! object. If a record does reach the main queue, [`Source::poll_events`] fails
+//! with a fatal error.
 //!
 //! # A client that stops for good
 //!
@@ -762,6 +765,17 @@ impl KafkaSource {
             .clone()
             .ok_or_else(|| SourceError::fatal("assignment before open()"))?;
 
+        // A reassignment clears the old one before the split. `assign` drops
+        // the client object of a partition the client has no metadata for, and
+        // the object it makes in its place is unsplit. An empty list leaves a
+        // revocation the client is waiting on unanswered, where `unassign`
+        // answers it before the source has seen it.
+        let held = consumer.assignment().map_err(fatal("read assignment"))?;
+        if held.count() != 0 {
+            consumer
+                .assign(&TopicPartitionList::new())
+                .map_err(fatal("clear assignment"))?;
+        }
         // Split before `assign`: librdkafka files a partition's offset reset
         // on its fetch queue, which forwards to the main queue until the split,
         // and the main queue's error does not name the partition. Getting the
@@ -1640,8 +1654,8 @@ impl KafkaSource {
             match polled {
                 None => {}
                 Some(Ok(msg)) => {
-                    // Every queue is split before `assign`, so no record should
-                    // arrive here. No lane has this one, and taking it moved the
+                    // `accept_assignment` leaves no assigned partition unsplit, so
+                    // no record should arrive here. No lane has this one, and taking it moved the
                     // position past it, where an idle lane could retire its
                     // offset. The runtime still commits on its way out, so
                     // `commit` has to refuse the partition.
@@ -5167,19 +5181,24 @@ mod tests {
 
         /// Produce one record to partition 0 of `topic` on `cluster`.
         fn produce_one(cluster: &MockKafka, topic: &str) {
+            produce_to(cluster.bootstrap_servers(), topic, 0);
+        }
+
+        /// Writes one record to `partition` of `topic`.
+        fn produce_to(brokers: impl Into<String>, topic: &str, partition: i32) {
             use crate::testutil::raw::{Raw as _, raw_config};
             let producer: rdkafka::producer::BaseProducer = raw_config()
-                .set("bootstrap.servers", cluster.bootstrap_servers())
+                .set("bootstrap.servers", brokers)
                 .build()
                 .expect("producer");
             producer
                 .send(
                     rdkafka::producer::BaseRecord::<(), _>::to(topic)
-                        .partition(0)
+                        .partition(partition)
                         .payload("x"),
                 )
                 .expect("enqueue");
-            rdkafka::producer::Producer::flush(&producer, Duration::from_secs(30)).expect("flush");
+            rdkafka::producer::Producer::flush(&producer, HANG).expect("flush");
         }
 
         /// Partition 0 of `topic`, from its start.
@@ -5284,6 +5303,143 @@ mod tests {
                 source.injected_poll_error.is_none(),
                 "consumer 1 was not polled"
             );
+        }
+
+        /// Leaves the group, so the test delivers the assignments itself, and
+        /// discards what each client reported while it was subscribed.
+        fn leave_the_group(source: &KafkaSource) {
+            for member in &source.members {
+                member.consumer.unsubscribe();
+                while member.consumer.poll(Duration::ZERO).is_some() {}
+            }
+        }
+
+        /// Assigns partition 0 to consumer 0 and `partition` to consumer 1,
+        /// whose offer is accepted first and then drained and assigned again.
+        /// Returns consumer 1's lane.
+        fn reassigned(source: &mut KafkaSource, clock: &TestClock, partition: i32) -> KafkaLane {
+            use spate_core::source::SourceLane as _;
+            push_intent_to(source, 1, Intent::Assign(tpl_of(&[partition])));
+            let _ = source.poll_events(Duration::ZERO);
+            clock.advance(ASSIGN_HOLD);
+            let first = source.poll_events(Duration::ZERO);
+            let Ok(SourceEvent::LanesAssigned(first)) = first else {
+                panic!("expected the held assignment, got {first:?}");
+            };
+            push_intent_to(source, 0, Intent::Assign(tpl_of(&[0])));
+            let revoked = source.poll_events(Duration::ZERO);
+            assert!(
+                matches!(revoked, Ok(SourceEvent::LanesRevoked { .. })),
+                "{revoked:?}"
+            );
+            drop(first);
+            let second = source.poll_events(Duration::ZERO);
+            let Ok(SourceEvent::LanesAssigned(lanes)) = second else {
+                panic!("expected the reassignment, got {second:?}");
+            };
+            lanes
+                .into_iter()
+                .find(|l| l.partition() == PartitionId(partition as u32))
+                .expect("consumer 1's lane")
+        }
+
+        /// [`first_offset`], where a client with no metadata for the partition
+        /// reports retryable errors first.
+        fn first_offset_past_errors(source: &mut KafkaSource, lane: &mut KafkaLane) -> i64 {
+            use spate_core::source::{PayloadBatch as _, SourceLane as _};
+            let mut read = None;
+            spate_test::wait_until(HANG, "the lane's first record", || {
+                if let Err(e) = source.poll_events(Duration::from_millis(20)) {
+                    assert_ne!(e.class(), ErrorClass::Fatal, "{e}");
+                }
+                if let Ok(Some(mut batch)) = lane.poll(1, Duration::from_millis(20)) {
+                    read = batch.next_payload().map(|p| p.offset);
+                }
+                read.is_some()
+            });
+            read.expect("wait_until returned")
+        }
+
+        /// A partition assigned twice before the client has its metadata is
+        /// read through its lane. The mock answers the topic's metadata with an
+        /// error until the second assignment, so the client knows no partition
+        /// of it before then.
+        #[test]
+        fn a_reassigned_partition_without_metadata_reaches_its_lane() {
+            use rdkafka::types::RDKafkaRespErr;
+            let cluster = MockKafka::new();
+            cluster.refuse_joins();
+            cluster.create_topic("orders", 2, 1).expect("create topic");
+            cluster
+                .topic_error(
+                    "orders",
+                    RDKafkaRespErr::RD_KAFKA_RESP_ERR_LEADER_NOT_AVAILABLE,
+                )
+                .expect("topic error");
+            let store = KafkaStoreConfig::new(cluster.bootstrap_servers());
+            let (mut source, clock) = opened_unassigned_over(test_config(), store, 2);
+            leave_the_group(&source);
+            let mut lane = reassigned(&mut source, &clock, 1);
+            cluster
+                .topic_error("orders", RDKafkaRespErr::RD_KAFKA_RESP_ERR_NO_ERROR)
+                .expect("clear the topic error");
+            produce_to(cluster.bootstrap_servers(), "orders", 1);
+            assert_eq!(first_offset_past_errors(&mut source, &mut lane), 0);
+        }
+
+        /// A partition added to a topic the client already knows, and assigned
+        /// twice before the client has metadata for it, is read through its
+        /// lane. The mock cannot add a partition to a topic.
+        #[test]
+        #[ignore = "requires Docker"]
+        fn real_broker_an_added_partition_reaches_its_lane_after_a_reassign() {
+            use crate::testutil::raw::{Raw as _, raw_config};
+            use rdkafka::admin::{
+                AdminClient, AdminOptions, NewPartitions, NewTopic, TopicReplication,
+            };
+            use rdkafka::client::DefaultClientContext;
+            use spate_test_support::{KafkaBroker, SingleBroker, create_topics};
+            let kafka = SingleBroker::start(KafkaBroker::selected()).expect("broker");
+            let brokers = kafka.bootstrap().to_owned();
+            let topic = NewTopic::new("orders", 1, TopicReplication::Fixed(1));
+            create_topics(&brokers, &[topic], HANG).unwrap_or_else(|e| panic!("{e}"));
+            let (mut source, clock) =
+                opened_unassigned_over(test_config(), KafkaStoreConfig::new(&brokers), 2);
+            leave_the_group(&source);
+            for member in &source.members {
+                member
+                    .consumer
+                    .client()
+                    .fetch_metadata(Some("orders"), HANG)
+                    .expect("metadata");
+                spate_test::wait_until(HANG, "the group coordinator", || {
+                    member
+                        .consumer
+                        .committed_offsets(from_the_start("orders"), Duration::from_secs(5))
+                        .is_ok()
+                });
+            }
+            let admin: AdminClient<DefaultClientContext> = raw_config()
+                .set("bootstrap.servers", &brokers)
+                .build()
+                .expect("admin");
+            let io = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("runtime");
+            let added = io
+                .block_on(
+                    admin.create_partitions(
+                        &[NewPartitions::new("orders", 2)],
+                        &AdminOptions::new(),
+                    ),
+                )
+                .expect("add a partition");
+            assert!(added.iter().all(Result::is_ok), "{added:?}");
+
+            let mut lane = reassigned(&mut source, &clock, 1);
+            produce_to(&brokers, "orders", 1);
+            assert_eq!(first_offset_past_errors(&mut source, &mut lane), 0);
         }
 
         /// A disowned partition leaves both sets that `commit` reads, and the

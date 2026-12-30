@@ -19,6 +19,8 @@ use crate::source::location::{BAD_PREFIX, offline_store};
 pub(crate) const COMPONENT_TYPE: &str = "s3";
 
 fn default_prefetch_bytes() -> ByteSize {
+    // Small, so that a read on a slow link ends within the store's `timeout`.
+    // A read that times out starts again from its first byte.
     ByteSize::mib(8)
 }
 
@@ -61,41 +63,31 @@ pub enum ObjectCompression {
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct ObjectSourceConfig {
-    /// Bucket and prefix to backfill, e.g. `s3://my-bucket/exports/2026/`.
-    /// Every object under the prefix is read; the planned key set is
-    /// pinned per split (see the crate docs). `file://` URLs work for
-    /// infrastructure-free runs and tests.
+    /// The bucket and prefix, such as `s3://bucket/prefix/`. The source reads
+    /// every object under it. `s3a://` is also accepted, and `https://` with
+    /// one of these hosts: `s3.<region>.amazonaws.com/<bucket>`,
+    /// `<bucket>.s3.amazonaws.com`, `<bucket>.s3.<region>.amazonaws.com`, their
+    /// `dualstack` forms, `<account>.r2.cloudflarestorage.com/<bucket>` and
+    /// `<account>.<jurisdiction>.r2.cloudflarestorage.com/<bucket>`. For
+    /// another store, use `s3://` and set `endpoint` in the store. `file://`
+    /// reads local files. Write `#` as `%23` and `?` as `%3F`.
     pub url: String,
-    /// Compression codec of the objects.
+    /// The compression of the objects. `auto` uses the extension of the key:
+    /// `.gz`, `.gzip`, `.zst` or `.zstd`.
     #[serde(default)]
     pub compression: ObjectCompression,
-    /// Size above which an uncompressed object with an ETag, at most 50,000
-    /// GiB, is cut into byte ranges of at most this size, one unit each, when
-    /// the framer declares a resync delimiter. The lister packs objects read
-    /// whole into shared units of at most this many bytes and 16 objects, in
-    /// listing order; an object read whole above it is one unit. Part of the
-    /// bounded feed job fingerprint: every instance of a bounded job must
-    /// agree on it. Default 64 MiB.
+    /// The size of one unit of work. Larger objects are
+    /// [cut into ranges](https://spate.kainth.dev/docs/user/connectors/sources/s3#large-objects),
+    /// and smaller objects are read together, up to 16 in one unit. The minimum
+    /// is `1MiB`.
     #[serde(default = "default_split_target_bytes")]
     pub split_target_bytes: ByteSize,
-    /// Target GET window size for ETag-pinned reads. A lane reads its next
-    /// window while it hands on the current one, and queued chunks retain the
-    /// window before that, so a lane holds three windows when each spans at
-    /// least four `chunk_bytes`, and more when windows are shorter; decoded
-    /// records require additional memory. Byte-range boundary windows can add `chunk_bytes`
-    /// to this size. Whole-object reads at or below this size use a single GET.
-    ///
-    /// Keep this modest. A large window is read as one long-held GET, which
-    /// works against the connection release this source relies on, and a
-    /// single window must complete inside the client request timeout (the
-    /// store's `timeout` option, 30s by default), so an oversized window on a
-    /// slow link degrades into repeated whole-window retries. The 8 MiB default
-    /// suits typical objects.
+    /// The size of one read from the store. It must be at least `chunk_bytes`.
+    /// See
+    /// [Tuning](https://spate.kainth.dev/docs/user/connectors/sources/s3#tuning).
     #[serde(default = "default_prefetch_bytes")]
     pub prefetch_bytes: ByteSize,
-    /// Target size of a single buffered chunk. The next GET starts when a
-    /// window's chunks start moving, so read-ahead does not depend on this
-    /// size.
+    /// The size of one piece of data between the store client and the pipeline.
     #[serde(default = "default_chunk_bytes")]
     pub chunk_bytes: ByteSize,
 }

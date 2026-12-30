@@ -4,6 +4,9 @@ description: "The Amazon SQS feed shares work units between workers through a st
 
 # Amazon SQS feed
 
+import FeedOptions from '../../../../_options/SqsFeedConfig.mdx';
+import StoreOptions from '../../../../_options/SqsStoreConfig.mdx';
+
 The Amazon SQS feed gives each worker of a pipeline
 [work units](../../../07-reference/glossary.mdx#work-unit) from an SQS queue,
 such as the files that an S3 source reads.
@@ -36,10 +39,7 @@ machine.
 
 These keys go under `feed.sqs`:
 
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `queue_url` | string | `required` | The URL of the queue. It cannot contain a user name, a password or a fragment. |
-| `visibility` | duration | `60s` | How long a unit stays hidden from the other workers after its worker stops renewing it. Whole seconds from `3s` to `12h`. See [Tuning](#tuning). |
+<FeedOptions />
 
 `units_held` goes beside `sqs:`, and sets how many units a worker reads at the
 same time. The [feed reference](../../../07-reference/configuration.mdx#feed)
@@ -55,15 +55,7 @@ which the feed names with `store:`. These keys go under `stores.<name>.sqs`.
 They are all optional, so `sqs: {}` is a complete store when the queue URL has
 the region.
 
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `region` | string | `none` | The AWS region. If it is not set, the feed takes the region from the queue URL, then from `AWS_REGION`, the AWS profile and the instance metadata. |
-| `endpoint` | string | `none` | The URL to call in place of the region's endpoint, such as a VPC endpoint. It cannot contain a user name, a password, a query or a fragment. If it is not set, the feed uses `AWS_ENDPOINT_URL_SQS`, `AWS_ENDPOINT_URL` or the `endpoint_url` of the AWS profile. |
-| `profile` | string | `none` | The AWS profile to take credentials from. The feed then tries no other source of credentials. |
-| `role_arn` | string | `none` | The IAM role to assume, as `arn:<partition>:iam::<account>:role/<name>`. |
-| `external_id` | string | `none` | The external ID that the role's trust policy requires. Needs `role_arn`. Spate treats it as a secret. |
-| `role_session_name` | string | `none` | The session name that CloudTrail records for the role. Needs `role_arn`. |
-| `tls.root_ca` | path | `none` | A PEM file of CA certificates to trust with the system certificates. Refused with an `http://` endpoint, unless `role_arn` is set. |
+<StoreOptions />
 
 Some endpoints need more settings:
 

@@ -613,6 +613,8 @@ fn default_value(name: &str, source: &Source<'_>) -> Result<String, String> {
         ["Duration", "from_mins"] => "m",
         ["Duration", "from_hours"] => "h",
         ["ByteSize", "mb"] => "MB",
+        ["ByteSize", "kib"] => "KiB",
+        ["ByteSize", "mib"] => "MiB",
         _ => return Err(refused()),
     };
     let count = call.args.first().and_then(integer).ok_or_else(refused)?;
@@ -836,10 +838,16 @@ mod tests {
             #[serde(default = "size")]
             pub a: ByteSize,
         "#;
-        assert_eq!(
-            rows(fields, "fn size() -> ByteSize { ByteSize::mb(1) }"),
-            "| `a` | bytes | `1MB` | A. |\n"
-        );
+        for (function, default) in [
+            ("ByteSize::mb(1)", "1MB"),
+            ("ByteSize::kib(512)", "512KiB"),
+            ("ByteSize::mib(64)", "64MiB"),
+        ] {
+            assert_eq!(
+                rows(fields, &format!("fn size() -> ByteSize {{ {function} }}")),
+                format!("| `a` | bytes | `{default}` | A. |\n")
+            );
+        }
     }
 
     #[test]
@@ -1277,7 +1285,7 @@ mod tests {
             ),
             (
                 "/// D.\n#[serde(default = \"d\")]\na: ByteSize,",
-                "fn d() -> ByteSize { ByteSize::mib(1) }",
+                "fn d() -> ByteSize { ByteSize::gib(1) }",
                 format!("the body of the default function `d` {extend}"),
             ),
             (
@@ -1527,6 +1535,10 @@ mod tests {
             "KafkaFeedConfig",
             "KafkaSinkConfig",
             "KafkaSourceConfig",
+            "ObjectSourceConfig",
+            "S3StoreConfig",
+            "SqsFeedConfig",
+            "SqsStoreConfig",
         ] {
             assert!(tables.contains_key(name), "{name}: {tables:?}");
         }

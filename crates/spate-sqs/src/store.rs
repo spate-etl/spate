@@ -29,33 +29,33 @@ use std::fmt;
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct SqsStoreConfig {
-    /// The AWS region. Unset: the queue URL's host, then the AWS region
-    /// chain.
+    /// The AWS region. If it is not set, the feed takes the region from the
+    /// queue URL, then from `AWS_REGION`, the AWS profile and the instance
+    /// metadata.
     #[serde(default)]
     pub region: Option<String>,
-    /// An endpoint in place of the region's, such as a local emulator.
+    /// The URL to call in place of the region's endpoint, such as a VPC
+    /// endpoint. It cannot contain a user name, a password, a query or a
+    /// fragment. If it is not set, the feed uses `AWS_ENDPOINT_URL_SQS`,
+    /// `AWS_ENDPOINT_URL` or the `endpoint_url` of the AWS profile.
     #[serde(default)]
     pub endpoint: Option<String>,
-    /// A profile in the AWS shared config and credentials files, the only
-    /// source of the store's credentials. The profile's region and endpoint
-    /// apply after the store's keys and the environment. Unset: the default
-    /// provider chain.
+    /// The AWS profile to take credentials from. The feed then tries no other
+    /// source of credentials.
     #[serde(default)]
     pub profile: Option<String>,
-    /// An IAM role the store assumes through STS, from the credentials of
-    /// `profile`, or of the default provider chain when `profile` is unset.
+    /// The IAM role to assume, as `arn:<partition>:iam::<account>:role/<name>`.
     #[serde(default)]
     pub role_arn: Option<String>,
-    /// The external ID the role's trust policy requires. Requires `role_arn`.
+    /// The external ID that the role's trust policy requires. Needs `role_arn`.
+    /// Spate treats it as a secret.
     #[serde(default)]
     pub external_id: Option<Secret>,
-    /// The name of the assumed role's session, which CloudTrail records.
-    /// Requires `role_arn`. Unset: the SDK names it
-    /// `assume-role-provider-<milliseconds>`.
+    /// The session name that CloudTrail records for the role. Needs `role_arn`.
     #[serde(default)]
     pub role_session_name: Option<String>,
-    /// Trust settings: `tls.root_ca`, which requires an `https://` endpoint
-    /// or a `role_arn`.
+    /// A PEM file of CA certificates to trust with the system certificates.
+    /// Refused with an `http://` endpoint, unless `role_arn` is set.
     #[serde(default)]
     pub tls: TlsSection,
 }

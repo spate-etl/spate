@@ -149,12 +149,12 @@ Each row is a `Bytes`, which compares with a string or a byte slice.
 
 `script.writes()` returns every write attempt, failed ones included, with its
 shard and replica, row and byte counts, dedup token, payload and result. A
-batch that is retried appears once for each attempt, so read it to assert on
-the attempts, and use `written_rows` to assert on the rows.
+batch that is retried appears once for each attempt. Use `writes` to assert on
+the attempts, and `written_rows` to assert on the rows.
 
 Both `written_rows` and `decode_rows` read the framing `TestEncoder` writes, so
-`written_rows` needs a chain that ends in `TestEncoder`. `decode_rows` reads one
-payload or one chunk, for a test that has no sink.
+`written_rows` needs a chain that ends in `TestEncoder`. `decode_rows` reads the
+payload of one entry in `writes()`, or one chunk in a test that has no sink.
 
 ### Scripting failures
 

@@ -248,8 +248,8 @@ impl SinkScript {
     /// resolves stays `Pending`.
     ///
     /// A shard can write several batches at once, and a later batch can start
-    /// first. Sort the rows before you compare them when they can span more
-    /// than one batch.
+    /// first. When the rows can span more than one batch, sort them before you
+    /// compare them.
     ///
     /// The sink's encoder must be [`TestEncoder`], with no frame codec. Other
     /// payloads can decode to wrong rows without a panic.

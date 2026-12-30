@@ -4,6 +4,9 @@ description: "The Avro format decodes Confluent, single-object and raw Avro payl
 
 # Avro format
 
+import FormatOptions from '../../../../_options/AvroFormatConfig.mdx';
+import StoreOptions from '../../../../_options/SchemaRegistryStoreConfig.mdx';
+
 The Avro format decodes Avro payloads into records. It gets the schema of each
 payload from a schema registry or from your configuration. It does not write
 Avro.
@@ -39,13 +42,9 @@ is the complete program.
 
 These keys go under `deserializer.avro`:
 
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `mode` | `confluent` \| `single_object` \| `raw` | `confluent` | How the payloads are encoded. See the next table. |
-| `schema` | `{ inline }` or `{ path }` | `none` | The schema that the producer writes with, as text or as a file. Modes `raw` and `single_object` require it. |
-| `reader_schema` | `{ inline }` or `{ path }` | `none` | The schema that you want the records in. See [Schema changes](#schema-changes). |
-| `prewarm_subjects` | string list | `[]` | Subjects to fetch the newest schema of at startup. The first records then do not wait for the registry. |
-| `negative_cache_ttl` | duration | `30s` | How long the format remembers that the registry cannot supply a schema, before it asks again. The minimum is `100ms`. |
+<FormatOptions />
+
+### Modes
 
 Each mode takes these keys:
 
@@ -61,12 +60,7 @@ These keys go in a
 [store](../../../07-reference/configuration.mdx#stores) of the kind
 `schema_registry`. Put the name of the store in `deserializer.store`.
 
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `url` | string | `required` | The base URL of the registry. It cannot contain a login, a query or a fragment. |
-| `username` | string | `none` | The user for basic authentication. |
-| `password` | string | `none` | The password. It needs `username`. |
-| `tls.root_ca` | path | `none` | A PEM file with the certificates of a private CA. It needs an `https://` URL. |
+<StoreOptions />
 
 ## Authentication
 

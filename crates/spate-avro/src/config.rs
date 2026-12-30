@@ -126,28 +126,25 @@ impl AvroSchemaSection {
 #[serde(deny_unknown_fields, default)]
 #[non_exhaustive]
 pub struct AvroFormatConfig {
-    /// Payload framing mode. Mode `confluent` reads writer schemas from a
-    /// [`SchemaRegistryStoreConfig`].
+    /// How the payloads are encoded. See
+    /// [Modes](https://spate.kainth.dev/docs/user/connectors/formats/avro#modes)
+    /// for what each mode reads, and the keys that it takes.
     pub mode: AvroMode,
-    /// Subjects whose latest schemas are fetched at startup. The schema cache
-    /// holds at most 1,024 compiled schemas and an estimated 64 MiB of them,
-    /// so a list above either bound keeps the subjects listed last. An evicted
-    /// schema is fetched again by id on its next record.
+    /// The schema that the producer writes with. Set `inline` to its text, or
+    /// `path` to its file. Modes `raw` and `single_object` need it, and
+    /// `confluent` refuses it.
+    pub schema: Option<AvroSchemaSection>,
+    /// The schema that you want the records in. Set `inline` to its text, or
+    /// `path` to its file. Mode `single_object` refuses it. See
+    /// [Schema changes](https://spate.kainth.dev/docs/user/connectors/formats/avro#schema-changes).
+    pub reader_schema: Option<AvroSchemaSection>,
+    /// Subjects to fetch the newest schema of at startup. The first records
+    /// then do not wait for the registry. Only mode `confluent` takes it.
     pub prewarm_subjects: Vec<String>,
-    /// The longest a failed schema id stays negatively cached before a
-    /// refetch is allowed. The cache holds at most 1,024 failed ids and drops
-    /// the oldest for a new one, so a dropped id is refetched on its next
-    /// record. Must be at least `100ms`;
-    /// [`validate`](Self::validate) refuses a shorter value in every mode.
+    /// How long the format remembers that the registry cannot supply a schema,
+    /// before it asks again. The minimum is `100ms`.
     #[serde(with = "humantime_serde")]
     pub negative_cache_ttl: Duration,
-    /// Optional reader schema pinning the resolved record shape
-    /// (`confluent` and `raw` modes). One whose unions nest in one another
-    /// limits how deep a datum may nest: see
-    /// [`AvroValueDeserializer`](crate::AvroValueDeserializer).
-    pub reader_schema: Option<AvroSchemaSection>,
-    /// The writer schema (required in `raw` and `single_object` modes).
-    pub schema: Option<AvroSchemaSection>,
 }
 
 /// The shortest `negative_cache_ttl` a build accepts.
@@ -157,10 +154,10 @@ impl Default for AvroFormatConfig {
     fn default() -> Self {
         AvroFormatConfig {
             mode: AvroMode::Confluent,
+            schema: None,
+            reader_schema: None,
             prewarm_subjects: Vec::new(),
             negative_cache_ttl: Duration::from_secs(30),
-            reader_schema: None,
-            schema: None,
         }
     }
 }
@@ -245,8 +242,8 @@ impl AvroFormatConfig {
     ///
     /// [`ConfigError::Component`] for the first rule the config breaks, naming
     /// the key under `avro`, as a config that no section holds has no
-    /// position, such as `avro.schema`: a `negative_cache_ttl` under `100ms`;
-    /// a section the mode does not use or a missing one it needs; and a
+    /// position, such as `avro.schema`: a `negative_cache_ttl` under `100ms`,
+    /// in any mode; a key the mode does not use or a missing one it needs; and a
     /// `schema` or `reader_schema` with both `inline` and `path`, or neither.
     /// The registry's rules are [`SchemaRegistryStoreConfig::validate`].
     pub fn validate(&self) -> Result<(), ConfigError> {
@@ -1119,8 +1116,8 @@ reader_schema:
         let err = AvroFormatConfig::from_component_config(&section).unwrap_err();
         assert_eq!(
             err.to_string(),
-            "avro.turbo: unknown field `turbo`, expected one of `mode`, `prewarm_subjects`, \
-             `negative_cache_ttl`, `reader_schema`, `schema`"
+            "avro.turbo: unknown field `turbo`, expected one of `mode`, `schema`, \
+             `reader_schema`, `prewarm_subjects`, `negative_cache_ttl`"
         );
     }
 

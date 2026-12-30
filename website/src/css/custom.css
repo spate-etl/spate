@@ -42,6 +42,8 @@
   --ifm-table-stripe-background: var(--spate-surface-2);
   --ifm-navbar-background-color: var(--spate-bg);
   --ifm-navbar-search-input-placeholder-color: var(--spate-muted);
+  --search-local-hit-active-color: var(--spate-bg);
+  --search-local-muted-color: var(--spate-muted);
   --ifm-footer-background-color: var(--spate-surface-2);
   --ifm-footer-color: var(--spate-muted);
   --ifm-footer-link-color: var(--spate-muted);

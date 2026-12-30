@@ -19,8 +19,6 @@ use crate::source::location::{BAD_PREFIX, offline_store};
 pub(crate) const COMPONENT_TYPE: &str = "s3";
 
 fn default_prefetch_bytes() -> ByteSize {
-    // Small, so that a read on a slow link ends within the store's `timeout`.
-    // A read that times out starts again from its first byte.
     ByteSize::mib(8)
 }
 

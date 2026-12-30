@@ -21,7 +21,8 @@ The review reads that answer as a claim, and checks it against every path the di
 Run a fix's test with the fix reverted, and see it fail.
 A test that passes without the fix pins nothing.
 
-**Why:** a fix to delivery semantics is backed by a test that fails before it and passes after it, and an explanation of why the fix is correct does not count ([`CONTRIBUTING.md`](repo:CONTRIBUTING.md)).
+**Why:** a fix to delivery semantics is backed by a test that fails before it and passes after it.
+An explanation of why the fix is correct does not count ([`CONTRIBUTING.md`](repo:CONTRIBUTING.md)).
 A test written to pin any other fix shows itself the same way.
 [`AI_POLICY.md`](repo:AI_POLICY.md) holds a contribution an agent wrote to this bar.
 
@@ -50,7 +51,8 @@ Run `cargo xtask mutants --since origin/main` before you push.
 A new condition, match arm or bound comes with the test that kills its mutant.
 
 Name any survivor in the pull request body, with the reason it stands.
-A guard that delivery or liveness rests on is the exception: a commit, ack, drain, retry or deadline path needs a test that kills its mutant.
+A guard that delivery or liveness rests on is the exception.
+A commit, ack, drain, retry or deadline path needs a test that kills its mutant.
 
 The cargo-mutants tool does not generate every form, such as a swapped match arm or a deleted early `return`.
 Apply those forms to such a guard by hand.

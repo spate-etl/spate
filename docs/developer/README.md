@@ -1,5 +1,5 @@
 ---
-description: "How this repository is built, tested and reviewed, for a Rust engineer opening a first pull request here, with the documents that own the rest."
+description: "How this repository is built, tested and reviewed, for a Rust engineer who opens a first pull request here, with the documents that own the rest."
 ---
 
 # Developer guide

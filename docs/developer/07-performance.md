@@ -9,7 +9,8 @@ This page answers one question about a change: did it cost anything?
 ## Keep the per-record path allocation-free
 
 Do not allocate on the per-record path.
-The per-record path is the code a connector runs once for every record or message: a deserializer, an encoder, the operator chain, and a sink writer preparing each message of a batch.
+The per-record path is the code a connector runs once for every record or message.
+That covers a deserializer, an encoder, the operator chain, and the work a sink writer does to prepare each message of a batch.
 
 **Why:** an allocation on the per-record path costs time on every record, on a pipeline thread.
 Hold a sink writer's per-message work to the same rule.
@@ -84,14 +85,15 @@ Put the work you measure in a named `#[inline(never)]` function, and have the be
 
 **Why:** a callgrind toggle bounds collection, on the module that the `#[library_benchmark]` macro wraps the function in.
 The toggle flips collection instead of forcing it on.
-The optimizer can reshape work written inline in that function until it falls outside the collected region, and then whatever runs while collection is on is counted instead.
+The optimizer can reshape work written inline in that function until it falls outside the collected region.
+Whatever runs while collection is on is then counted instead.
 The result is a wrong number, never an error.
 
 ### Pass the region guard
 
 The region guard, `cargo xtask bench region`, checks each case's callgrind profile.
 A case must attribute at least 10% of its collected instructions to the binary under measurement, and must collect at least 1,000 instructions.
-A region can be lost by leaving almost nothing, as well as by leaving the allocator, so the guard checks both.
+A lost region can leave only the C runtime's work, or almost nothing, so the guard checks for both.
 When the guard was added, all forty cases were measured.
 The lowest share was 33.35% on x86_64 and 28.67% on aarch64, and a reproduced lost region held 0.47%.
 
@@ -108,12 +110,14 @@ Set `CARGO_PROFILE_BENCH_CODEGEN_UNITS=1` on the bench's own command, as this co
 CARGO_PROFILE_BENCH_CODEGEN_UNITS=1 cargo bench -p spate-core --locked --bench checkpoint_gungraun
 ```
 
-If base and head agree at one codegen unit, the case did not regress, because the difference came from how rustc divided the crate into codegen units.
+If base and head agree at one codegen unit, the case did not regress.
+The difference then came from how rustc divided the crate into codegen units.
 
 **Why:** the bench profile builds each crate as 16 codegen units, and whether a call is inlined can depend on which unit each function lands in.
-Adding functions anywhere in a crate can move that split.
-A change that added functions to `spate-core`'s `feed` and `pipeline` modules moved the `narrow_ticks` case of `checkpoint_gungraun` by 5.2% on aarch64 in CI, because two `crossbeam-channel` `send` calls on the ack path stopped being inlined.
-Built at one codegen unit in an aarch64 container, base and head counted within 0.06% of each other.
+A function added anywhere in a crate can move that split.
+A change that added functions to `spate-core`'s `feed` and `pipeline` modules moved the `narrow_ticks` case of `checkpoint_gungraun` by 5.2% on aarch64 in CI.
+The cause was that two `crossbeam-channel` `send` calls on the ack path stopped being inlined.
+At one codegen unit in an aarch64 container, base and head counted within 0.06% of each other.
 
 Leave the bench profile at the default number of codegen units.
 
@@ -123,8 +127,9 @@ Leave the bench profile at the default number of codegen units.
 
 CI runs one counted job per package, feature arm and architecture, on Linux x86_64 and aarch64.
 The arms are listed in `feature_arms_for` in [`xtask/src/ci/classify.rs`](repo:xtask/src/ci/classify.rs).
-Add an arm when building with a feature changes the code the benches execute, and not for every feature.
-The change can come from the library or from the bench rig: spate-json's `simd` arm turns on `simd-json`, and its rig then calls `with_simd_json` for every case but the two that keep `serde_json`.
+Add an arm only when a build with the feature changes the code the benches execute.
+The change can come from the library or from the bench rig.
+For example, spate-json's `simd` arm turns on `simd-json`, and its rig then calls `with_simd_json` for every case but the two that keep `serde_json`.
 
 **Why:** each arm adds a pair of builds and valgrind runs on each architecture.
 
@@ -152,7 +157,8 @@ A rise that goes away there came from how rustc divided the crate.
 A rise that stays is a change in the code the compiler generates.
 
 The comparison sees one step, from stable to beta.
-It does not show a rise that builds up below the threshold over several releases, one that first appears in a point release, or one that both toolchains already have.
+It does not show a rise that builds up below the threshold over several releases.
+It also misses a rise that first appears in a point release, and one that both toolchains already have.
 
 ## Run the allocation snapshots
 
@@ -171,10 +177,10 @@ They leave out other threads too, because gungraun keeps an allocation only when
 ### Accept a count that moved
 
 A failing run uploads the files it would have written, as the `alloc-snapshots-<arch>` artifact.
-Accept a change that moves a count by committing those files from both architectures to its pull request.
-That includes a dependency or toolchain bump.
+To accept a change that moves a count, commit those files from both architectures to its pull request.
+Do the same for a dependency or toolchain bump.
 
-Dependabot stops rebasing a pull request once someone else has pushed to it.
+Dependabot stops rebasing a pull request once someone else pushes to it.
 A bump that needed new files is rebased by hand from then on.
 
 ### Add a snapshot
@@ -190,7 +196,8 @@ A case can keep a clock read that only feeds a measurement, such as a poll-durat
 The wall-clock tier is the `spate-bench` harness in [`bench/`](repo:bench/README.md), plus `*_wall.rs` targets in the crates and in `bench/pipeline/`.
 It stores nothing and gates nothing.
 A wall-clock number answers whether a change moved the time, on a machine you control.
-CI's weekly workflow runs the same comparison, `main` against the `main` of a week earlier, on two hosted runners: one for `bench/pipeline/` and one for every other target.
+CI's weekly workflow runs the same comparison, `main` against the `main` of a week earlier, on two hosted runners.
+One runs `bench/pipeline/`, and the other runs every other target.
 Each writes its report to its job summary.
 
 ```sh
@@ -222,7 +229,8 @@ It sits in [`crates/spate/benches/`](repo:crates/spate/benches/recovery_runs.rs)
 Run every arm once per repetition, and throw the first pass away.
 
 **Why:** a drift over the run otherwise lands on whichever arm goes last.
-The first repetition also hands one arm the cold-start cost, which has been large enough here to decide which arm looked faster.
+The first repetition also hands one arm the cold-start cost.
+That cost was large enough here to decide which arm looked faster.
 
 Report an interval and the repetition count beside the value, so a reader can tell a difference from a spread.
 Both `cargo xtask bench ab` and `cargo xtask bench arms` do all of this.
@@ -231,16 +239,20 @@ Both `cargo xtask bench ab` and `cargo xtask bench arms` do all of this.
 
 The `ab` command varies the tree.
 It builds and measures the targets both trees declare, and its report names the others.
+
 For each workspace package a target links on both legs, `ab` then compares the features cargo compiled.
 When both trees declare a feature and only one leg compiled it, `ab` leaves out the target.
 When that covers every target, `ab` refuses the run.
 When a target links a package on one leg only, `ab` still compares the target.
 The report does not name the features of that package that both trees declare.
-The `arms` command varies the Cargo features and holds the tree still, building each arm into a directory of its own.
+
+The `arms` command varies the Cargo features and holds the tree still.
+It builds each arm into a directory of its own.
 
 Two legs measured apart and joined with `cargo xtask bench compare` are no substitute for either.
 
-**Why:** a lone leg calibrates its own iteration count, so two legs can settle on two different counts for one case, and every such case is dropped.
+**Why:** a lone leg calibrates its own iteration count, so two legs can settle on two different counts for one case.
+Every such case is dropped.
 Nothing interleaves the two legs either.
 
 ## Record the recovery runs
@@ -252,7 +264,7 @@ One command records them again and rewrites `website/src/data/recovery/`:
 cargo xtask bench recovery
 ```
 
-Record them again after a change to how the pipeline pauses, commits, drains or starts.
+After a change to how the pipeline pauses, commits, drains or starts, record them again.
 Commit the change first, because the recorder refuses uncommitted changes to the engine, the example or their dependencies.
 Run nothing else on the machine meanwhile.
 Record from `main`, or from a branch that leaves the engine and the example as they are on `main`.
@@ -266,7 +278,8 @@ Treat that as a delivery bug: keep the recording it names, and file it.
 
 The thread check runs one build of a pipeline at 8 threads and at 16, and fails when the 16-thread runs contend on glibc's allocator.
 No other tier sees that contention.
-Valgrind runs one thread at a time, the allocation snapshots count one thread's allocations, and wall time on a 4-CPU machine did not separate a build that contends from one that does not.
+Valgrind runs one thread at a time, and the allocation snapshots count one thread's allocations.
+Wall time on a 4-CPU machine did not separate a build that contends from one that does not.
 
 ```sh
 cargo xtask bench threads                     # judge the build
@@ -274,8 +287,11 @@ cargo xtask bench threads --advisory          # report a failed gate, exit 0
 ```
 
 The thread-check target [`bench/threads/benches/arena_threads.rs`](repo:bench/threads/benches/arena_threads.rs) starts a Kafka broker in a container.
-It produces 200,000 messages of the benchmark's sensor workload over 32 partitions, and runs Kafka, Avro decoding, a `flat_map` into rows and the ClickHouse Native encoder into a sink that counts what it is handed and drops it.
-The driver runs one warm-up pair and then three measured pairs at 8 and 16 threads, alternating which count runs first.
+It produces 200,000 messages of the benchmark's sensor workload over 32 partitions.
+The pipeline reads them from Kafka and runs Avro decoding, a `flat_map` into rows and the ClickHouse Native encoder.
+Its sink counts what it is handed and drops it.
+The driver runs one warm-up pair and then three measured pairs at 8 and 16 threads.
+It alternates which count runs first.
 
 Each run reports three figures, and the driver judges two of them:
 
@@ -288,15 +304,19 @@ Each run reports three figures, and the driver judges two of them:
 The figures are three runs of each build on `ubuntu-24.04` (x86_64, 4 CPUs, glibc 2.39).
 The build that contends keys the ClickHouse LowCardinality dictionary with a `hashbrown::HashTable`, the change [#2083](https://github.com/spate-etl/spate/pull/2083) made and [#2782](https://github.com/spate-etl/spate/pull/2782) reverted.
 
-The foreign growth share is the share of `realloc` calls, among those glibc serves under an arena lock, whose block another thread's arena owns.
+The foreign growth share covers the `realloc` calls that glibc serves under an arena lock.
+It is the share of those calls where another thread's arena owns the block.
 [`spate_test_support::arena`](repo:test-support/src/arena.rs) reads it from glibc's chunk headers.
+
 One run over the bound fails the gate.
 The switch ratio failed one of the three runs that contend, so on this runner the foreign share is the gate that catches the regression.
 System time overlapped between the two builds, so it stays ungated.
 Pass `--system-bound` to gate it on a machine where it separates.
 
-**Why 16 threads:** at 8, a healthy build often has one thread whose blocks sit in another arena, which reads as one-eighth of the calls and costs nothing measurable.
-The contention comes from many threads in one arena, and 16 threads showed it in every run, on 4 and 11 CPUs and on glibc 2.39 and 2.41.
+**Why 16 threads:** at 8, a healthy build often has one thread with blocks in another arena.
+That reads as one-eighth of the calls and costs nothing measurable.
+The contention comes from many threads in one arena.
+The runs at 16 threads all showed it, on 4 and 11 CPUs and on glibc 2.39 and 2.41.
 
 **Why glibc only:** the probe reads glibc's own heap layout.
 The target refuses to run anywhere else, and refuses a `GLIBC_TUNABLES` setting that moves a bound the probe relies on.
@@ -307,7 +327,7 @@ It exits 5 then, and the driver reports that the probe could not read the proces
 ### When CI runs it
 
 [`threads.yml`](repo:.github/workflows/threads.yml) runs the check on `ubuntu-24.04`, which the bounds were measured on.
-`perf.yml` calls it with `--advisory` on a pull request whose counted tier flagged a regression.
+`perf.yml` calls it with `--advisory` on a pull request when the counted tier flagged a regression.
 A failed gate there is written to the job summary and passes, and a check that cannot judge the build fails the job.
 `weekly.yml` calls it on `main` without `--advisory`, so a failed gate files the weekly issue.
 A run takes 10 to 15 minutes.
@@ -316,7 +336,8 @@ A run takes 10 to 15 minutes.
 
 If a change touches what a ClickHouse sink asks its replicas, run the scale bench before and after it.
 That covers `connect`, the readiness probe, and the placement re-read of a `distributed` block.
-The bench reports what each costs the sink's process at 10, 100 and 1000 replicas with one replica per shard, and at 12, 102 and 1002 with three, since the shard count rounds up.
+The bench reports what each costs the sink's process at 10, 100 and 1000 replicas, with one replica per shard.
+With three replicas per shard it runs at 12, 102 and 1002, because the shard count rounds up.
 
 ```sh
 cargo bench -p spate-clickhouse --bench replicas_scale --locked
@@ -326,7 +347,8 @@ cargo bench -p spate-clickhouse --bench replicas_scale --locked -- --replicas 10
 Each flag takes a comma list and narrows the sweep: `--replicas`, `--per-shard`, `--delay-ms` and `--phase`.
 
 Each cell of the sweep starts a fake cluster in a child process.
-It has one loopback listener per replica and one for the block's endpoint, answers the sink's queries as a ClickHouse server does, and counts what each listener is asked.
+It has one loopback listener per replica and one for the block's endpoint.
+The cluster answers the sink's queries as a ClickHouse server does, and counts what each listener is asked.
 The server's threads and memory belong to the child, so every figure in the table is the sink's.
 
 The sink runs five phases once each, back to back:
@@ -338,9 +360,12 @@ The sink runs five phases once each, back to back:
 - `failing` is a re-read where the endpoint answers `503`, so each replica is asked for its own listing, up to 32 at a time.
 
 The probe and each re-read run under `CHECK_TIMEOUT`, as a pipeline runs them.
-The bench probes one sink, and a pipeline probes its sinks at the same time, so a pipeline with `n` sinks holds up to `32 × n` probe requests in flight.
+The bench probes one sink.
+A pipeline probes its sinks at the same time, so a pipeline with `n` sinks holds up to `32 × n` probe requests in flight.
+
 A re-read that takes longer than 30 seconds ends as it would in production, and the outcome column shows its error.
-A probe that takes longer than 30 seconds shows `Bound`, even when every shard had a replica that answered before then, which a pipeline reads as ready.
+A probe that takes longer than 30 seconds shows `Bound`, even when every shard had a replica that answered in time.
+If every shard had an answer by then, a pipeline reads the sink as ready.
 Nothing bounds `connect` as a whole, so it runs to its end however long that takes.
 
 | Column | What it shows |
@@ -372,7 +397,7 @@ Read the counted tier as well.
 It shows the instructions a change adds, such as a second pass over bytes it no longer copies.
 Its DHAT rows also see the allocations the snapshots leave out.
 
-Give each shape whose cost scales with a count a case of its own, such as records with and without headers.
+If the cost of a shape scales with a count, give that shape a case of its own, such as records with and without headers.
 A regression in one shape is then not averaged away by the others.
 
 ## Land the benchmark before the change

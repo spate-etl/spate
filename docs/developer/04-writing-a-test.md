@@ -14,7 +14,8 @@ Put a unit test in a `#[cfg(test)]` module beside the code it tests.
 Put an integration test in the crate's `tests/` directory, and a doc test on the public item it shows.
 
 A helper that only this repository's tests need, such as reading a pinned image, goes in the unpublished `spate-test-support` crate under `test-support/`.
-A helper that needs `spate-core` or a connector crate goes in a crate of its own under `test-support/`, as the S3 feed-worker harness in `spate-test-s3-feed` does, so only the crates whose tests use it depend on it.
+A helper that needs `spate-core` or a connector crate goes in a crate of its own under `test-support/`, as the S3 feed-worker harness in `spate-test-s3-feed` does.
+Only the crates that use it in their tests then depend on it.
 A helper that needs `spate-test` goes in a crate of its own too, as the topic reader in `spate-test-kafka-read` does.
 The tests of `spate-test` depend on `spate-test-support`, so a `spate-test` dependency there would close a cycle that builds `spate-test` twice.
 
@@ -28,7 +29,8 @@ In `spate-core`, gate a test module that uses `spate-test` with `#[cfg(all(test,
 
 In a `spate-core` unit test, use only `spate-test` items that neither name nor call a `spate-core` item.
 A unit test links a second copy of `spate-core` through `spate-test`.
-A `spate-core` type that a `spate-test` item names is the second copy's type, so it does not match the type the test holds and the test fails to compile.
+A `spate-core` type that a `spate-test` item names is the second copy's type.
+It does not match the type the test holds, so the test fails to compile.
 A `spate-test` function that calls `spate-core`, such as `render_metrics`, compiles and runs the second copy's code and statics.
 An integration test under `tests/` links one copy, so it can use any `spate-test` item.
 
@@ -47,7 +49,9 @@ Use the first harness in this list that can run the code under test:
 
 **Why:** the later harnesses bring in parts the test does not control: a multi-thread runtime, a vendor client's real-time timers, and then a real server.
 A test that can run on an earlier harness is written there.
-One exception: when the code holds a `spate_core::clock::tokio::SharedClock`, a test that compares the instant a timer fired with an instant less than a millisecond away runs on a test clock, as [Paused tokio time](#paused-tokio-time) explains.
+There is one exception, for code that holds a `spate_core::clock::tokio::SharedClock`.
+A test of that code runs on a test clock when it compares the instant a timer fired with an instant less than a millisecond away.
+[Paused tokio time](#paused-tokio-time) gives the reason.
 
 ### The in-memory doubles
 
@@ -60,7 +64,8 @@ The crate also has these helpers:
 - The `scripted_feed` helper plays a feed backend with no queue and no clock.
 - The `LogCapture` type returns a log line once the code writes it.
 - The `render_metrics` helper renders a metrics exposition under a recorder of the test's own.
-  A connector test that asserts its families builds its `Meter` with `Meter::runtime_scope` and the component's role, behind `spate-core`'s `testing` feature, so it asserts the names production emits.
+  A connector test that asserts its families builds its `Meter` with `Meter::runtime_scope` and the component's role, behind `spate-core`'s `testing` feature.
+  It then asserts the names production emits.
 - The `drain_batch` helper collects a polled batch and panics once it yields more than the poll asked for.
   A test that drains a lane's batch goes through it, so a batch that never ends fails the test before it fills memory.
 
@@ -74,39 +79,47 @@ A double you add, in `spate-test` or in a crate's own tests, follows the names i
 - Name a double private to one crate's tests after the doubles that crate already has.
   `spate-core`'s sink writer double is `FakeWriter`, because its other private doubles are `FakeSource`, `FakeLane` and `FakeChain`.
 - End a `Feed` double's name in `Feed`, as `ScriptedFeed` does.
-- Build a double that has a handle with a function named for the double, returning the double with a `<Role>Script`, as `scripted_source` does.
+- If a double has a handle, build it with a function named for the double.
+  The function returns the double with a `<Role>Script`, as `scripted_source` does.
 - Name a count of calls to a method `<method>_calls`, as `FeedScript::read_depth_calls` is.
-  Name a log of what a call acted on with a participle, as `FeedScript::acknowledged` is, and a log of the calls themselves with the call's plural noun, as `FeedScript::closes` is.
+  Name a log of what a call acted on with a participle, as `FeedScript::acknowledged` is.
+  Name a log of the calls themselves with the call's plural noun, as `FeedScript::closes` is.
   Name what is in a state now with a participle or a noun phrase, as `FeedScript::held` and `SinkScript::held_writes` are.
 - Start holding calls with `hold_<call>s`, and let them go with `release_<call>s`.
   To hold one call, use `hold_<call>` or a scripted outcome such as `WriteOutcome::held`.
 - Name a setter on a scripted value `with_<noun>`, as `WriteOutcome::with_delay` is, and a flag with no value with a participle.
-- Give a wait its timeout first, and make it panic naming what it waited for, as `wait_until` and `SourceScript::wait_committed` do.
-  `PipelineRun::wait_exit` returns an `Option`, because it hands back the run's result, and `None` on a zero timeout tells a test the run is still going.
+- Give a wait its timeout first, and make its panic name what it waited for, as `wait_until` and `SourceScript::wait_committed` do.
+  `PipelineRun::wait_exit` returns an `Option`, because it hands back the run's result.
+  `None` on a zero timeout tells a test the run is still going.
 - Take a double's `pipeline` and `component` labels from `unique_name`, as [Own every name, port and metric label](05-flaky-tests.md#own-every-name-port-and-metric-label) says.
 
 ### Paused tokio time
 
 Use `#[tokio::test(start_paused = true)]` for code on a current-thread runtime that reads `tokio::time`.
 The clock moves only when the test advances it, or when the runtime has no work and jumps to the next timer.
-A reply crossing a socket is not work.
+A reply that is still on its way through a socket is not work.
 For a test that calls a server, [Answer a client in process under paused tokio time](05-flaky-tests.md#answer-a-client-in-process-under-paused-tokio-time) gives the rule.
+
 Tokio's `time::advance` completes every timer it moves past at once, in no fixed order.
 To have the timers fire in order, call `tokio::time::sleep` in the test, and the paused runtime moves the clock to each timer in turn.
 [Move a test clock only after the code has read it](05-flaky-tests.md#move-a-test-clock-only-after-the-code-has-read-it) says how to wait for a task's step without moving the clock.
 
 The paused runtime moves the clock to the end of each timer's millisecond, because tokio rounds every timer up to a whole millisecond.
 A timer due less than a millisecond before a deadline can therefore fire at the deadline.
-If a test compares the instant a timer fired with an instant less than a millisecond away, and the code holds a `spate_core::clock::tokio::SharedClock`, give the code the tokio `TestClock` and advance it to each deadline the code arms.
+A test can therefore go wrong when it compares the instant a timer fired with an instant less than a millisecond away.
+If the code under such a test holds a `spate_core::clock::tokio::SharedClock`, give it the tokio `TestClock`.
+Advance that clock to each deadline the code arms.
 
 ### A test clock
 
-Use `spate_core::clock::TestClock` for code that holds a `spate_core::clock::SharedClock` on OS threads or on a multi-thread runtime, and `spate_core::clock::tokio::TestClock` for code that holds a `spate_core::clock::tokio::SharedClock`, such as a sink worker.
-Tokio time cannot be paused there.
+Use `spate_core::clock::TestClock` for code that holds a `spate_core::clock::SharedClock` on OS threads or on a multi-thread runtime.
+Use `spate_core::clock::tokio::TestClock` for code that holds a `spate_core::clock::tokio::SharedClock`, such as a sink worker.
+Tokio time cannot be paused on OS threads or on a multi-thread runtime.
 A `TestClock` moves only when the test moves it.
 The tokio one records each deadline the code sleeps until, so a test can wait for the timer before it advances.
 
-Where a file imports the same name from both clock modules, such as `TestClock`, import the tokio one with an `Io` prefix, as `TestClock as IoTestClock`, and keep the plain name for the other.
+If a file imports the same name from both clock modules, such as `TestClock`, import the tokio one with an `Io` prefix, as `TestClock as IoTestClock`.
+Keep the plain name for the other.
 
 A test clock does not reach a vendor client's own timers.
 A test of what librdkafka does with time goes on the next harness.
@@ -119,30 +132,36 @@ It is a broker that runs inside the test process, with no container.
 Build it with [`MockKafka`](repo:crates/spate-kafka/tests/support/mock.rs).
 Clippy rejects a direct call to rdkafka's `MockCluster::new`.
 
-By default, librdkafka's mock waits 3 s before a new group's first rebalance, so that consumers starting together join one generation.
+By default, librdkafka's mock waits 3 s before a new group's first rebalance, so that consumers that start together join one generation.
 The `MockKafka` helper turns that wait off.
 The first consumer then forms the group alone, and each later consumer rebalances it.
-A test whose consumers must join one generation turns the wait back on with `hold_first_rebalance`.
+If a test needs its consumers to join one generation, it turns the wait back on with `hold_first_rebalance`.
 The wait lasts 3 s of real time.
-A consumer that joins after the wait has ended starts another rebalance and joins a later generation.
+A consumer that joins after the wait ends starts another rebalance and joins a later generation.
 
 Use one consumer in a mock test unless the test is about several members of one group.
-The mock refuses a follower's `SyncGroup` that arrives after the leader's, so that follower rejoins, and the group waits `session.timeout.ms` minus one second before it forms again.
+The mock refuses a follower's `SyncGroup` that arrives after the leader's.
+That follower rejoins, and the group waits `session.timeout.ms` minus one second before it forms again.
 A group of one has no follower, so no `SyncGroup` can arrive after the leader's.
 When a test needs several members, write its waits to accept a stable group in any generation, because each lost race adds one such wait.
 [Wait for a signal the code publishes](05-flaky-tests.md#wait-for-a-signal-the-code-publishes) says how a test settles a group of several consumers.
 
 When a test's path depends on which member's offer arrives first, lead the group from the test with `MockKafka::lead_group` in [`support/group.rs`](repo:crates/spate-kafka/tests/support/group.rs).
 The test's member joins before the consumers, so the mock elects it leader.
-In each generation it waits for the mock to receive a `SyncGroup` from every other member before it sends its own, so none of theirs arrives after the leader's.
+In each generation it waits until the mock receives a `SyncGroup` from every other member, and then sends its own.
+None of theirs therefore arrives after the leader's.
 
 The ClickHouse sink's harness at this step is the `clickhouse` crate's mock server, `clickhouse::test::Mock`.
-Building a sink sends each replica two requests: it reads `system.columns`, then sends a `SELECT 1` carrying the insert settings.
+A sink that is being built sends each replica two requests: it reads `system.columns`, then sends a `SELECT 1` that carries the insert settings.
 Answer the first with the rows from `spate_clickhouse::testing::system_columns` and the second with any row, as `answer_build` in [`spate-clickhouse/tests/mock.rs`](repo:crates/spate-clickhouse/tests/mock.rs) does.
+
 A `distributed` block sends each replica a third request after the block's own reads: it reads `system.clusters`, to learn which shard the replica is.
 Answer it with `spate_clickhouse::testing::system_clusters`, which marks the row of the shard the replica is, as `answer_views` in the same file does.
-The check the block attaches sends the block's reads again: take it from `into_parts().check` after `connect` and queue the re-read's answers before calling it, as `connected_check` in the same file does.
-`connect` and the re-read ask up to 32 replicas at a time, and a mock answers requests in the order they arrive, so put each replica on a mock of its own and queue each replica's answers on its mock, as `Replicas` in the same file does.
+The check the block attaches sends the block's reads again.
+Take it from `into_parts().check` after `connect`, and queue the re-read's answers before you call it, as `connected_check` in the same file does.
+
+Both `connect` and the re-read ask up to 32 replicas at a time, and a mock answers requests in the order they arrive.
+Put each replica on a mock of its own, and queue each replica's answers on its mock, as `Replicas` in the same file does.
 When one of the endpoint's requests fails, the check sends its `system.clusters` read to each replica at another URL than the endpoint's.
 A test that fails the endpoint puts it on a mock of its own, as `check_beside` in the same file does.
 
@@ -254,9 +273,16 @@ The `cargo fuzz list` command prints the targets.
 Building and running them needs a nightly toolchain, for the libFuzzer instrumentation.
 
 A decoder that its crate keeps private is reached through the crate's off-by-default `testing` feature, in a `fuzz_seams` module.
-The harness manifest, `fuzz/Cargo.toml`, enables the feature on each crate whose targets need it.
+The harness manifest, `fuzz/Cargo.toml`, enables the feature on each crate that a target reaches this way.
 
-A pull request that touches `fuzz/`, `xtask/`, the root `Cargo.toml` or `Cargo.lock`, `ci.yml`, `fuzz.yml`, `.github/actions/`, the toolchain pins, or a workspace crate the harness depends on directly builds every target and runs none.
+CI builds every target and runs none when a pull request touches one of these:
+
+- `fuzz/`, `xtask/` or `.github/actions/`.
+- The root `Cargo.toml` or `Cargo.lock`.
+- `ci.yml` or `fuzz.yml`.
+- The toolchain pins.
+- A workspace crate the harness depends on directly.
+
 The nightly workflow fuzzes each target for five minutes and keeps `fuzz/corpus` between nights.
 Each new target makes that run five minutes longer, and a test in `xtask/tests/ci_changes.rs` fails when the targets no longer fit the time limit of the fuzz step.
 A night that cannot build the targets, or that stops before the last one ends, opens an issue.
@@ -265,7 +291,8 @@ Keep that input under `fuzz/corpus/<target>/` with the fix, so the case stays co
 
 ## Run `unsafe` code under Miri
 
-When a lib test can enter an `unsafe` block without a foreign call, give the block a test that enters it and add a row to `TARGETS` in [`xtask/src/commands/miri.rs`](repo:xtask/src/commands/miri.rs).
+When a lib test can enter an `unsafe` block without a foreign call, give the block a test that enters it.
+Then add a row to `TARGETS` in [`xtask/src/commands/miri.rs`](repo:xtask/src/commands/miri.rs).
 `cargo xtask miri` runs each row's lib tests under [Miri](https://github.com/rust-lang/miri), with strict provenance.
 
 **Why:** an out-of-bounds read or write that leaves the output intact passes the ordinary suite, and Miri reports it.
@@ -299,7 +326,8 @@ The `Miri over unsafe code` job runs the same command whenever CI runs the test 
 ## Read a failing test's output
 
 On CI, read the failure in the job's test report.
-Each workspace-suite job publishes a check named `Test results`, with a suffix for the arm64 and macOS jobs, and uploads its `junit.xml` as an artifact named `junit-nextest`, `junit-nextest-arm64` or `junit-nextest-macos`.
+Each job that runs the workspace suite publishes a check named `Test results`, with a suffix for the arm64 and macOS jobs.
+It also uploads its `junit.xml` as an artifact named `junit-nextest`, `junit-nextest-arm64` or `junit-nextest-macos`.
 The container jobs publish checks named for their suite, such as `S3 <lane> test results`.
 Every other CI job, such as `Feature matrix and default-feature tests` or `Loom models (spate-core)`, publishes no report, so read the failure in its log.
 
@@ -308,17 +336,21 @@ A wait that reaches `HANG` panics with `hung after 60s waiting for:` and the des
 The panic names the line that called the wait.
 The async waits name a line inside `spate-test`, so find those by their description.
 Put `#[track_caller]` on a test helper that wraps a wait, and the panic names the line that called the helper.
+
 When the value a wait polls would explain a hang, wait with `spate_test::wait_for_value`, or with `wait_for_value_async` or `yield_for_value` in an async test.
 The panic of each also prints the last value it read.
 
 To see a component's logs in a failing test, run the code under `spate_test::show_logs`.
 The harness prints those lines when the test fails.
 The `capture_logs` function also returns the lines, for a test that asserts on them.
-To read the lines while the code still runs, such as waiting for one before you stop a pipeline, make a `LogCapture` and run the code under its `during` method.
+To read the lines while the code still runs, make a `LogCapture` and run the code under its `during` method.
+A test needs this when it waits for a line before it stops a pipeline.
 The closure can read the capture itself, or the test thread can read a clone of it while `during` runs on a thread the test spawned.
+
 Each of these helpers sets its subscriber on the calling thread.
 Another thread logs to it only when `spate_core::task::spawn_thread` started that thread inside the helper's closure.
-To assert on lines from any other thread, such as one a client library starts, call `LogCapture::install_global` in a test binary of its own, because the process has one global subscriber.
+To assert on lines from any other thread, such as one a client library starts, call `LogCapture::install_global`.
+Give that test a binary of its own, because the process has one global subscriber.
 
 ## Write the test's doc comment
 

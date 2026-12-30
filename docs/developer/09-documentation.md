@@ -32,7 +32,7 @@ Assume no knowledge of anything specific to Spate.
 Well-meaning edits break the rules that follow from this:
 
 - Do not re-explain a concept the reader already has.
-  A paragraph that defines backpressure in general costs the paragraph that describes what a Spate source does when a queue rejects.
+  A paragraph that defines backpressure in general takes the space of a paragraph that describes what a Spate source does when a queue rejects.
 - Define a Spate term before you use it.
   A reader who meets an undefined term is lost, and nothing later on the page recovers them.
 
@@ -88,7 +88,8 @@ Connectors live under `docs/user/04-connectors/`, grouped by role:
   A connector with a single page is still a folder that holds a `README.mdx`, so the tree stays uniform.
 - **A crate that is both a source and a sink** gets two pages, one under `sources/` and one under `sinks/`, because the reader is looking for a role.
 - **A feed backend is a connector.**
-  It plugs into the feed trait, ships behind its own facade feature and carries config like any other, so it is documented like any other, under `feeds/`.
+  It plugs into the feed trait, ships behind its own facade feature and carries config like any other connector.
+  It is therefore documented like any other, under `feeds/`.
 - **Each role directory has a `README.mdx` card index**, a table of `name · config tag · one-line summary` with one row per connector.
   Every connector in the tree appears in exactly one card index.
 - **The test connectors of `spate-test` have no page here.**
@@ -172,7 +173,8 @@ The docs have two layers, and prose must not cross from the first into the secon
   They describe one connector each.
 
 **Why:** the code already enforces this boundary.
-No connector-crate type appears in `spate-core`'s public API, and connector metrics are namespaced through a `Meter`, so they cannot collide with the framework taxonomy.
+No connector-crate type appears in `spate-core`'s public API.
+Connector metrics are namespaced through a `Meter`, so they cannot collide with the framework taxonomy.
 
 ### Name a vendor only where the rule allows it
 
@@ -187,7 +189,8 @@ Framework prose never holds vendor setting keys (`max.poll.interval.ms`), vendor
 State the rule in framework vocabulary, and let the connector page say what to set.
 
 **Why:** the neutral statement is usually the truer one.
-"A source that stops servicing its liveness protocol loses its work assignment" holds for a consumer group and for a queue visibility timeout, where the vendor's version holds for one of them.
+"A source that stops servicing its liveness protocol loses its work assignment" holds for a consumer group and for a queue visibility timeout.
+The vendor's version holds for one of them.
 
 The rule governs prose, and leaves fenced code and YAML blocks alone.
 A config example has to say `kafka:`, because no fictional tag resolves.
@@ -308,7 +311,8 @@ A decision record is exempt, because nothing is added to it after its release.
 
 ### Spell an identifier as the compiler does
 
-An identifier keeps the spelling the compiler uses, in backticks: a type as `` `SinkBundle` ``, a method as `` `Sink::write` ``, a crate as `` `spate-kafka` ``, a facade feature as `` feature `kafka` ``.
+An identifier keeps the spelling the compiler uses, in backticks.
+Write a type as `` `SinkBundle` ``, a method as `` `Sink::write` ``, a crate as `` `spate-kafka` ``, and a facade feature as `` feature `kafka` ``.
 The concept has no backticks and is lowercase, so "the sink bundle" is the idea and `SinkBundle` is the type.
 Do not mix the two in one sentence.
 
@@ -350,10 +354,13 @@ Match the wording already there, and do not invent a stronger one.
 
 ### Let the header choose the layout
 
-A table under one of these headers renders as a list, with the name, type and default or labels on one line and the description below at full width:
+A table under one of these headers renders as a list:
 
 - `Key`, `Type`, `Default`, `Description`
 - `Metric`, `Type`, `Extra labels`, `Description`
+
+In the list, the name, the type, and the default or labels are on one line.
+The description is below them at full width.
 
 Write the header word for word, because any other header renders as a table.
 Prose around it says "listed", and never "the table".
@@ -373,7 +380,7 @@ A Default cell takes exactly three forms, no others, on a connector page and in 
 Never put prose in the cell ("framework defaults", "unset").
 If the default is owned elsewhere, say so in the Description and link to [`#sink-pool`](../user/07-reference/configuration.mdx#sink-pool).
 
-A key whose default is an empty map or list takes the backticked literal (`` `{}` ``, `` `[]` ``), and never `none`.
+If the default of a key is an empty map or list, the cell takes the backticked literal (`` `{}` ``, `` `[]` ``), and never `none`.
 
 **Why:** both readings are defensible.
 The literal says what the deserializer produces, and `none` cannot distinguish an absent section from an empty one.
@@ -429,7 +436,7 @@ An example that goes stale fails to compile in someone else's editor.
   Example code is copied verbatim into places where a panic is not acceptable, so error handling in an example is a correctness matter.
   Where `?` needs a signature to return into, show the signature.
 - **A snippet names what it needs to build**: the facade features it requires, and the runtime if it is async.
-  One that compiles only under a feature the reader has not enabled reads as a bug in the framework.
+  One that compiles only under a feature the reader did not enable reads as a bug in the framework.
 
 ### Render Rust from a source that compiles
 
@@ -457,7 +464,7 @@ The build fails on a file that does not exist, a region with no matching pair of
 `cargo xtask tidy transclusions` holds the same rule without a site build.
 
 Prefer a source under `crates/spate/examples/`, because a reader can run it.
-Reach past that only for something an example cannot show, such as a connector's own wiring or a test whose subject is testing.
+Reach past that only for something an example cannot show, such as a connector's own wiring or a test that is itself about testing.
 
 ### Name a region for what the code is
 
@@ -466,7 +473,7 @@ Name a region `chain`, `encoder` or `reader`, and never `step_3`.
 **Why:** pages get reorganized, and the region outlives the heading above it.
 
 A region is one contiguous stretch.
-A page that needs two stretches wants two fences, with the sentence that belongs between them.
+If a page needs two stretches, write two fences, with the sentence that belongs between them.
 
 ### Say once where the code comes from
 
@@ -507,7 +514,8 @@ The example image job builds `examples/docker/Dockerfile`, and nothing compiles 
 ### Render a config block from the example that holds it
 
 A YAML or TOML block is rendered from an example under `crates/spate/examples/` when that example holds its text.
-The example keeps the section in a constant outside `format!`, so the region shows the text a pipeline file holds, and splices the constant into the file it parses.
+The example keeps the section in a constant outside `format!`, so the region shows the text a pipeline file holds.
+The example splices the constant into the file it parses.
 In YAML the anchor comments take `#`, as in `# ANCHOR: feed`.
 `s3_sqs_backfill.rs` is the worked case.
 
@@ -515,7 +523,7 @@ In YAML the anchor comments take `#`, as in `# ANCHOR: feed`.
 Clippy compiles the constant without parsing it, so the text is checked only where the example runs.
 An example with `test = true` parses and runs it on every pull request, and one in the container tier runs it nightly.
 
-Review checks a YAML, TOML or shell block that no file in the repository holds against the config structs.
+If no file in the repository holds a YAML, TOML or shell block, review checks the block against the config structs.
 
 ## Link, move or rename a page
 
@@ -570,7 +578,7 @@ It also has a `README.mdx` landing page, so that no category is a dead click.
 
 Every page opens with frontmatter that carries `description`, and nothing else.
 The description is what a search result shows under the page's name.
-It is one or two sentences of 50 to 160 characters, opening with the subject, in the page's own vocabulary.
+It is one or two sentences of 50 to 160 characters, in the page's own vocabulary, and it opens with the subject.
 
 The H1 is the title, so a `title:` in the frontmatter would render it twice.
 
@@ -609,7 +617,7 @@ Search the crate READMEs and the rustdoc for the section's anchor.
 Run `cargo xtask docs`, and check its exit code explicitly.
 It is the correctness gate for any move or rename: a stale link or a stale `#anchor` fails the build.
 
-**Why:** a piped `grep` or `tail` reports its own exit code, and has masked failures here.
+**Why:** a piped `grep` or `tail` reports its own exit code, and it masked failures here before.
 
 ## Know which rules a decision record or a site page skips
 
@@ -625,7 +633,9 @@ Guidance on how to use a connector belongs on the connector's page.
 
 The homepage, the Connectors page, the benchmarks landing page, the brand page and the blog live under `website/src/pages/`, `website/src/components/` and `website/blog/`.
 They belong to no Diátaxis quadrant.
-Neither the vendor-neutral rule nor the impersonal voice governs them, because the homepage and the Connectors page name the connectors Spate ships and the systems a recorded run or the benchmark used, and a blog post is one person writing.
+Neither the vendor-neutral rule nor the impersonal voice governs them, for two reasons.
+The homepage and the Connectors page name the connectors Spate ships, and the systems a recorded run or the benchmark used.
+A blog post is one person writing.
 
 [Write plain sentences](08-code-and-comments.md#write-plain-sentences), [Write the page](#write-the-page), [Add a code example](#add-a-code-example) and [Name the destination in the link text](#name-the-destination-in-the-link-text) hold for them otherwise.
 Among those rules are the present tense, American English, sentence-case headings, and a figure that carries how it was established.

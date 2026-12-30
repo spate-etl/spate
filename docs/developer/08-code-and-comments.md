@@ -5,13 +5,13 @@ description: "What rustdoc and a comment state, the sentence rules for docs, rus
 # Code and comments
 
 Write a comment for a senior Rust engineer who is new to this code.
-A comment carries what the code beside it cannot show: the contract a caller relies on, or the reason a maintainer needs before changing a line.
+A comment carries what the code beside it cannot show: the contract a caller relies on, or the reason a maintainer needs before they change a line.
 
 Pull requests are squash-merged into `main` with an empty body, so a reason the next editor needs goes in the code.
 
 ## Rustdoc states the contract
 
-Open an item's rustdoc with one sentence saying what the item does.
+Open an item's rustdoc with one sentence that says what the item does.
 Add more only for what a caller relies on and the signature does not say: units, ordering, blocking, cancel safety, or an invariant the item upholds.
 
 Add `# Errors`, `# Panics` and `# Safety` sections where they apply, and `# Examples` on a public entry point.
@@ -19,7 +19,9 @@ Open a module with a header that names what the module provides and its role in 
 
 The workspace lints warn on `missing_docs`, and `cargo xtask clippy` denies warnings, so it fails on a public item with no rustdoc.
 The workspace lints also warn on `clippy::missing_errors_doc`, so the gate fails on a public function that returns `Result` and has no `# Errors` section.
-The lint reads only a bare `Result` return type, so give a function that wraps its `Result` its section by hand, such as one that returns `Option<Result<…>>` or `impl Future<Output = Result<…>>`.
+The lint reads only a bare `Result` return type.
+If a function wraps its `Result`, write the section by hand.
+Examples are a function that returns `Option<Result<…>>` or `impl Future<Output = Result<…>>`.
 
 ### Write the rustdoc of a rendered config field for the user
 
@@ -40,7 +42,7 @@ Write an inline comment where the code cannot show its reason:
 
 - A guard on a line that looks removable, such as a deliberate re-read, an `#[inline(never)]`, or an ordering that must hold.
 - A constraint the code relies on and does not show, such as a lock held or an upstream behavior.
-- A `// SAFETY:` comment on every `unsafe` block, naming the invariant that makes it sound.
+- A `// SAFETY:` comment on every `unsafe` block, with the invariant that makes the block sound.
 
 The workspace lints warn on the clippy lint `undocumented_unsafe_blocks`, so `cargo xtask clippy` fails on an `unsafe` block with no `// SAFETY:` comment.
 [Run `unsafe` code under Miri](04-writing-a-test.md#run-unsafe-code-under-miri) says which `unsafe` blocks also need a test that Miri runs.
@@ -133,7 +135,7 @@ Check every sentence you add:
 - The phrasing is full.
   "Then checks the result once" names what is checked, where "then looks once" leaves the reader to fill it in.
 - The concrete case comes first.
-  "To check that something did not happen, wait for an event that shows the code has gone past that point" opens on the case, and the principle follows.
+  "To check that something did not happen, wait for an event that shows the code is past that point" opens on the case, and the principle follows.
 - "It" and "this" point at one noun.
   Where two nouns could match, name the one you mean.
 - Words are literal.
@@ -184,7 +186,7 @@ Put at most three nouns in a row, unless they are an identifier or a glossary te
 
 Write "If the sink is remote, raise the timeout", and never "raise the timeout if the sink is remote".
 
-**Why:** a reader who acts on the first half of the second sentence has already acted wrongly.
+**Why:** a reader who acts on the first half of the second sentence acts wrongly.
 
 ### Write American English
 
@@ -218,7 +220,8 @@ Read the time through [`spate_core::clock`](repo:crates/spate-core/src/clock.rs)
 Test code follows the same rule and names `SystemClock`, with no comment needed.
 [Tests that do not flake](05-flaky-tests.md#let-no-real-elapsed-time-decide-a-result-except-a-broker-timer) says when a test may depend on real time.
 
-A site that cannot use the clock module, such as one in a crate that does without `spate-core`, keeps the direct read under an `#[expect(clippy::disallowed_methods, reason = "…")]` that says why.
+Some code cannot use the clock module, such as code in a crate that does without `spate-core`.
+Keep the direct read there, under an `#[expect(clippy::disallowed_methods, reason = "…")]` that says why.
 
 Every banned method is one lint, so an `expect` for one ban hides every other banned call in its scope.
 Put it on the smallest statement that holds the call.

@@ -37,7 +37,7 @@ These members set `publish = false`:
 ## Put shared code in `spate-core`, unless its API names a connector type
 
 When two crates need the same mechanism, it lives in `spate-core`, within the limits [INV-6](11-invariants.md) sets on its public API.
-A mechanism whose API names a vendor client's types is shared through `#[doc(hidden)]` items, outside the semver promise.
+A mechanism with an API that names a vendor client's types is shared through `#[doc(hidden)]` items, outside the semver promise.
 `spate-object-store` holds those items for `object_store` clients beside its object-storage sources.
 A helper that only this repository's tests and benches need goes in `test-support/`.
 

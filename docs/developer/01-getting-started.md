@@ -5,7 +5,7 @@ description: "Install the Rust toolchain and the tools the gates call, exempt yo
 # Set up your clone
 
 Do this once per clone, in the order below.
-Each step names the command that needs it, so you can skip a tool whose command you never run.
+Each step names the command that needs it, so if you never run that command, you can skip the tool.
 
 ## Install the toolchain
 
@@ -26,7 +26,8 @@ If it is missing, that command stops and prints the `rustup` command that instal
 
 ## Install the tools the gates call
 
-The gates in `cargo xtask ci` call these tools, and the command fails naming the first one it cannot find:
+The gates in `cargo xtask ci` call these tools.
+If one is missing, the command fails and names the first one it cannot find:
 
 | Tool | Called by | Version |
 | --- | --- | --- |
@@ -38,7 +39,8 @@ The gates in `cargo xtask ci` call these tools, and the command fails naming the
 | [shellcheck](https://www.shellcheck.net) | `cargo xtask tidy shellcheck` | any |
 
 Install the same rumdl and zizmor versions as CI.
-**Why:** a newer rumdl can reflow pages differently, and a newer zizmor can change which audits it runs, so your local result would differ from CI's.
+**Why:** a newer rumdl can reflow pages differently, and a newer zizmor can change which audits it runs.
+Your local result would then differ from CI's.
 
 Nextest checks its own version against `.config/nextest.toml`.
 A version below the required one stops the run.

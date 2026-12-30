@@ -1,9 +1,11 @@
 # The stable release the allocation snapshots are taken with and the rustdoc
-# JSON of `cargo xtask public-deps` is built with. `toolchain-file` on the
-# setup-rust action names it, and `cargo xtask bench alloc` and `cargo xtask
-# public-deps` run it as `cargo +<channel>`. Dependabot bumps it. A bump that
-# moves a count carries the rewritten `benches/alloc/` files, and one that
-# changes the JSON format carries the change to `public_deps.rs`.
+# JSON of `cargo xtask public-deps` and `cargo xtask semver-checks` is built
+# with. `toolchain-file` on the setup-rust action names it, and those commands
+# and `cargo xtask bench alloc` run it as `cargo +<channel>`. Dependabot bumps
+# it. A bump that moves a count carries the rewritten `benches/alloc/` files,
+# and one that changes the JSON format carries the change to `public_deps.rs`.
+# If cargo-semver-checks cannot read the new format, the bump waits for a
+# `taiki-e/install-action` pin that installs a version that can.
 #
 # Keep it off the repository root, for the reason the nightly pin gives.
 

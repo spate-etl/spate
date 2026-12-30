@@ -125,6 +125,10 @@ Its other jobs run commands of their own, so a green `cargo xtask ci` on your ma
 The `Rustdoc as docs.rs builds it` job installs the latest nightly on every run, so a new nightly can fail it when the pull request changes nothing it builds.
 The job's summary names the rustc it ran.
 
+The `Semver` job runs `cargo xtask semver-checks`, which reads rustdoc's JSON as `cargo xtask public-deps` does.
+It builds on the same pinned stable release, on your machine and in CI.
+A new Rust release can therefore fail it only on the pull request that moves the pin.
+
 Most Rust jobs install the latest stable, so a new Rust release can fail them on every pull request at once.
 The weekly workflow gives notice of that.
 It runs lint, the tests, doctests, rustdoc, the feature matrix, the loom models and the allocation assertions on beta, and files an issue when one fails.
@@ -262,6 +266,7 @@ CI's `Detect changes` job reads the paths a pull request changed, and selects th
 - **Semver.**
   A change to a crate checks the published crates that depend on it over normal edges, because a dev-dependency reaches no public signature.
   A connector change checks that connector and `spate`, and a `spate-core` change checks every published crate.
+  A change to the pinned stable release also checks every published crate.
 - **macOS tests.**
   A pull request runs them when a build input changes, and every merge-queue entry that builds runs them.
 

@@ -422,6 +422,9 @@ pub(crate) fn classify(
                     ".github/workflows/release-checks.yml",
                     ".github/actions/*",
                     "xtask/*",
+                    // The toolchain the gate builds on. A release the tool
+                    // cannot read then fails on the bump that brings it in.
+                    "toolchains/stable/*",
                 ],
             ) {
                 out.semver_pkgs
@@ -922,13 +925,14 @@ mod tests {
         assert!(out.container_pkgs.is_empty());
     }
 
-    /// The semver gate's workflows reach every published API; another unit
-    /// reaches none.
+    /// The semver gate's workflows and its toolchain pin reach every published
+    /// API. Another unit, or the nightly pin, reaches none.
     #[test]
     fn a_semver_apparatus_change_reaches_every_public_signature() {
         for path in [
             ".github/workflows/ci.yml",
             ".github/workflows/release-checks.yml",
+            "toolchains/stable/rust-toolchain.toml",
         ] {
             assert_eq!(
                 run(&[path]).semver_pkgs,
@@ -936,7 +940,23 @@ mod tests {
                 "{path}"
             );
         }
-        assert!(run(&[".github/workflows/site.yml"]).semver_pkgs.is_empty());
+        for path in [
+            ".github/workflows/site.yml",
+            "toolchains/nightly/rust-toolchain.toml",
+        ] {
+            assert!(run(&[path]).semver_pkgs.is_empty(), "{path}");
+        }
+    }
+
+    /// Dependabot moves the stable pin, so its own pull request runs the gate.
+    #[test]
+    fn a_dependabot_bump_of_the_stable_pin_runs_the_semver_gate() {
+        let ctx = Context {
+            author: "dependabot[bot]".into(),
+        };
+        let paths = vec!["toolchains/stable/rust-toolchain.toml".to_string()];
+        let out = classify(&paths, Event::PullRequest, &ctx, &graph(), NONE);
+        assert_eq!(out.semver_pkgs, *graph().all_semver_pkgs());
     }
 
     /// The fuzz job's workflows and its toolchain pin build the harness;

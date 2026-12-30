@@ -37,19 +37,11 @@ const CORE: &str = "spate-core";
 const FORMAT: u32 = 61;
 
 pub(crate) fn run(root: &Path, explain: bool) -> Outcome {
-    let read = |path: &str| {
-        std::fs::read_to_string(root.join(path)).map_err(|e| Error::msg(format!("{path}: {e}")))
-    };
-    let pin = alloc_snapshot::channel(&read(alloc_snapshot::PIN)?)?;
+    let pin = alloc_snapshot::pinned(root)?;
     let crates = libraries(root)?;
     let target = target_dir(std::env::var("CARGO_TARGET_DIR").ok().as_deref());
 
-    run::require(
-        root,
-        explain,
-        &Step::new("cargo", [&format!("+{pin}"), "--version"]),
-        &format!("the {pin} toolchain (rustup toolchain install {pin})"),
-    )?;
+    alloc_snapshot::require_pinned(root, explain, &pin)?;
     let step = doc_step(&pin, &target, &crates);
     if explain {
         println!("{}", step.display());

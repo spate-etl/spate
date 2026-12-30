@@ -26,7 +26,7 @@ jobs:
     # own limit fails and is filed. `ci_changes.rs` checks that the gates' limits
     # fit in this one.
     timeout-minutes: 200
-    # Every other Rust job takes whatever `stable` resolves to on the day, so a
+    # Most Rust jobs take whatever `stable` resolves to on the day, so a
     # toolchain regression reaches `main` and every open pull request in the
     # same hour. Beta is that release about six weeks early. Beta publishes
     # roughly every six days, so a weekly run still leaves about five weeks.

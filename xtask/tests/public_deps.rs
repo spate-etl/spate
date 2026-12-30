@@ -9,6 +9,8 @@ use std::process::Output;
 
 mod support;
 
+use support::pin;
+
 /// Records each call, then copies the prepared JSON to where rustdoc writes
 /// it. A crate with no file of its own gets the empty API.
 const CARGO: &str = r#"#!/bin/sh
@@ -101,17 +103,6 @@ impl Shim {
 
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
-}
-
-/// The channel the stable pin names, which Dependabot moves.
-fn pin() -> String {
-    let file = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../toolchains/stable/rust-toolchain.toml"
-    );
-    let text = std::fs::read_to_string(file).unwrap();
-    let (_, rest) = text.split_once("channel = \"").unwrap();
-    rest.split_once('"').unwrap().0.to_owned()
 }
 
 /// One build on the pinned toolchain documents every crate, and only it gets

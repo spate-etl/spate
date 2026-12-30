@@ -332,12 +332,12 @@ fn a_multibyte_character_becomes_one_hyphen_per_byte() {
 fn a_group_is_one_invocation_naming_every_package() {
     let pkgs = ["spate".to_owned(), "spate-s3".to_owned()];
     assert_eq!(
-        group_step(None, &pkgs).display(),
-        "cargo semver-checks --package spate --package spate-s3"
+        group_step("1.0.0", None, &pkgs).display(),
+        "cargo +1.0.0 semver-checks --package spate --package spate-s3"
     );
     assert_eq!(
-        group_step(Some("minor"), &pkgs).display(),
-        "cargo semver-checks --package spate --package spate-s3 --release-type minor"
+        group_step("1.0.0", Some("minor"), &pkgs).display(),
+        "cargo +1.0.0 semver-checks --package spate --package spate-s3 --release-type minor"
     );
 }
 
@@ -346,7 +346,7 @@ fn an_empty_group_runs_nothing() {
     let root = crate::repo_root().unwrap();
     let mut checked = 7usize;
     let mut breaking = vec!["kept".to_owned()];
-    check_group(&root, None, &[], &mut checked, &mut breaking).unwrap();
+    check_group(&root, "1.0.0", None, &[], &mut checked, &mut breaking).unwrap();
     assert_eq!(checked, 7);
     assert_eq!(breaking, ["kept"]);
 }

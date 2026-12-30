@@ -136,8 +136,9 @@ html.docs-wrapper .main-wrapper > div {
   padding-right: 2rem;
 }
 
-/* The closed box on a phone has no room for the padding, and shows no button.
- * The plugin closes it up to this width. */
+/* Up to this width the plugin hides the button while the box has no focus, and
+ * closes the box to its icon, which leaves no room for the padding. With large
+ * text the box stays at full width in the 18rem layout below. */
 @media (max-width: 576px) {
   .navbar__search:has(> button) .navbar__search-input:not(:focus) {
     padding-right: 0.5rem;
@@ -219,7 +220,8 @@ html.docs-wrapper .main-wrapper > div {
     margin-left: auto;
   }
 
-  /* With large text the search box and Menu wrap below the wordmark. */
+  /* With large text, in a window wider than the 18rem layout below, the search box
+   * and Menu wrap below the wordmark. */
   .navbar__inner > .navbar__items {
     flex: none;
   }
@@ -227,18 +229,48 @@ html.docs-wrapper .main-wrapper > div {
 
 /* The search plugin lines its results up with the right edge of the search box.
  * The Menu button is to the right of the box, so the results move right by its
- * width and the gap. With large text that would pass the page margin, and they
- * stop there. 100% is the width of the box and 16px is the margin before it. */
+ * width and the gap. */
 @media (max-width: 996px) {
   .navbar .navbar__search [class*='dropdownMenu_'] {
-    right: max(-3.5rem, 100% + 16px + 2 * var(--spate-gutter) - 100vw) !important;
+    right: -3.5rem !important;
   }
 }
 
-/* The search box widens on focus. On a narrow phone it would come closer to the
- * wordmark than the header's 16px gap, so the wordmark steps aside until the box
- * closes. */
-@media (max-width: 393px) {
+/* With large text on a phone, the open search box and Menu do not fit in one row.
+ * Menu is beside the wordmark here, and the search box has a row of its own. */
+@media (max-width: 18rem) {
+  .navbar__items--right {
+    display: contents;
+  }
+
+  .navbar__items--right > [class*='navbarSearchContainer'] {
+    flex: 0 0 100%;
+    order: 1;
+  }
+
+  .navbar .navbar__search {
+    margin-left: 0;
+  }
+
+  .navbar .navbar__search [class*='searchBar_'],
+  .navbar .navbar__search .navbar__search-input {
+    width: 100%;
+  }
+
+  .navbar .navbar__search [class*='dropdownMenu_'] {
+    right: 0 !important;
+  }
+
+  /* Infima makes this button inherit its display, and its parent has no box here. */
+  .site-nav__menu {
+    display: block;
+  }
+}
+
+/* Up to 576px the search box widens on focus. Where that would leave no room for
+ * the wordmark, the wordmark steps aside until the box closes. Menu then stays in
+ * its place, so a tap on it still lands after the tap closes the box. */
+@media (min-width: 18.01rem) and (max-width: 576px) and (max-width: calc(152px + 15.5rem)) {
   .navbar__inner:has(.navbar__search-input:focus) .navbar__brand {
     display: none;
   }

@@ -8921,7 +8921,8 @@ struct HookedSource {
     on_stop_reading: Option<Hook>,
     on_commit: Option<Hook>,
     on_flush: Option<Hook>,
-    on_pause: Option<Hook>,
+    /// Shared, so a test can set it while the source runs.
+    on_pause: Arc<Mutex<Option<Hook>>>,
     /// Claim the gauge `depth` in `attach_metrics`, as a connector would.
     claim_gauge: bool,
     claimed: Option<crate::metrics::ClaimedGauge>,
@@ -8939,7 +8940,7 @@ impl HookedSource {
             on_stop_reading: None,
             on_commit: None,
             on_flush: None,
-            on_pause: None,
+            on_pause: Arc::default(),
             claim_gauge: false,
             claimed: None,
             refuse_feed: false,
@@ -8986,7 +8987,8 @@ impl Source for HookedSource {
         self.inner.flush_commits()
     }
     fn pause(&mut self, lanes: &[LaneId]) -> Result<(), SourceError> {
-        run_hook(&mut self.on_pause);
+        let mut hook = self.on_pause.lock().unwrap().take();
+        run_hook(&mut hook);
         self.inner.pause(lanes)
     }
     fn configure_feed(
@@ -10277,9 +10279,9 @@ fn a_controller_panic_keeps_an_earlier_failure() {
 #[test]
 fn a_thread_failure_ends_the_run_before_a_pending_pause() {
     let (source, shared, script) = FakeSource::new();
-    let (mut source, committing, release_commit) = holding(source, |s| &mut s.on_commit);
+    let (source, committing, release_commit) = holding(source, |s| &mut s.on_commit);
+    let on_pause = Arc::clone(&source.on_pause);
     let (hook, pausing, release_pause) = blocking_hook();
-    source.on_pause = Some(hook);
     let mut cfg = test_config(2);
     cfg.checkpoint.max_pending_batches = 1;
     let (reached_tx, reached) = mpsc::channel();
@@ -10299,6 +10301,9 @@ fn a_thread_failure_ends_the_run_before_a_pending_pause() {
     committing
         .recv_timeout(HANG)
         .expect("a tick's commit is held");
+    // Set only now, because a slow controller can serve a pause of lane 0
+    // before its first commit.
+    *on_pause.lock().unwrap() = Some(hook);
     shared
         .lock()
         .unwrap()
@@ -10309,7 +10314,7 @@ fn a_thread_failure_ends_the_run_before_a_pending_pause() {
     // ceiling and its thread asks for a pause.
     drop(release_poll);
     run.logs
-        .wait_for_line(HANG, "pausing its lanes at the source");
+        .wait_for_line(HANG, "pausing its lanes at the source partition=1");
     let passes = || {
         let log = shared.lock().unwrap();
         log.finished_calls.get(&LaneId(1)).copied()

@@ -777,6 +777,37 @@ mod tests {
         assert_eq!(caps(&d), after_big);
     }
 
+    /// `ragged: strict` checks a row only against known column names, and never
+    /// checks a list.
+    #[test]
+    fn a_list_and_a_row_without_names_take_any_number_of_fields() {
+        let format = |columns: Option<&[&str]>| {
+            csv(ErrorPolicyWire::Fail, |c| {
+                c.columns = columns.map(|names| names.iter().map(|&n| n.to_owned()).collect());
+            })
+        };
+        let named: &[&str] = &["a", "b"];
+        for bytes in [&b"1"[..], b"1,2,3"] {
+            let fields = bytes.split(|&b| b == b',').count();
+
+            let (result, rows) = run(&mut format(None).row_deserializer(), bytes);
+            result.unwrap();
+            assert_eq!(rows[0].len(), fields);
+            let (result, _) = run(&mut format(Some(named)).row_deserializer(), bytes);
+            assert_eq!(
+                result.unwrap_err().reason(),
+                format!("malformed: {}", crate::de::RAGGED)
+            );
+
+            for columns in [None, Some(named)] {
+                let mut list = format(columns).serde_deserializer::<Vec<String>>();
+                let (result, rows) = run(&mut list, bytes);
+                result.unwrap();
+                assert_eq!(rows[0].len(), fields);
+            }
+        }
+    }
+
     /// The untyped row: null, empty, escapes undone, names and padding.
     #[test]
     fn a_row_holds_each_field_as_null_or_bytes() {

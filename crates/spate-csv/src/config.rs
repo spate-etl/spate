@@ -137,46 +137,51 @@ pub enum CsvRagged {
 #[serde(deny_unknown_fields, default)]
 #[non_exhaustive]
 pub struct CsvFormatConfig {
-    /// The byte between fields. ASCII, and not the quote, the escape, CR or
+    /// The character between fields. It must be ASCII, and not the quote, CR or
     /// LF.
     pub delimiter: char,
-    /// The byte that quotes a field, or `none` for no quoting. A quote is
-    /// special only as a field's first byte. Inside a quoted field two quotes
-    /// are one.
+    /// The character that quotes a field. It must be ASCII. With `none`, quotes
+    /// are data.
     #[serde(deserialize_with = "char_or_none")]
     pub quote: Option<char>,
-    /// The byte that, inside a quoted field, takes the next byte as data,
-    /// or `none`. Doubled quotes work either way.
+    /// A character that makes the next one data, inside quotes only. Set it to
+    /// `\` for data with `\"`. Two quotes always mean one quote. It must be
+    /// ASCII, and not the quote or the delimiter. It needs a `quote`.
     #[serde(deserialize_with = "char_or_none")]
     pub escape: Option<char>,
-    /// The first record is a header and is not data.
+    /// The first record is a header. Reading only. See [Names and the
+    /// header](https://spate.kainth.dev/docs/user/connectors/formats/csv#names-and-the-header).
     pub header: bool,
-    /// The column names, by position. With them a struct field binds to the
-    /// column of its name, and a header is checked against them.
+    /// The names of the columns, in order. A name cannot occur two times.
+    /// Reading only.
     pub columns: Option<Vec<String>>,
-    /// An unquoted field equal to this is null, or `none`. A quoted field is
-    /// never null. It must not be empty, start with a UTF-8 byte-order mark,
-    /// or hold the delimiter, the quote, a CR or a line feed, and under
-    /// `trim` it must not start or end with a space or tab.
+    /// A field with this text, without quotes, is null. Put it in quotes in
+    /// YAML, because YAML reads `NULL` as its own null. It cannot be empty, or
+    /// contain the delimiter, the quote or a line ending.
     #[serde(deserialize_with = "text_or_none")]
     pub null_marker: Option<String>,
-    /// What an unquoted empty field is.
+    /// What an empty field is. You can write `null` with or without quotes. See
+    /// [Empty and null
+    /// fields](https://spate.kainth.dev/docs/user/connectors/formats/csv#empty-and-null-fields).
     pub empty_as: CsvEmptyAs,
-    /// A quoted field may hold a line ending. With `false` every line feed
-    /// ends a record, and an object source can split an object into byte
-    /// ranges when `header` is also `false`.
+    /// A quoted field can contain a line feed. Set `false` to let the S3 source
+    /// [split
+    /// objects](https://spate.kainth.dev/docs/user/connectors/formats/csv#splitting-objects).
     pub quoted_newlines: bool,
-    /// What a record with a different number of fields than expected does.
+    /// What to do with a record that has too few fields. `strict` makes it a
+    /// bad record. `pad` makes the missing fields null. A record with too many
+    /// fields is bad with both. The number of fields is not checked for a list,
+    /// such as `Vec<String>`, or for a `CsvRow` if the format does not know the
+    /// names of the columns. Reading only.
     pub ragged: CsvRagged,
-    /// Spaces and tabs around an unquoted field, and around a quoted one's
-    /// quotes, are not part of it. Refused with a space or tab delimiter or
-    /// quote.
+    /// Removes the spaces and tabs around a field, outside its quotes. It
+    /// cannot be used with a space or tab as the delimiter or the quote.
     pub trim: bool,
-    /// A quote inside an unquoted field is data. With `false` it makes the
-    /// record malformed.
+    /// A quote inside a field without quotes is data. With `false`, the record
+    /// is bad. Reading only.
     pub lazy_quotes: bool,
-    /// What a bad record inside a payload does: `skip` drops and counts it,
-    /// `fail` fails the payload.
+    /// What to do with a bad record. Reading only. See
+    /// [Delivery](https://spate.kainth.dev/docs/user/connectors/formats/csv#delivery).
     pub on_error: ErrorPolicyWire,
 }
 
@@ -211,31 +216,40 @@ impl Default for CsvFormatConfig {
 #[serde(deny_unknown_fields, default)]
 #[non_exhaustive]
 pub struct TsvFormatConfig {
-    /// The byte between fields. ASCII, and not a backslash, CR or LF.
+    /// The character between fields. It must be ASCII, and not a backslash, CR
+    /// or LF.
     pub delimiter: char,
-    /// A backslash starts an escape. With `false` every byte is data.
+    /// Reads and writes [backslash
+    /// escapes](https://spate.kainth.dev/docs/user/connectors/formats/csv#tsv-escapes).
+    /// With `false`, a backslash is data.
     pub escapes: bool,
     /// A backslash before a line feed keeps the line feed in the field. With
-    /// `false` such a line feed ends the record.
-    /// Needs `escapes`.
+    /// `false`, the record ends there. It needs `escapes: true`. Reading only.
     pub escaped_newlines: bool,
-    /// The first record is a header and is not data.
+    /// The first record is a header. Reading only. See [Names and the
+    /// header](https://spate.kainth.dev/docs/user/connectors/formats/csv#names-and-the-header).
     pub header: bool,
-    /// The column names, by position. With them a struct field binds to the
-    /// column of its name, and a header is checked against them.
+    /// The names of the columns, in order. A name cannot occur two times.
+    /// Reading only.
     pub columns: Option<Vec<String>>,
-    /// A field equal to this, before its escapes are read, is null, or
-    /// `none`. It must not be empty, start with a UTF-8 byte-order mark, or
-    /// hold the delimiter, a CR or a line feed, and under `escapes` it must
-    /// not end in an odd number of backslashes.
+    /// A field with this text, before its escapes are read, is null. Put it in
+    /// quotes in YAML, because YAML reads `NULL` as its own null. It cannot be
+    /// empty, or contain the delimiter or a line ending. With `escapes`, it
+    /// also cannot end in an odd number of backslashes.
     #[serde(deserialize_with = "text_or_none")]
     pub null_marker: Option<String>,
-    /// What an empty field is.
+    /// What an empty field is. You can write `null` with or without quotes. See
+    /// [Empty and null
+    /// fields](https://spate.kainth.dev/docs/user/connectors/formats/csv#empty-and-null-fields).
     pub empty_as: CsvEmptyAs,
-    /// What a record with a different number of fields than expected does.
+    /// What to do with a record that has too few fields. `strict` makes it a
+    /// bad record. `pad` makes the missing fields null. A record with too many
+    /// fields is bad with both. The number of fields is not checked for a list,
+    /// such as `Vec<String>`, or for a `CsvRow` if the format does not know the
+    /// names of the columns. Reading only.
     pub ragged: CsvRagged,
-    /// What a bad record inside a payload does: `skip` drops and counts it,
-    /// `fail` fails the payload.
+    /// What to do with a bad record. Reading only. See
+    /// [Delivery](https://spate.kainth.dev/docs/user/connectors/formats/csv#delivery).
     pub on_error: ErrorPolicyWire,
 }
 
@@ -371,9 +385,13 @@ impl CsvFormatConfig {
     /// When `delimiter`, `quote` or `escape` is not one ASCII character other
     /// than CR or LF, two of them are the same, `escape` is set without
     /// `quote`, `trim` is set with a space or tab delimiter or quote,
-    /// `null_marker` breaks a rule on [its field](Self::null_marker), or
-    /// `columns` is empty or names a column twice. Each error starts at
-    /// `csv`, as the config sits in no section.
+    /// or `columns` is empty or names a column twice.
+    ///
+    /// Also when `null_marker` is empty, starts with a UTF-8 byte-order mark,
+    /// or holds the delimiter, the quote, a CR or a line feed, or when it
+    /// starts or ends with a space or tab under `trim`.
+    ///
+    /// Each error starts at `csv`, as the config sits in no section.
     pub fn validate(&self) -> Result<(), ConfigError> {
         self.dialect(SectionPath::unplaced(CSV)).map(|_| ())
     }
@@ -454,10 +472,14 @@ impl TsvFormatConfig {
     /// # Errors
     ///
     /// When `delimiter` is not one ASCII character other than a backslash,
-    /// CR or LF, `escaped_newlines` is set without `escapes`, `null_marker`
-    /// breaks a rule on [its field](Self::null_marker), or `columns` is
-    /// empty or names a column twice. Each error starts at `tsv`, as the
-    /// config sits in no section.
+    /// CR or LF, `escaped_newlines` is set without `escapes`, or `columns` is
+    /// empty or names a column twice.
+    ///
+    /// Also when `null_marker` is empty, starts with a UTF-8 byte-order mark,
+    /// or holds the delimiter, a CR or a line feed, or when it ends in an odd
+    /// number of backslashes under `escapes`.
+    ///
+    /// Each error starts at `tsv`, as the config sits in no section.
     pub fn validate(&self) -> Result<(), ConfigError> {
         self.dialect(SectionPath::unplaced(TSV)).map(|_| ())
     }

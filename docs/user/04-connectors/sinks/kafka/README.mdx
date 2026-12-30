@@ -4,6 +4,7 @@ description: "The Kafka sink writes records to one topic, with at-least-once del
 
 # Kafka sink
 
+import SinkOptions from '../../../../_options/KafkaSinkConfig.mdx';
 import KafkaAuthentication from '../../_shared/kafka/authentication.mdx';
 
 The Kafka sink writes records to one Kafka topic.
@@ -44,15 +45,7 @@ is the complete program.
 
 These keys go under `sink.kafka`:
 
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `topic` | string | `required` | The topic to write to. |
-| `shards` | int | `1` | The number of sink workers. Keep it at 1, because all workers share one producer, and more workers make the sink slower. |
-| `delivery_timeout` | duration | `30s` | How long the sink waits for the brokers to confirm a message. The batch then fails, and the sink writes it again. It must be longer than `linger.ms`. |
-| `max_message_bytes` | bytes | `1MB` | The largest message to write, with its key and headers. The sink does not write a larger record. See [Large records](#large-records). |
-| `statistics_interval` | duration | `5s` | The time between metric updates. `0s` turns off the `spate_kafka_sink_*` metrics. |
-| `compression` | `none\|gzip\|snappy\|lz4\|zstd` | `none` | The compression of the messages. |
-| `rdkafka` | string map | `{}` | Client properties for this sink. See [Client properties](#client-properties). |
+<SinkOptions />
 
 The connection is in a store, which other Kafka components can share. The Kafka
 source page lists the

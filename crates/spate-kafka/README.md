@@ -259,8 +259,8 @@ feed:
     dead_letter_topic: orders-dead  # required; units at the cap
     attempt_topic: orders-attempts  # required; compacted attempt records
     delivery_timeout: 30s           # bound on each write's delivery report
-    statistics_interval: 5s         # librdkafka statistics; 0s turns them off
     misplaced_partition_timeout: 60s  # time off a partition's leader before failing; 0s off
+    statistics_interval: 5s         # librdkafka statistics; 0s turns them off
     rdkafka: {}                     # raw properties for every feed client
   attempt_cap: 10                   # a key of feed: itself, beside kafka:
 ```
@@ -272,8 +272,13 @@ Loading refuses an empty topic or group, and a topic name Apache Kafka and
 Redpanda refuse. The retry topic has to
 differ from the work topic, the dead-letter topic from both, and the attempt
 topic from the other three. `delivery_timeout` runs from 1ms to about 24.8
-days. The feed's `rdkafka:` map configures all seven of the feed's clients,
-after the store's, and it refuses each property any of them owns.
+days. The feed's `rdkafka:` map configures every client of the feed, after
+the store's, and it refuses each property any of them owns.
+
+By default, the feed does not check for messages that were damaged in storage or
+on the network, and reads them as they are. To stop the feed at a damaged
+message, set `check.crcs: "true"` in an `rdkafka:` map. The feed then stops at
+that message again after each restart.
 
 The
 [Kafka feed page](https://spate.kainth.dev/docs/user/connectors/feeds/kafka#configuration)

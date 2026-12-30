@@ -327,6 +327,8 @@ pub(crate) struct Core {
     /// `statistics_interval`.
     statistics_enabled: bool,
     /// How long a partition the producer writes may be off its leader.
+    /// `client.rack` does not turn this check off, because a producer writes
+    /// only to a leader.
     write_limit: Duration,
     /// The write families, empty until `attach_metrics`. An `Arc` so a settle
     /// counts without holding the slot.

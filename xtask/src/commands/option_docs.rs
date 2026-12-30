@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use pulldown_cmark::{Event, LinkType, Parser, Tag};
-use syn::{Attribute, Expr, Field, Item, ItemStruct, Lit, Meta, Type};
+use syn::{Attribute, Expr, Field, Fields, Item, ItemEnum, ItemStruct, Lit, Meta, Type};
 
 use crate::checks::read;
 use crate::run::{Error, Outcome};
@@ -163,7 +163,12 @@ fn find<'a>(
             let Item::Struct(item) = &items[*position] else {
                 unreachable!("`position` matched a struct");
             };
-            Ok((path, table(item, items)))
+            let source = Source {
+                path,
+                items,
+                all: sources,
+            };
+            Ok((path, table(item, &source)))
         }
         [] => Err(Error::msg(format!(
             "a page imports `_options/{name}.mdx`, and no file under crates/*/src declares \
@@ -180,9 +185,17 @@ fn find<'a>(
     }
 }
 
-/// The option table of `item`. `items` are the items of its file, which hold
-/// the functions its defaults name.
-fn table(item: &ItemStruct, items: &[Item]) -> Result<String, String> {
+/// The file that declares a struct, which holds the enums and most of the
+/// default functions that the struct names.
+struct Source<'a> {
+    path: &'a Path,
+    items: &'a [Item],
+    /// Every file that was read, for a default function in another module.
+    all: &'a [(PathBuf, String)],
+}
+
+/// The option table of `item`, which `source` declares.
+fn table(item: &ItemStruct, source: &Source<'_>) -> Result<String, String> {
     let name = &item.ident;
     if !derives_deserialize(&item.attrs)? {
         return Err(format!(
@@ -201,7 +214,7 @@ fn table(item: &ItemStruct, items: &[Item]) -> Result<String, String> {
             .as_ref()
             .ok_or_else(|| format!("{name} has a field with no name"))?;
         if let Some(row) =
-            row(field, &key.to_string(), items).map_err(|why| format!("{name}::{key}: {why}"))?
+            row(field, &key.to_string(), source).map_err(|why| format!("{name}::{key}: {why}"))?
         {
             out.push_str(&row);
         }
@@ -210,7 +223,7 @@ fn table(item: &ItemStruct, items: &[Item]) -> Result<String, String> {
 }
 
 /// One row, or `None` for a field that serde skips.
-fn row(field: &Field, key: &str, items: &[Item]) -> Result<Option<String>, String> {
+fn row(field: &Field, key: &str, source: &Source<'_>) -> Result<Option<String>, String> {
     let mut default = None;
     let mut with = None;
     for (arg, value) in serde_args(&field.attrs)? {
@@ -228,15 +241,15 @@ fn row(field: &Field, key: &str, items: &[Item]) -> Result<Option<String>, Strin
     };
     // `TlsSection` holds one key, `root_ca`, which is unset by default.
     let tls = ident(&ty).is_some_and(|name| name == "TlsSection");
-    let word = type_word(&ty, with.as_deref())?;
+    let word = type_word(&ty, with.as_deref(), source.items)?;
     let default = match default {
         Some(None) if tls || optional => "`none`".to_owned(),
-        Some(None) => match word {
+        Some(None) => match word.as_str() {
             "bool" => "`false`".to_owned(),
             "string map" => "`{}`".to_owned(),
             _ => return Err(unread(&format!("the default of the type {word}"))),
         },
-        Some(Some(function)) => format!("`{}`", default_value(&function, items)?),
+        Some(Some(function)) => format!("`{}`", default_value(&function, source)?),
         // A missing `Option` reads as `None`, except under `with`.
         None if optional && with.is_none() => "`none`".to_owned(),
         None => "`required`".to_owned(),
@@ -258,22 +271,82 @@ fn unread(what: &str) -> String {
     format!("{what} is not read; extend xtask/src/commands/option_docs.rs")
 }
 
-/// The word the Type column holds.
-fn type_word(ty: &Type, with: Option<&str>) -> Result<&'static str, String> {
+/// The text of the Type column: a word, or the values of an enum in `items`.
+fn type_word(ty: &Type, with: Option<&str>, items: &[Item]) -> Result<String, String> {
     let name = ident(ty).ok_or_else(|| unread("a type that is not a path"))?;
     let map = generic(ty, "BTreeMap");
     let args: Vec<Option<String>> = map.iter().flatten().map(ident).collect();
     let args: Vec<&str> = args.iter().flatten().map(String::as_str).collect();
-    Ok(match (name.as_str(), with, args.as_slice()) {
+    let word = match (name.as_str(), with, args.as_slice()) {
         ("Duration", Some("humantime_serde"), _) => "duration",
         (_, Some(with), _) => return Err(unread(&format!("`{name}` with `{with}`"))),
         ("String", ..) => "string",
         ("bool", ..) => "bool",
         ("usize", ..) => "integer",
+        ("ByteSize", ..) => "bytes",
         ("BTreeMap", _, ["String", "String" | "Secret"]) => "string map",
         ("TlsSection", ..) => "path",
-        _ => return Err(unread(&format!("the type `{name}`"))),
-    })
+        _ => {
+            return items
+                .iter()
+                .find_map(|item| match item {
+                    Item::Enum(e) if e.ident == name => Some(enum_values(e)),
+                    _ => None,
+                })
+                .unwrap_or_else(|| Err(unread(&format!("the type `{name}`"))));
+        }
+    };
+    Ok(word.to_owned())
+}
+
+/// The values of an enum as a config file writes them, in the order declared.
+fn enum_values(item: &ItemEnum) -> Result<String, String> {
+    let name = &item.ident;
+    if !derives_deserialize(&item.attrs)? {
+        return Err(format!(
+            "{name} does not derive `Deserialize`, so its variants may not be its values"
+        ));
+    }
+    let args = serde_args(&item.attrs)?;
+    let mut snake_case = false;
+    for (arg, value) in &args {
+        match (arg.as_str(), value.as_deref()) {
+            ("rename_all", Some("snake_case")) => snake_case = true,
+            _ => return Err(unread(&format!("`#[serde({arg})]` on {name}"))),
+        }
+    }
+    if !snake_case {
+        return Err(unread(&format!(
+            "{name} without `#[serde(rename_all = \"snake_case\")]`"
+        )));
+    }
+    let mut values = Vec::new();
+    for variant in &item.variants {
+        let variant_name = &variant.ident;
+        if !matches!(variant.fields, Fields::Unit) {
+            return Err(unread(&format!("{name}::{variant_name} with fields")));
+        }
+        if let Some((arg, _)) = serde_args(&variant.attrs)?.first() {
+            return Err(unread(&format!(
+                "`#[serde({arg})]` on {name}::{variant_name}"
+            )));
+        }
+        values.push(format!("`{}`", snake(&variant_name.to_string())));
+    }
+    Ok(values.join(" \\| "))
+}
+
+/// A variant's name under serde's `snake_case`, which puts an underscore
+/// before every capital letter after the first.
+fn snake(variant: &str) -> String {
+    let mut out = String::new();
+    for (i, c) in variant.char_indices() {
+        if i > 0 && c.is_uppercase() {
+            out.push('_');
+        }
+        out.push(c.to_ascii_lowercase());
+    }
+    out
 }
 
 /// The last segment of a type's path.
@@ -302,15 +375,46 @@ fn generic(ty: &Type, name: &str) -> Option<Vec<Type>> {
     )
 }
 
+/// The file of the module `path` in the crate that holds `from`. `path` is
+/// what stands between `crate::` and the item, such as `config`.
+fn module<'a>(
+    path: &str,
+    from: &Path,
+    all: &'a [(PathBuf, String)],
+) -> Option<&'a (PathBuf, String)> {
+    let src = from.ancestors().find(|dir| dir.ends_with("src"))?;
+    let module = src.join(path.replace("::", "/"));
+    let files = [module.with_extension("rs"), module.join("mod.rs")];
+    all.iter().find(|(file, _)| files.contains(file))
+}
+
 /// What the default function `name` returns, as a config file writes it.
-fn default_value(name: &str, items: &[Item]) -> Result<String, String> {
+/// `name` is a function in the same file, or a `crate::` path.
+fn default_value(name: &str, source: &Source<'_>) -> Result<String, String> {
+    let parsed;
+    let (items, ident, place) = match name.rsplit_once("::") {
+        None => (source.items, name, "in the same file".to_owned()),
+        Some((path, ident)) => {
+            let path = path
+                .strip_prefix("crate::")
+                .ok_or_else(|| unread(&format!("the path of the default function `{name}`")))?;
+            let (file, text) = module(path, source.path, source.all)
+                .ok_or_else(|| format!("no file holds the default function `{name}`"))?;
+            parsed = syn::parse_file(text).map_err(|e| format!("{}: {e}", file.display()))?;
+            (
+                parsed.items.as_slice(),
+                ident,
+                format!("in {}", file.display()),
+            )
+        }
+    };
     let function = items
         .iter()
         .find_map(|item| match item {
-            Item::Fn(f) if f.sig.ident == name => Some(f),
+            Item::Fn(f) if f.sig.ident == ident => Some(f),
             _ => None,
         })
-        .ok_or_else(|| format!("the default function `{name}` is not in the same file"))?;
+        .ok_or_else(|| format!("the default function `{name}` is not {place}"))?;
     let refused = || unread(&format!("the body of the default function `{name}`"));
     let [syn::Stmt::Expr(body, None)] = function.block.stmts.as_slice() else {
         return Err(refused());
@@ -335,6 +439,7 @@ fn default_value(name: &str, items: &[Item]) -> Result<String, String> {
         ["Duration", "from_secs"] => "s",
         ["Duration", "from_mins"] => "m",
         ["Duration", "from_hours"] => "h",
+        ["ByteSize", "mb"] => "MB",
         _ => return Err(refused()),
     };
     let count = call.args.first().and_then(integer).ok_or_else(refused)?;
@@ -548,6 +653,105 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_byte_size_renders_in_the_unit_of_its_default() {
+        let fields = r#"
+            /// A.
+            #[serde(default = "size")]
+            pub a: ByteSize,
+        "#;
+        assert_eq!(
+            rows(fields, "fn size() -> ByteSize { ByteSize::mb(1) }"),
+            "| `a` | bytes | `1MB` | A. |\n"
+        );
+    }
+
+    #[test]
+    fn an_enum_renders_its_values_in_the_order_declared() {
+        let fields = "
+            /// A.
+            pub a: Codec,
+            /// B.
+            #[serde(default)]
+            pub b: Option<Codec>,
+        ";
+        let rest = r#"
+            enum Other { A }
+            #[derive(Clone, Deserialize)]
+            #[serde(rename_all = "snake_case")]
+            enum Codec {
+                /// No codec.
+                None,
+                Lz4,
+                ZstdFast,
+            }
+        "#;
+        assert_eq!(
+            rows(fields, rest),
+            "| `a` | `none` \\| `lz4` \\| `zstd_fast` | `required` | A. |\n\
+             | `b` | `none` \\| `lz4` \\| `zstd_fast` | `none` | B. |\n"
+        );
+    }
+
+    /// A `crate::` path is read from the struct's own crate, from either file
+    /// that can hold the module.
+    #[test]
+    fn a_default_in_another_module_is_read_from_the_same_crate() {
+        let demo = |default: &str| {
+            format!(
+                "#[derive(Deserialize)]\nstruct Demo {{\n/// A.\n\
+                 #[serde(default = \"{default}\")]\na: usize,\n}}"
+            )
+        };
+        let count = |n: u8| format!("fn count() -> usize {{ {n} }}");
+        let render = |default: &str, module: &str| {
+            let sources = [
+                ("crates/a/src/config.rs", count(1)),
+                ("crates/b/src/feed/config.rs", demo(default)),
+                (module, count(2)),
+            ]
+            .map(|(path, text)| (PathBuf::from(path), text));
+            find("Demo", &sources).expect("declares Demo once").1
+        };
+        let row = Ok(
+            "| Key | Type | Default | Description |\n|---|---|---|---|\n\
+                      | `a` | integer | `2` | A. |\n"
+                .to_owned(),
+        );
+        assert_eq!(
+            render("crate::config::count", "crates/b/src/config.rs"),
+            row
+        );
+        assert_eq!(
+            render("crate::config::count", "crates/b/src/config/mod.rs"),
+            row
+        );
+        assert_eq!(
+            render("crate::x::config::count", "crates/b/src/x/config.rs"),
+            row
+        );
+        assert_eq!(
+            render("crate::config::count", "crates/b/src/other.rs"),
+            Err("Demo::a: no file holds the default function `crate::config::count`".to_owned())
+        );
+        assert_eq!(
+            render("crate::config::size", "crates/b/src/config.rs"),
+            Err(
+                "Demo::a: the default function `crate::config::size` is not in \
+                 crates/b/src/config.rs"
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            render("super::count", "crates/b/src/config.rs"),
+            Err(
+                "Demo::a: the path of the default function `super::count` is not read; extend \
+                 xtask/src/commands/option_docs.rs"
+                    .to_owned()
+            )
+        );
+    }
+
     /// A missing `Option` reads as `None`, and `with` turns that off.
     #[test]
     fn an_option_is_unset_unless_serde_requires_the_key() {
@@ -684,6 +888,50 @@ mod tests {
                 "/// D.\n#[serde(with = \"humantime_serde\", default = \"d\")]\na: Duration,",
                 "fn d() -> Duration { Duration::from_secs(N) }",
                 format!("the body of the default function `d` {extend}"),
+            ),
+            (
+                "/// D.\n#[serde(default = \"d\")]\na: ByteSize,",
+                "fn d() -> ByteSize { ByteSize::mib(1) }",
+                format!("the body of the default function `d` {extend}"),
+            ),
+            (
+                "/// D.\na: Codec,",
+                "#[serde(rename_all = \"snake_case\")]\nenum Codec { A }",
+                "Codec does not derive `Deserialize`, so its variants may not be its values"
+                    .to_owned(),
+            ),
+            (
+                "/// D.\na: Codec,",
+                "#[derive(Deserialize)]\nenum Codec { A }",
+                format!("Codec without `#[serde(rename_all = \"snake_case\")]` {extend}"),
+            ),
+            (
+                "/// D.\na: Codec,",
+                "#[derive(Deserialize)]\n#[serde(rename_all = \"lowercase\")]\nenum Codec { A }",
+                format!("`#[serde(rename_all)]` on Codec {extend}"),
+            ),
+            (
+                "/// D.\na: Codec,",
+                "#[derive(Deserialize)]\n#[serde(rename_all = \"snake_case\", untagged)]\n\
+                 enum Codec { A }",
+                format!("`#[serde(untagged)]` on Codec {extend}"),
+            ),
+            (
+                "/// D.\na: Codec,",
+                "#[derive(Deserialize)]\n#[serde(rename_all = \"snake_case\")]\n\
+                 enum Codec { A, B(u8) }",
+                format!("Codec::B with fields {extend}"),
+            ),
+            (
+                "/// D.\na: Codec,",
+                "#[derive(Deserialize)]\n#[serde(rename_all = \"snake_case\")]\n\
+                 enum Codec { A, #[serde(rename = \"c\")] B }",
+                format!("`#[serde(rename)]` on Codec::B {extend}"),
+            ),
+            (
+                "/// D.\n#[serde(default)]\na: Codec,",
+                "#[derive(Deserialize)]\n#[serde(rename_all = \"snake_case\")]\nenum Codec { A }",
+                format!("the default of the type `a` {extend}"),
             ),
             (
                 "/// D.\n#[serde(rename = \"b\")]\na: String,",
@@ -879,7 +1127,9 @@ mod tests {
     #[test]
     fn the_committed_pages_import_structs_that_render() {
         let tables = tables(repository()).expect("every imported struct renders");
-        assert!(tables.contains_key("KafkaSourceConfig"), "{tables:?}");
+        for name in ["KafkaFeedConfig", "KafkaSinkConfig", "KafkaSourceConfig"] {
+            assert!(tables.contains_key(name), "{name}: {tables:?}");
+        }
     }
 
     /// The generator writes `tls.root_ca` for a `TlsSection` without reading its

@@ -128,8 +128,8 @@
 use crate::KafkaStoreConfig;
 use crate::client::{
     CLOSE_WAIT, JoinAnswer, JoinQuery, PendingCommit, ask_for_join, check_assignment,
-    close_in_background, epoch_of, list_offsets, listed_offset, send_commit, set_epoch,
-    shown_partitions,
+    close_in_background, epoch_of, list_offsets, listed_offset, read_committed, send_commit,
+    set_epoch, shown_partitions,
 };
 use crate::config::KafkaSourceConfig;
 use crate::context::{Intent, SourceContext, SourceHooks};
@@ -1451,46 +1451,25 @@ impl KafkaSource {
     ) -> Prepared {
         self.members[k].committed_at_assign.clear();
         let budget = lookup_until.saturating_duration_since(self.clock.now());
-        // INV-1 exemption: as for a lookup that fails, below.
-        if budget.is_zero() {
-            tracing::warn!(
-                consumer = k,
-                topic = %self.config.topic,
-                "no time left for the committed offset lookup; librdkafka resolves the start offsets"
-            );
-            return Prepared::assigning(tpl.clone());
-        }
         #[cfg(test)]
-        Self::before_call(&mut self.on_broker_call, BrokerCall::Lookup { k, budget });
+        if !budget.is_zero() {
+            Self::before_call(&mut self.on_broker_call, BrokerCall::Lookup { k, budget });
+        }
         let member = &mut self.members[k];
-        let mut committed = match member.consumer.committed_offsets(tpl.clone(), budget) {
-            Ok(committed) => committed,
+        let committed = tracing::warn_span!("consumer", consumer = k)
+            .in_scope(|| read_committed(&member.consumer, tpl, budget));
+        let Some(mut committed) = committed else {
             // INV-1 exemption: librdkafka starts from the commit unchecked.
             // It checks a start only on a seek with the commit's epoch, and
-            // the failed lookup returned no epoch to seek with. If the log
-            // was truncated below the commit, the records written since at
-            // the reused offsets are never read. Nothing counts them.
-            Err(e) => {
-                tracing::warn!(
-                    consumer = k,
-                    error = %e,
-                    topic = %self.config.topic,
-                    "committed offset lookup failed; librdkafka resolves the start offsets"
-                );
-                return Prepared::assigning(tpl.clone());
-            }
+            // no lookup returned an epoch to seek with. If the log was
+            // truncated below the commit, the records written since at the
+            // reused offsets are never read. Nothing counts them.
+            return Prepared::assigning(tpl.clone());
         };
         let uncommitted = self.config.uncommitted_start().unwrap_or(Offset::Stored);
         for mut elem in committed.elements() {
-            // INV-1 exemption: as for a lookup that fails whole, above.
-            if let Err(e) = elem.error() {
-                tracing::warn!(
-                    consumer = k,
-                    partition = elem.partition(),
-                    error = %e,
-                    "committed offset lookup failed; librdkafka resolves the start offset"
-                );
-            }
+            // INV-1 exemption: a partition with an error here starts as for a
+            // lookup that fails whole, above.
             match start_offset(elem.error(), elem.offset(), uncommitted) {
                 Some(start) => {
                     let _ = elem.set_offset(start);
@@ -3278,11 +3257,17 @@ mod tests {
         ));
         let (mut source, _clock) = opened_unassigned(test_config(), 1);
         let now = source.clock.now();
-        let list = source.start_positions(0, &offers[0].1, now).list;
-        assert_eq!(
-            list.elements()[0].offset(),
-            offers[0].1.elements()[0].offset()
-        );
+        let lines = spate_test::capture_logs(tracing::Level::WARN, || {
+            let list = source.start_positions(0, &offers[0].1, now).list;
+            assert_eq!(
+                list.elements()[0].offset(),
+                offers[0].1.elements()[0].offset()
+            );
+        });
+        assert_eq!(lines.len(), 1, "{lines:#?}");
+        for part in ["consumer=0", "no time left", "`orders` partition 0"] {
+            assert!(lines[0].contains(part), "{part}: {lines:#?}");
+        }
     }
 
     /// An offer of a partition of another topic stops the run under every
@@ -6698,7 +6683,8 @@ mod tests {
 
         /// A committed-offset lookup that fails for one partition holds the offer
         /// under `latest`, since leaving it to librdkafka would start the
-        /// partition at its end. `earliest` leaves it to librdkafka.
+        /// partition at its end. `earliest` leaves it to librdkafka, with one
+        /// warning naming the consumer and every partition with that error.
         #[test]
         fn a_partition_whose_lookup_fails_holds_the_offer_under_latest() {
             let cluster = mock();
@@ -6715,8 +6701,22 @@ mod tests {
                 Ok(Err(_))
             ));
             let mut earliest = open_on("earliest");
-            let list = earliest.start_positions(0, &tpl_of(&[99]), until()).list;
-            assert_eq!(list.elements()[0].offset(), Offset::Stored);
+            let lines = capture_logs(Level::WARN, || {
+                let list = earliest
+                    .start_positions(0, &tpl_of(&[98, 99]), until())
+                    .list;
+                for elem in list.elements() {
+                    assert_eq!(elem.offset(), Offset::Stored);
+                }
+            });
+            assert_eq!(lines.len(), 1, "{lines:#?}");
+            for part in [
+                "consumer=0",
+                "committed offset lookup failed",
+                "`orders` partitions 98, 99",
+            ] {
+                assert!(lines[0].contains(part), "{part}: {lines:#?}");
+            }
         }
 
         /// A reassign waiting on its pace stays pending while the source keeps

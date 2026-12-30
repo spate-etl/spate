@@ -377,10 +377,11 @@ pub struct BackpressureSection {
     /// of `max_inflight_bytes`. With a lower value, each pause is longer. It
     /// must be more than 0 and less than `high_ratio`.
     pub low_ratio: f64,
-    /// The minimum time that a source stays paused, with one exception.
-    /// Increase it if the sources pause and continue too frequently. It is also
-    /// how long a partition can stay at `checkpoint.max_pending_batches` before
-    /// its source pauses. See
+    /// The minimum time that a source stays paused because of
+    /// `max_inflight_bytes` or a full queue. A pause that a full queue causes
+    /// can end sooner. Increase this time if the sources pause and continue too
+    /// frequently. It is also how long a partition can stay at
+    /// `checkpoint.max_pending_batches` before its source pauses. See
     /// [Backpressure](https://spate.kainth.dev/docs/user/concepts/backpressure).
     #[serde(with = "humantime_serde")]
     pub min_pause: Duration,

@@ -183,7 +183,7 @@ of [Metrics](../07-reference/metrics.md).
   or a schema mismatch abandons in steady state with no drain in sight.
 - **Sustained backpressure** — `spate_backpressure_paused == 1` sustained (e.g.
   `avg_over_time(spate_backpressure_paused[10m]) > 0.9`). The source pauses when
-  the in-flight budget is above its high watermark, or when a sink's queue
+  the in-flight budget is at or above its high watermark, or when a sink's queue
   rejects a chunk while one of its shards waits for a write permit. Either the
   sink cannot keep up, the budget is undersized for the batch settings, or a
   queue is too shallow to ride out slow writes. Pauses with

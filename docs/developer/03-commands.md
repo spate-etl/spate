@@ -73,6 +73,7 @@ Nextest does not run doctests, so `cargo xtask doctest` runs them.
 
 Rustdoc runs as `cargo xtask doc`, with warnings denied, so a broken intra-doc link fails the build.
 It does not reach bench support modules, because `cargo doc` never builds them.
+One run lists the lints of every crate that compiles, and then fails.
 
 The `cargo xtask public-deps` command holds [INV-6](11-invariants.md#inv-6) on 0.x dependency types.
 It fails when `spate-core`'s public API names a 0.x crate, or when a public trait bound in any publishable library crate does.

@@ -67,7 +67,7 @@ pub(crate) enum Command {
     /// Doc tests, which nextest does not run
     Doctest,
 
-    /// Rustdoc for every crate, warnings denied
+    /// Rustdoc for every crate, listing every lint and failing on any
     Doc,
 
     /// No 0.x dependency type in a public API, outside INV-6's exemptions
@@ -642,7 +642,7 @@ fn doc(root: &Path, explain: bool, sel: &Select) -> Outcome {
         explain,
         &Step::new("cargo", ["doc"])
             .args(sel.args())
-            .args(["--no-deps", "--all-features", "--locked"])
+            .args(["--no-deps", "--all-features", "--locked", "--keep-going"])
             .env("RUSTDOCFLAGS", "-D warnings"),
     )
 }

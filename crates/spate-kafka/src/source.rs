@@ -6483,6 +6483,99 @@ mod tests {
             assert_eq!(assigned, Some(2), "every consumer's lanes arrive together");
         }
 
+        /// A reassign that runs while each client holds a revocation the source
+        /// has not seen leaves it unanswered. The source then surfaces it, and
+        /// the group gives the source lanes again. `unassign` in the reassign
+        /// would answer it.
+        #[test]
+        fn a_reassign_leaves_an_unseen_revocation_unanswered() {
+            let cluster = mock();
+            cluster.hold_first_rebalance();
+            let group = "unseen-revocation";
+            let (mut source, members) = open(&cluster, config(group, 2));
+            let mut lanes = Vec::new();
+            wait_until(HANG, "a lane on each consumer", || {
+                if let Ok(SourceEvent::LanesAssigned(new)) =
+                    source.poll_events(Duration::from_millis(50))
+                {
+                    lanes = new;
+                }
+                source.members.iter().all(|m| !m.assignment.is_empty())
+            });
+            let mine = *source.members[0].assignment.values().next().expect("one");
+            push_intent_to(&source, 0, Intent::Assign(tpl_of(&[mine])));
+            wait_until(HANG, "the drain", || {
+                matches!(
+                    source.poll_events(Duration::from_millis(10)),
+                    Ok(SourceEvent::LanesRevoked { .. })
+                )
+            });
+            drop(lanes);
+            assert_eq!(source.after_drain, Some(AfterDrain::Reassign));
+            let joiner = joiner(&cluster, group);
+            stop_at(&members[0], REBALANCE_STOP);
+            stop_at(&members[1], REBALANCE_STOP);
+            assert_no_intents(&members);
+            let mut lanes = Vec::new();
+            let lines = capture_logs(Level::DEBUG, || {
+                let event = source.poll_events(Duration::ZERO);
+                let Ok(SourceEvent::LanesAssigned(new)) = event else {
+                    panic!("expected the reassignment, got {event:?}");
+                };
+                lanes = new;
+                for m in &members {
+                    assert_eq!(m.assignment().expect("assignment").count(), 1);
+                }
+                // Serve each client up to its revocation, which the source
+                // has still not acted on.
+                wait_until(HANG, "both revocations queued", || {
+                    members.iter().all(|m| {
+                        let _ = m.poll(Duration::from_millis(5));
+                        !m.context().intents.lock().expect("lock").is_empty()
+                    })
+                });
+            });
+            assert!(
+                !lines
+                    .iter()
+                    .any(|l| l.contains("wait-unassign-to-complete")),
+                "the client answered the revocation: {lines:#?}"
+            );
+            // The capture holds the group's own lines, so the check above read them.
+            assert!(
+                lines.iter().any(|l| l.contains("new assignment of 0")),
+                "{lines:#?}"
+            );
+            assert_eq!(lanes.len(), 2);
+            let mut lanes = Some(lanes);
+            let (mut revoked, mut again) = (false, false);
+            wait_until(HANG, "the revocation, then lanes again", || {
+                match source.poll_events(Duration::from_millis(20)) {
+                    Ok(SourceEvent::LanesRevoked { lanes: ids, .. }) => {
+                        if !revoked {
+                            assert_eq!(ids.len(), 2);
+                        }
+                        drop(lanes.take());
+                        revoked = true;
+                    }
+                    Ok(SourceEvent::LanesAssigned(new)) => {
+                        assert!(revoked, "lanes before the revocation");
+                        lanes = Some(new);
+                        again = true;
+                    }
+                    Err(e) => assert_ne!(e.class(), ErrorClass::Fatal, "{e}"),
+                    _ => {}
+                }
+                again
+            });
+            drop(lanes);
+            drop(source);
+            assert_closes(cluster, move || {
+                drop(members);
+                drop(joiner);
+            });
+        }
+
         /// A retry outside a reassign leaves no reassign behind, so the next
         /// attempt still waits for a consumer that has not joined.
         #[test]

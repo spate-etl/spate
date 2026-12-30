@@ -54,12 +54,8 @@ pub(crate) enum Command {
         check: bool,
     },
 
-    /// Lint the workspace
-    Clippy {
-        /// Report lints as warnings, leaving the build green
-        #[arg(long)]
-        no_deny_warnings: bool,
-    },
+    /// Lint the workspace, listing every lint and failing on any
+    Clippy,
 
     /// Type-check the workspace
     Check,
@@ -317,9 +313,7 @@ pub(crate) fn dispatch(root: &Path, explain: bool, cmd: Command) -> Outcome {
             }
             run::run(root, explain, &s)
         }
-        Command::Clippy { no_deny_warnings } => {
-            clippy(root, explain, &Select::Workspace, no_deny_warnings)
-        }
+        Command::Clippy => clippy(root, explain, &Select::Workspace),
         Command::Check => run::run(
             root,
             explain,
@@ -556,7 +550,7 @@ fn scoped_ci(root: &Path, explain: bool, base: &str, pkgs: &BTreeSet<String>) ->
     if !pkgs.is_empty() {
         let sel = Select::Packages(pkgs.iter().cloned().collect());
         dispatch(root, explain, Command::Fmt { check: true })?;
-        clippy(root, explain, &sel, false)?;
+        clippy(root, explain, &sel)?;
         if pkgs.contains("spate-core") {
             dispatch(root, explain, Command::Loom)?;
         }
@@ -597,20 +591,26 @@ impl Select {
 
 fn lint_group(root: &Path, explain: bool) -> Outcome {
     dispatch(root, explain, Command::Fmt { check: true })?;
-    clippy(root, explain, &Select::Workspace, false)
+    clippy(root, explain, &Select::Workspace)
 }
 
-fn clippy(root: &Path, explain: bool, sel: &Select, no_deny_warnings: bool) -> Outcome {
-    let mut s = Step::new("cargo", ["clippy"]).args(sel.args()).args([
-        "--all-targets",
-        "--all-features",
-        "--locked",
-        "--",
-    ]);
-    if !no_deny_warnings {
-        s = s.args(["-D", "warnings"]);
-    }
-    run::run(root, explain, &s)
+/// Lints the selection and fails on any warning. `-D warnings` would leave the
+/// crates that depend on a crate with a lint unchecked.
+fn clippy(root: &Path, explain: bool, sel: &Select) -> Outcome {
+    probe_deny_warnings(root, explain)?;
+    run::run(
+        root,
+        explain,
+        &Step::new("cargo", ["clippy"])
+            .args(sel.args())
+            .args([
+                "--all-targets",
+                "--all-features",
+                "--locked",
+                "--keep-going",
+            ])
+            .env(DENY_WARNINGS.0, DENY_WARNINGS.1),
+    )
 }
 
 fn test(root: &Path, explain: bool, sel: &Select) -> Outcome {
@@ -646,9 +646,8 @@ fn doc(root: &Path, explain: bool, sel: &Select) -> Outcome {
     )
 }
 
-/// Fails a build on any warning. `cargo xtask clippy` denies warnings only
-/// under `--all-features`, so a warning another feature set raises fails
-/// nowhere else. Unlike `RUSTFLAGS`, it leaves the build cache valid.
+/// Fails a build on any warning. Unlike `RUSTFLAGS`, it leaves the build cache
+/// valid.
 const DENY_WARNINGS: (&str, &str) = ("CARGO_BUILD_WARNINGS", "deny");
 
 /// The first cargo release that reads `build.warnings`. An older cargo ignores
@@ -666,13 +665,18 @@ const FEATURE_RUSTFLAGS: (&str, &str) = ("RUSTFLAGS", "-D warnings");
 
 /// The feature matrix, and the test suite on default features.
 fn hack(root: &Path, explain: bool, sel: &Select, part: Option<HackPart>) -> Outcome {
+    probe_deny_warnings(root, explain)?;
+    run::steps(root, explain, &hack_steps(sel, part))
+}
+
+/// Stops before a build whose cargo ignores [`DENY_WARNINGS`].
+fn probe_deny_warnings(root: &Path, explain: bool) -> Outcome {
     let probe = Step::new("cargo", ["--version"]);
     if explain {
         println!("{}", probe.display());
-    } else {
-        require_deny_warnings(&run::capture(root, &probe)?)?;
+        return Ok(());
     }
-    run::steps(root, explain, &hack_steps(sel, part))
+    require_deny_warnings(&run::capture(root, &probe)?)
 }
 
 /// Refuses the cargo that printed `version` when it ignores `build.warnings`.
@@ -688,8 +692,7 @@ fn require_deny_warnings(version: &str) -> Outcome {
         return Ok(());
     }
     Err(Error::msg(format!(
-        "the feature matrix needs cargo {DENY_WARNINGS_SINCE} or later to deny warnings \
-         (rustup update stable)"
+        "denying warnings needs cargo {DENY_WARNINGS_SINCE} or later (rustup update stable)"
     )))
 }
 
@@ -831,14 +834,11 @@ mod tests {
     /// Cargo reads `build.warnings` from 1.97, and an older one is refused
     /// because it would pass a build with warnings.
     #[test]
-    fn the_feature_matrix_refuses_a_cargo_that_ignores_build_warnings() {
+    fn a_cargo_that_ignores_build_warnings_is_refused() {
         let refusal = |v: &str| super::require_deny_warnings(v).err().map(|e| e.message);
         assert_eq!(
             refusal("cargo 1.96.1 (356927216 2026-06-26)").as_deref(),
-            Some(
-                "the feature matrix needs cargo 1.97 or later to deny warnings \
-                 (rustup update stable)"
-            )
+            Some("denying warnings needs cargo 1.97 or later (rustup update stable)")
         );
         assert_eq!(refusal("cargo 1.97.0 (0a1b2c3d4 2026-08-07)"), None);
         assert_eq!(

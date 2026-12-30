@@ -1867,37 +1867,48 @@ fn the_fuzz_targets_fit_the_nightly_limits() {
     assert_step_inside_job(limit("build") + limit("run") + 4, job_limit);
 }
 
-/// The nightly fuzz job's scripts, run as the runner runs them: `bash -e`, with
-/// a shim `cargo` ahead of the real one and `$RUNNER_TEMP` in a scratch
-/// directory.
+/// The workflow file and job key of the nightly fuzz job.
 #[cfg(unix)]
-struct FuzzNight(support::Scratch);
+const FUZZ: (&str, &str) = ("nightly.yml", "fuzz");
+
+/// The workflow file and job key of the weekly beta job.
+#[cfg(unix)]
+const BETA: (&str, &str) = ("weekly.yml", "beta");
+
+/// One job's scripts, run as the runner runs them: `bash -e`, with a shim
+/// `cargo` ahead of the real one and `$RUNNER_TEMP` in a scratch directory.
+#[cfg(unix)]
+struct JobScripts {
+    dir: support::Scratch,
+    job: (&'static str, &'static str),
+}
 
 #[cfg(unix)]
-impl FuzzNight {
-    fn new(name: &str, cargo: &str) -> Self {
-        let dir = support::Scratch::new(&format!("spate-xtask-fuzz-night-{name}")).unwrap();
+impl JobScripts {
+    fn new(job: (&'static str, &'static str), name: &str, cargo: &str) -> Self {
+        let dir = support::Scratch::new(&format!("spate-xtask-{}-{name}", job.1)).unwrap();
         std::fs::create_dir(dir.join("bin")).unwrap();
         support::shim(
             &dir.join("bin"),
             "cargo",
             &format!("#!/usr/bin/env bash\n{cargo}"),
         );
-        Self(dir)
+        Self { dir, job }
     }
 
     fn run(&self, step: &str, env: &[(&str, &str)]) -> Output {
-        let nightly = yaml(&read_workflow("nightly.yml"));
-        let script = step_named(steps(&nightly["jobs"]["fuzz"]), step)["run"]
+        let (file, job) = self.job;
+        let workflow = yaml(&read_workflow(file));
+        let script = step_named(steps(&workflow["jobs"][job]), step)["run"]
             .as_str()
             .unwrap()
             .to_owned();
         Command::new("bash")
             .args(["-e", "-c", &script])
-            .current_dir(self.0.dir())
-            .env("PATH", support::path_with(&self.0.join("bin")))
-            .env("RUNNER_TEMP", self.0.dir())
-            .env("GITHUB_OUTPUT", self.0.join("output"))
+            .current_dir(self.dir.dir())
+            .env("PATH", support::path_with(&self.dir.join("bin")))
+            .env("RUNNER_TEMP", self.dir.dir())
+            .env("GITHUB_OUTPUT", self.dir.join("output"))
             .env("NIGHTLY", "nightly-x")
             .env("MAX_TOTAL_TIME", "300")
             .env("SHA", "0123abc")
@@ -1909,12 +1920,12 @@ impl FuzzNight {
     }
 
     fn write(&self, name: &str, text: &str) {
-        std::fs::write(self.0.join(name), text).unwrap();
+        std::fs::write(self.dir.join(name), text).unwrap();
     }
 
     /// A file the scripts wrote, empty when there is none.
     fn read(&self, name: &str) -> String {
-        std::fs::read_to_string(self.0.join(name)).unwrap_or_default()
+        std::fs::read_to_string(self.dir.join(name)).unwrap_or_default()
     }
 }
 
@@ -1936,12 +1947,12 @@ fn a_failed_fuzz_build_keeps_its_status_and_its_output() {
         ("install", "xtask fuzz install"),
         ("build", "xtask fuzz build --nightly nightly-x"),
     ] {
-        let night = FuzzNight::new(step, "echo \"broke: $*\" >&2\nexit 101\n");
+        let night = JobScripts::new(FUZZ, step, "echo \"broke: $*\" >&2\nexit 101\n");
         let out = night.run(step, &[]);
         assert_eq!(out.status.code(), Some(101), "{step}");
         assert_eq!(night.read("build.log"), format!("broke: {command}\n"));
 
-        let night = FuzzNight::new(&format!("{step}-ok"), "exit 0\n");
+        let night = JobScripts::new(FUZZ, &format!("{step}-ok"), "exit 0\n");
         assert_eq!(night.run(step, &[]).status.code(), Some(0), "{step}");
     }
 }
@@ -1951,7 +1962,8 @@ fn a_failed_fuzz_build_keeps_its_status_and_its_output() {
 #[cfg(unix)]
 #[test]
 fn a_crash_is_recorded_before_the_next_target_starts() {
-    let night = FuzzNight::new(
+    let night = JobScripts::new(
+        FUZZ,
         "crash",
         "case \"$2 $3\" in\n\
          'fuzz list') printf 'a\\nb\\nc\\n' ;;\n\
@@ -1968,19 +1980,19 @@ fn a_crash_is_recorded_before_the_next_target_starts() {
     assert_eq!(night.read("seen-c"), "a\na\nb\nc\n");
     assert_eq!(night.read("finished"), "a\nb\nc\n");
     assert_eq!(night.read("fuzz.log"), "==> a <==\nran a\n");
-    assert!(!night.0.join("running").try_exists().unwrap());
+    assert!(!night.dir.join("running").try_exists().unwrap());
 }
 
 /// A night with no crash passes, and one that cannot list the targets fails.
 #[cfg(unix)]
 #[test]
 fn a_fuzz_run_passes_only_when_every_target_did() {
-    let night = FuzzNight::new("clean", "[ \"$3\" != list ] || printf 'a\\nb\\n'\n");
+    let night = JobScripts::new(FUZZ, "clean", "[ \"$3\" != list ] || printf 'a\\nb\\n'\n");
     let out = night.run("run", &[]);
     assert_eq!(out.status.code(), Some(0));
     assert_eq!(night.read("finished"), "a\nb\n");
 
-    let night = FuzzNight::new("no-list", "exit 101\n");
+    let night = JobScripts::new(FUZZ, "no-list", "exit 101\n");
     assert_eq!(night.run("run", &[]).status.code(), Some(101));
 }
 
@@ -2035,7 +2047,7 @@ fn the_fuzz_issue_tells_a_crash_from_a_cut_run() {
             "was running",
         ),
     ] {
-        let night = FuzzNight::new(name, &real_xtask());
+        let night = JobScripts::new(FUZZ, name, &real_xtask());
         night.write("targets.txt", "a\nb\nc\n");
         night.write("crashed", crashed);
         night.write("finished", finished);
@@ -2059,7 +2071,7 @@ fn the_fuzz_issue_tells_a_crash_from_a_cut_run() {
 
     // A toolchain that cannot build xtask leaves no body, and the crash still
     // picks the title.
-    let night = FuzzNight::new("no-xtask", "exit 101\n");
+    let night = JobScripts::new(FUZZ, "no-xtask", "exit 101\n");
     night.write("targets.txt", "a\n");
     night.write("crashed", "a\n");
     night.write("finished", "a\n");
@@ -2076,7 +2088,7 @@ fn the_fuzz_build_issue_names_the_failed_command() {
         ("true", "`cargo xtask fuzz install`"),
         ("false", "`cargo xtask fuzz build --nightly nightly-x`"),
     ] {
-        let night = FuzzNight::new(&format!("build-body-{failed}"), &real_xtask());
+        let night = JobScripts::new(FUZZ, &format!("build-body-{failed}"), &real_xtask());
         night.write("build.log", "error: it broke\n");
         let out = night.run(
             "Write the issue body for the build",
@@ -2088,6 +2100,47 @@ fn the_fuzz_build_issue_names_the_failed_command() {
             let text = night.read(file);
             assert!(text.contains(command), "{file}: {text}");
             assert!(text.contains("error: it broke"), "{file}: {text}");
+        }
+    }
+}
+
+/// The issue about a beta failure says that its list of lints may be
+/// incomplete when clippy's own log shows a target that did not build.
+#[cfg(unix)]
+#[test]
+fn the_beta_issue_says_when_the_lint_list_may_be_incomplete() {
+    let lint = "warning: a lint\n";
+    // The escapes sit where cargo puts them with color on.
+    let broken = "\u{1b}[1m\u{1b}[91merror\u{1b}[0m: could not compile `a` (lib)\n";
+    let clippy = "[bug] Clippy fails on the beta toolchain";
+    let tests = "[bug] Tests fail on the beta toolchain";
+    for (name, clippy_failed, clippy_log, test_log, title, incomplete) in [
+        ("lints", "true", lint, "", clippy, false),
+        ("no-build", "true", broken, "", clippy, true),
+        ("tests-no-build", "false", "", broken, tests, false),
+        ("lints-tests-no-build", "true", lint, broken, clippy, false),
+    ] {
+        let beta = JobScripts::new(BETA, name, &real_xtask());
+        beta.write("clippy.log", clippy_log);
+        beta.write("test.log", test_log);
+        let out = beta.run(
+            "Write the issue body",
+            &[
+                ("CLIPPY_FAILED", clippy_failed),
+                ("TEST_OUTCOME", "failure"),
+            ],
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{name}: {stderr}");
+        assert_eq!(beta.read("output"), format!("title={title}\n"), "{name}");
+        for file in ["body.md", "comment.md"] {
+            let text = beta.read(file);
+            assert!(text.contains("### Output"), "{name} {file}: {text}");
+            assert_eq!(
+                text.contains("so this list of lints may be incomplete"),
+                incomplete,
+                "{name} {file}: {text}"
+            );
         }
     }
 }

@@ -65,6 +65,19 @@ pub(crate) fn shim(dir: &Path, name: &str, body: &str) -> PathBuf {
     path
 }
 
+/// A `cargo` in `dir` that reports 1.96.1, the last release line that ignores
+/// `build.warnings`, and fails on any other command.
+#[cfg(unix)]
+pub(crate) fn old_cargo(dir: &Path) {
+    shim(
+        dir,
+        "cargo",
+        "#!/bin/sh\n\
+         [ \"$1\" = --version ] || { echo \"unexpected: cargo $*\" >&2; exit 97; }\n\
+         echo 'cargo 1.96.1 (356927216 2026-06-26)'\n",
+    );
+}
+
 /// `PATH` with `dir` ahead of what this process inherited, so a shim there
 /// shadows the real program.
 pub(crate) fn path_with(dir: &Path) -> OsString {

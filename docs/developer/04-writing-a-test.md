@@ -11,14 +11,13 @@ Read that page before your first test.
 ## Answer these questions for each test
 
 Answer the questions in order.
-The section linked from each answer holds the rule.
+The section that an answer links to holds the full rule.
 
 1. **Does a test cover the behavior already?**
-   Search the module's tests first.
    [Where a test lives](#where-a-test-lives) says when to extend a test and when to add one.
 2. **Which kind of test is it?**
    If it checks one module, write a unit test.
-   If it checks a whole crate or needs a real server, write an integration test.
+   If it checks a whole crate, needs a real server or needs its own binary, write an integration test.
    If it shows a reader how to use a public item, write a doc test.
    [Where a test lives](#where-a-test-lives) lists every case.
 3. **Which file does a unit test go in?**
@@ -45,12 +44,15 @@ A unit test checks one module, and the items it calls can be private or public.
 It never needs a real server.
 It can use an in-process fake, such as the Kafka mock cluster.
 
+If a unit test needs its own environment variables, run it in a child process with `spate_test_support::run_in_child`.
+The test then stays beside the code.
+
 Put an integration test in the crate's `tests/` directory.
 Write an integration test when one of these is true:
 
 - The test drives the crate end to end through its public API.
 - The test runs against a real system, such as Kafka or ClickHouse.
-- The test needs a binary of its own, because it changes state that the whole process shares, such as the global subscriber.
+- The test needs a binary of its own, because it changes state that every test in the process shares, such as the global subscriber.
 - The test checks the crate as a whole, such as its manifest or its bench corpora.
 
 Put a doc test on the public item it shows.

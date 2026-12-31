@@ -120,11 +120,11 @@ The ack rule:
 
 Renewal: `held_units_are_renewed_while_the_sink_stalls` in
 `crates/spate-sqs/tests/feed_sqs.rs` and `only_marked_receipts_are_extended` in
-`crates/spate-sqs/src/feed/tests.rs`. `an_extension_is_clamped_to_the_time_left`
-in the same file pins the clamp.
+`crates/spate-sqs/src/feed/tests/renewal.rs`.
+`an_extension_is_clamped_to_the_time_left` in the same file pins the clamp.
 
 Failure: `a_failed_unit_is_set_visible_with_a_zero_visibility` in
-`crates/spate-sqs/src/feed/tests.rs`.
+`crates/spate-sqs/src/feed/tests/settle.rs`.
 
 The Kafka overrides: `an_eager_assignment_strategy_override_is_refused` in
 `crates/spate-kafka/src/feed/config.rs` and

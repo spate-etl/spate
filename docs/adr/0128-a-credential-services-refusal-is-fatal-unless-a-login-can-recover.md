@@ -88,8 +88,8 @@ Each connector's classification tests pin its own cases.
 `a_refusal_in_a_credentials_load_is_fatal` in `crates/spate-sqs/src/queue.rs`
 pins the STS and SSO answers.
 `an_sso_403_fails_connect_as_refused_and_its_401_as_unavailable` in
-`crates/spate-sqs/src/feed/tests.rs` pins SSO's 401 exception through the
-AWS SDK's profile provider. Nothing checks a new connector against the rule.
+`crates/spate-sqs/src/feed/tests/connect.rs` pins SSO's 401 exception through
+the AWS SDK's profile provider. Nothing checks a new connector against the rule.
 
 ## More information
 

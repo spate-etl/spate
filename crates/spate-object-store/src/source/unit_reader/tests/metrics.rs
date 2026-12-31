@@ -6,53 +6,32 @@ const GET_RETRIES: &str = "spate_s3_source_get_retries_total";
 /// the first, also when a lane drops during its fetcher's backoff.
 #[test]
 fn a_lane_dropped_during_backoff_counts_no_retry() {
-    use std::sync::atomic::{AtomicU32, Ordering};
-    static GETS: AtomicU32 = AtomicU32::new(0);
-    fn failing_get(
-        _: &object_store::path::Path,
-    ) -> Option<object_store::Result<object_store::GetResult>> {
-        GETS.fetch_add(1, Ordering::SeqCst);
-        Some(Err(object_store::Error::Generic {
-            store: "test",
-            source: "injected get failure".into(),
-        }))
-    }
-    let gets = || GETS.load(Ordering::SeqCst);
-
     let pipeline = unique_name("retries");
     let rendered = render_local(|| {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_time()
-            .start_paused(true)
-            .build()
-            .unwrap();
         let (mut reader, script, _idle_rt) = reader();
         reader.parts.metrics = Some(source_metrics(pipeline.clone(), "src"));
-        reader.parts.store = Arc::new(testutil::HookStore {
-            get: Some(failing_get),
-            ..testutil::HookStore::default()
-        });
-        reader.parts.handle = rt.handle().clone();
-        reader.parts.retry_base = Duration::from_secs(1);
+        let rt = fail_every_get(&mut reader);
         script.deliver(descriptor_unit(0));
         start(&mut reader);
         let lanes = lanes_added(poll(&mut reader));
         assert_eq!(lanes.len(), 1);
         rt.block_on(async {
-            spate_test::yield_until(spate_test::HANG, "the fetcher's first GET", || gets() > 0)
-                .await;
+            spate_test::yield_until(spate_test::HANG, "the fetcher's first GET", || {
+                FAILED_GETS.get() > 0
+            })
+            .await;
             // Into the backoff that follows the failed GET.
             tokio::time::sleep(Duration::from_millis(1)).await;
             drop(lanes);
             tokio::time::sleep(Duration::from_secs(30)).await;
         });
     });
-    assert_eq!(gets(), 1, "one GET was made");
+    assert_eq!(FAILED_GETS.get(), 1, "one GET was made");
     let retries = metric_value(&rendered, GET_RETRIES, &[("pipeline", pipeline.as_str())])
         .expect("the counter is registered");
     assert_eq!(
         retries,
-        f64::from(gets() - 1),
+        f64::from(FAILED_GETS.get() - 1),
         "get_retries_total against the GET attempts beyond the first"
     );
 }
@@ -79,50 +58,18 @@ fn a_released_range_finishing_before_its_barrier_settles_the_gauge_once() {
             let put = rt
                 .block_on(store.put(&Path::from("data/a.ndjson"), PutPayload::from(body)))
                 .unwrap();
-            let parts = LaneParts {
-                store: Arc::new(store),
-                handle: rt.handle().clone(),
-                clock: Arc::new(SystemClock),
-                issuer: Checkpointer::new().handle(),
-                make_framer: Arc::new(testutil::ndjson_framer),
-                packing: Packing {
-                    target_bytes: TARGET,
-                    compression: ObjectCompression::Auto,
-                    delimiter: Some(b'\n'),
-                },
-                chunk_bytes: 1 << 16,
-                range_bytes: 1 << 16,
-                retry_base: Duration::from_millis(1),
-                metrics: Some(metrics),
-                re_enqueue_cap: DEFAULT_RE_ENQUEUE_CAP,
-            };
+            let parts = lane_parts(Arc::new(store), rt.handle(), Some(metrics));
             let (feed, script) = scripted_feed();
             let mut reader =
                 UnitReader::new(Arc::new(feed), parts, scope(), NonZeroUsize::new(4), None);
-            let object = DescriptorObject {
-                key: "data/a.ndjson".into(),
-                size,
-                etag: put.e_tag.clone(),
-                last_modified_ms: 1,
-            };
-            let receipt = script.deliver(Unit::new(
-                "a",
-                SplitDescriptor::new(vec![object]).encode().unwrap(),
-            ));
+            let object = object("a.ndjson", size, put.e_tag.as_deref());
+            let receipt = script.deliver(whole_unit("a", vec![object]));
             start(&mut reader);
             let mut lanes = lanes_added(poll(&mut reader));
             assert_eq!(lanes.len(), 2, "two ranges");
             let tracker = Arc::clone(&reader.lanes[&lanes[1].partition()].tracker);
             if poison_sibling {
-                reader
-                    .poison_tx
-                    .send(PoisonReport {
-                        partition: PartitionId(lanes[0].partition().0),
-                        kind: PoisonKind::NotFound,
-                        reason: "gone".into(),
-                        overwrite: None,
-                    })
-                    .unwrap();
+                report_poison(&reader, lanes[0].partition(), PoisonKind::NotFound);
             } else {
                 script.dead_letter(receipt);
             }

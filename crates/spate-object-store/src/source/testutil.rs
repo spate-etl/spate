@@ -1,8 +1,9 @@
-//! Test-only framer, store wrapper and source metrics shared across the
-//! crate's unit tests.
+//! Test-only framer, store wrapper, source metrics and source scope shared
+//! across the crate's unit tests.
 
 use crate::source::config::COMPONENT_TYPE;
 use crate::source::metrics::S3SourceMetrics;
+use crate::source::unit::Scope;
 use spate_core::backoff::DEFAULT_JITTER;
 use spate_core::framing::RecordFramer;
 use spate_core::metrics::{Meter, MetricRole, SharedString};
@@ -26,6 +27,14 @@ pub(crate) fn source_metrics(
     let meter = Meter::runtime_scope(COMPONENT_TYPE, MetricRole::Source, pipeline, component)
         .expect("`s3` scopes a family");
     S3SourceMetrics::new(&meter)
+}
+
+/// The scope of a source over `s3://bucket/data/`.
+pub(crate) fn scope() -> Scope {
+    Scope {
+        bucket: Some("bucket".into()),
+        prefix: object_store::path::Path::from("data"),
+    }
 }
 
 /// The time between consecutive instants.

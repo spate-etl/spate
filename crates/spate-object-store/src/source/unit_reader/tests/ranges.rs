@@ -31,16 +31,8 @@ fn a_whole_unit_over_a_compressed_object_opens_one_lane() {
     ] {
         let (mut reader, script, _rt) = reader_holding(3);
         reader.parts.packing.compression = compression;
-        let object = DescriptorObject {
-            key: format!("data/{key}"),
-            size: 5 * TARGET,
-            etag: Some("\"etag\"".into()),
-            last_modified_ms: 1,
-        };
-        script.deliver(Unit::new(
-            "a",
-            SplitDescriptor::new(vec![object]).encode().unwrap(),
-        ));
+        let object = object(key, 5 * TARGET, Some("\"etag\""));
+        script.deliver(whole_unit("a", vec![object]));
         start(&mut reader);
         let lanes = lanes_added(poll(&mut reader));
         assert_eq!(lanes.len(), 1, "{key} under {compression:?}");
@@ -147,15 +139,7 @@ fn a_poisoned_range_fails_its_unit_and_stops_the_other_ranges() {
             let lanes = partitions(&lanes_added(poll(&mut reader)));
             assert_eq!(lanes.len(), 2);
             if poison {
-                reader
-                    .poison_tx
-                    .send(PoisonReport {
-                        partition: PartitionId(lanes[0].0),
-                        kind: PoisonKind::NotFound,
-                        reason: "gone".into(),
-                        overwrite: None,
-                    })
-                    .unwrap();
+                report_poison(&reader, lanes[0], PoisonKind::NotFound);
                 let revoked = lanes_revoked(poll(&mut reader));
                 assert_eq!(revoked.len(), 2, "every range of the unit stops");
                 assert_eq!(script.failed().len(), 1);
@@ -202,15 +186,7 @@ fn a_failing_unit_opens_no_pending_range_while_its_fail_is_retried() {
     let (whole, range) = (lanes[0], lanes[1]);
     assert_eq!(delivery_of(&reader, range), 1);
     *feed.fail.lock().unwrap() = Some(FeedErrorKind::Retryable);
-    reader
-        .poison_tx
-        .send(PoisonReport {
-            partition: PartitionId(range.0),
-            kind: PoisonKind::NotFound,
-            reason: "gone".into(),
-            overwrite: None,
-        })
-        .unwrap();
+    report_poison(&reader, range, PoisonKind::NotFound);
     finish(&mut reader, whole, 5);
     assert_eq!(lanes_retired(poll(&mut reader)), vec![LaneId(whole.0)]);
     assert_idle(poll(&mut reader));

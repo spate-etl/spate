@@ -53,14 +53,7 @@ fn a_stop_before_a_bounded_job_ends_says_so() {
 #[test]
 fn a_stop_before_a_seeded_run_ends_names_the_seeded_run() {
     let (mut reader, _script, rt) = reader();
-    let mut end = JobEnd::new(
-        job_end::Finish::Seeded,
-        TestClock::frozen(),
-        rt.handle().clone(),
-        spate_core::source::StopSignal::default(),
-    );
-    end.set_waker(reader.waker.clone());
-    reader.end = Some(end);
+    end_with(&mut reader, &rt, job_end::Finish::Seeded);
     let logs = spate_test::capture_logs(tracing::Level::INFO, || {
         reader.stop_reading().unwrap();
     });

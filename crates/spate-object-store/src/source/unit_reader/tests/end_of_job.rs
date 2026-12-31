@@ -70,30 +70,30 @@ fn an_unsent_fail_keeps_the_reader_from_draining() {
     assert_eq!(script.failed()[0].0, receipt);
 }
 
-/// Give `reader` the end check of a job with a 60 s window over an end
-/// marker that names one run, its reads on a runtime of their own, and
-/// poll until the window has opened with one read of the feed.
-fn end_windowed(
-    reader: &mut UnitReader,
-    script: &FeedScript,
-) -> (Arc<TestClock>, tokio::runtime::Runtime) {
+/// The end check of a job with a 60 s window, on the frozen clock returned,
+/// over an end marker that names one run. It reads the marker on the runtime
+/// returned, through `get` when that is set.
+fn marker_end(get: Option<testutil::GetHook>) -> (JobEnd, Arc<TestClock>, tokio::runtime::Runtime) {
     use object_store::ObjectStoreExt as _;
     let io = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
         .build()
         .unwrap();
-    let store: Arc<dyn object_store::ObjectStore> = Arc::new(object_store::memory::InMemory::new());
+    let store = testutil::HookStore {
+        get,
+        ..testutil::HookStore::default()
+    };
     let location = location::Location::parse("s3://ops/jobs/a/", "s3://data/events/").unwrap();
-    io.block_on(store.put(
+    io.block_on(store.inner.put(
         &location.end(),
         b"run=0123456789abcdef0123456789abcdef\n".to_vec().into(),
     ))
     .unwrap();
     let clock = TestClock::frozen();
-    let mut end = JobEnd::new(
+    let end = JobEnd::new(
         job_end::Finish::Marker {
-            store,
+            store: Arc::new(store),
             location,
             window: Duration::from_secs(60),
         },
@@ -101,6 +101,16 @@ fn end_windowed(
         io.handle().clone(),
         spate_core::source::StopSignal::default(),
     );
+    (end, clock, io)
+}
+
+/// Give `reader` the end check of [`marker_end`], and poll until the window
+/// has opened with one read of the feed.
+fn end_windowed(
+    reader: &mut UnitReader,
+    script: &FeedScript,
+) -> (Arc<TestClock>, tokio::runtime::Runtime) {
+    let (mut end, clock, io) = marker_end(None);
     end.set_waker(reader.waker.clone());
     reader.end = Some(end);
     start(reader);
@@ -172,53 +182,16 @@ fn gated_get(
 /// the park.
 #[test]
 fn a_finished_marker_read_ends_the_readers_park() {
-    use object_store::ObjectStoreExt as _;
     *GATE.0.lock().unwrap() = false;
-    let io = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap();
-    let store = testutil::HookStore {
-        get: Some(gated_get),
-        ..Default::default()
-    };
-    let location = location::Location::parse("s3://ops/jobs/a/", "s3://data/events/").unwrap();
-    io.block_on(store.inner.put(
-        &location.end(),
-        b"run=0123456789abcdef0123456789abcdef\n".to_vec().into(),
-    ))
-    .unwrap();
-    let end = JobEnd::new(
-        job_end::Finish::Marker {
-            store: Arc::new(store),
-            location,
-            window: Duration::from_secs(60),
-        },
-        TestClock::frozen(),
-        io.handle().clone(),
-        spate_core::source::StopSignal::default(),
-    );
+    let (end, _clock, _io) = marker_end(Some(gated_get));
     let rt = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap();
-    let parts = LaneParts {
-        store: Arc::new(object_store::memory::InMemory::new()),
-        handle: rt.handle().clone(),
-        clock: Arc::new(SystemClock),
-        issuer: Checkpointer::new().handle(),
-        make_framer: Arc::new(testutil::ndjson_framer),
-        packing: Packing {
-            target_bytes: TARGET,
-            compression: ObjectCompression::Auto,
-            delimiter: Some(b'\n'),
-        },
-        chunk_bytes: 1 << 16,
-        range_bytes: 1 << 16,
-        retry_base: Duration::from_millis(1),
-        metrics: None,
-        re_enqueue_cap: DEFAULT_RE_ENQUEUE_CAP,
-    };
+    let parts = lane_parts(
+        Arc::new(object_store::memory::InMemory::new()),
+        rt.handle(),
+        None,
+    );
     let (feed, _script) = scripted_feed();
     let mut reader = UnitReader::new(Arc::new(feed), parts, scope(), None, Some(end));
     start(&mut reader);

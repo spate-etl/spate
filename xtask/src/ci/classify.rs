@@ -111,16 +111,16 @@ fn kind_of(path: &str) -> Kind {
     if glob(path, "fuzz/*") {
         return Kind::Code;
     }
-    // `.gitmodules` pins the benchmark data the site renders. `.node-version`
-    // pins the Node the site build runs on. The site takes the release date
-    // from `CHANGELOG.md` and does not build without one.
+    // `.gitmodules` pins the benchmark data the site renders. `.nvmrc` names
+    // the Node major the site builds on. The site takes the release date from
+    // `CHANGELOG.md` and does not build without one.
     if any_glob(
         path,
         &[
             "docs/*",
             "website/*",
             ".gitmodules",
-            ".node-version",
+            ".nvmrc",
             "CHANGELOG.md",
         ],
     ) {
@@ -626,6 +626,13 @@ mod tests {
     #[test]
     fn the_changelog_rebuilds_the_site() {
         assert!(run(&["CHANGELOG.md"]).site);
+    }
+
+    #[test]
+    fn the_node_version_rebuilds_the_site() {
+        let out = run(&[".nvmrc"]);
+        assert!(out.site);
+        assert!(!out.rust);
     }
 
     #[test]

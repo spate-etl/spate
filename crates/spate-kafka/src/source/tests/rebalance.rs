@@ -702,8 +702,8 @@ fn reassigned(source: &mut KafkaSource, clock: &TestClock, partition: i32) -> Ka
         .expect("consumer 1's lane")
 }
 
-/// [`first_offset`], where a client with no metadata for the partition
-/// reports retryable errors first.
+/// The first offset `lane` delivers. The client reports retryable errors
+/// until it has the partition's metadata.
 fn first_offset_past_errors(source: &mut KafkaSource, lane: &mut KafkaLane) -> i64 {
     use spate_core::source::{PayloadBatch as _, SourceLane as _};
     let mut read = None;

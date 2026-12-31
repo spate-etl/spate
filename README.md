@@ -46,8 +46,8 @@ in SQL or configuration, another tool is probably a better choice.
   only after the sink writes the records, or after your pipeline drops them on
   purpose.
 - **A slow destination does not break the source.** When the sink cannot keep
-  up, Spate pauses reading but continues to poll. A Kafka consumer therefore
-  stays in its group.
+  up, Spate pauses reading but continues to poll. A message broker therefore
+  keeps the consumer in its group.
 - **Your transform is ordinary Rust.** You use your own types, your own tests
   and your usual profiler.
 
@@ -190,10 +190,10 @@ traits.
 - **Deploy** one binary and one YAML file. The
   [deployment guide](https://spate.kainth.dev/docs/user/deployment) covers containers,
   Kubernetes and tuning.
-- **Scale out** with more replicas of the same binary. Kafka divides the
-  partitions between them. An S3 pipeline reads its work from a feed. To divide S3
-  objects between replicas, use a feed that they can share, such as an Amazon SQS
-  queue.
+- **Scale out** with more replicas of the same binary. If the source is a message
+  broker, the broker divides the partitions between them. If the source reads
+  objects from storage, it takes its work from a feed, and the replicas share that
+  feed.
   [Scaling out](https://spate.kainth.dev/docs/user/deployment/scaling-out) explains
   both.
 - **Monitor** with Prometheus metrics and with health and readiness probes.

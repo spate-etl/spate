@@ -484,7 +484,8 @@ impl SinkShardMetrics {
         }
     }
 
-    /// Count batches abandoned at the drain deadline.
+    /// Count batches that the sink gave up on, during a run or at the drain
+    /// deadline.
     pub(crate) fn abandoned(&self, n: u64) {
         self.abandoned.increment(n);
     }

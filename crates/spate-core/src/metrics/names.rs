@@ -39,28 +39,25 @@ pub const L_PARTITION: &str = "partition";
 pub const L_SHARD: &str = "shard";
 /// Sink replica label.
 pub const L_REPLICA: &str = "replica";
-/// Drop reason label (`filtered`, `skip_policy`).
+/// Reason label: why a record was dropped, or what sealed a batch.
 pub const L_REASON: &str = "reason";
-/// Outcome label (`ok`, `error`).
+/// Outcome label.
 pub const L_OUTCOME: &str = "outcome";
-/// Rebalance event label (`assign`, `revoke`).
+/// Rebalance event label.
 pub const L_EVENT: &str = "event";
 /// Error class label. [`SINK_ERRORS_TOTAL`] carries the class the connector
-/// assigned (`retryable`, `record_level`, `fatal`); [`OPERATOR_ERRORS_TOTAL`]
-/// carries what the stage did with the error (`record_level`, `fatal`);
-/// [`SOURCE_ERRORS_TOTAL`] carries the class the source assigned
-/// (`retryable`, `record_level`, `fatal`); [`FEED_ERRORS_TOTAL`] carries the
-/// feed's error kind (`gone`, `refused`, `retryable`, `fatal`).
+/// assigned, and [`SOURCE_ERRORS_TOTAL`] the class the source assigned.
+/// [`OPERATOR_ERRORS_TOTAL`] carries what the stage did with the error, and
+/// [`FEED_ERRORS_TOTAL`] the feed's error kind.
 pub const L_ERROR_TYPE: &str = "error_type";
 /// Queue edge label (`<upstream>-><downstream>`).
 pub const L_QUEUE: &str = "queue";
-/// Pipeline state label (`starting`, `running`, `draining`, `failed`).
+/// Pipeline state label.
 pub const L_STATE: &str = "state";
 /// Build version label on `spate_pipeline_info`.
 pub const L_VERSION: &str = "version";
-/// Call label. The feed families carry the feed's call (`receive`, `renew`,
-/// `acknowledge`, `fail`, `hand_back`, `publish`); [`SOURCE_ERRORS_TOTAL`]
-/// carries the source's (`poll`, `poll_events`).
+/// Call label. The feed families carry the feed's call, and
+/// [`SOURCE_ERRORS_TOTAL`] the source's.
 pub const L_OP: &str = "op";
 
 metric_families! {

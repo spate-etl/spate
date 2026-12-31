@@ -73,8 +73,8 @@ a metric you deliberately want *outside* the `spate_` namespace. See
   always appears because consumer lag is always published. It is the family's only
   representation, and a cardinality knob that could delete a golden signal is
   how a maximally backlogged consumer ends up reporting nothing.
-- `/metrics` carries the description of each framework metric as its `HELP` text,
-  which many dashboards show. A connector's metrics have no `HELP` text.
+- `/metrics` carries the description of each framework metric as its `HELP` text.
+  The metrics of a connector have no `HELP` text.
 - Hot-path discipline: all handles are pre-registered at pipeline build time;
   counters are incremented at **batch** boundaries; per-record duration
   histograms are observed per batch (duration ÷ n reported as batch means),

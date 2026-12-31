@@ -317,6 +317,10 @@ fn row(
         Some(None) => match word.as_str() {
             "bool" => "`false`".to_owned(),
             "string map" => "`{}`".to_owned(),
+            // Zero is not a value of a `NonZero` type, which has no `Default`.
+            "integer" if ident(&ty).is_some_and(|name| name.starts_with("NonZero")) => {
+                return Err(unread("a default of a `NonZero` type"));
+            }
             "integer" => "`0`".to_owned(),
             _ => match default_word(&ty, source)? {
                 Some(value) => format!("`{value}`"),
@@ -364,7 +368,7 @@ fn type_word(ty: &Type, with: Option<&str>, source: &Source<'_>) -> Result<Strin
         ("String" | "Secret", ..) => "string",
         ("char", ..) => "char",
         ("bool", ..) => "bool",
-        ("usize" | "u32" | "u64" | "i64", ..) => "integer",
+        ("usize" | "u32" | "u64" | "i64" | "NonZeroUsize" | "NonZeroU32", ..) => "integer",
         ("f64", ..) => "float",
         ("ByteSize", ..) => "bytes",
         ("BTreeMap", _, ["String", "String" | "Secret"]) => "string map",
@@ -1449,6 +1453,33 @@ mod tests {
     }
 
     #[test]
+    fn a_non_zero_integer_renders_and_takes_no_zero_default() {
+        for ty in ["NonZeroUsize", "NonZeroU32"] {
+            assert_eq!(
+                rows(&format!("/// A.\na: {ty},\n/// B.\nb: Option<{ty}>,"), ""),
+                "| `a` | integer | `required` | A. |\n| `b` | integer | `none` | B. |\n",
+                "{ty}"
+            );
+            assert_eq!(
+                demo(
+                    &format!(
+                        "/// A.
+#[serde(default)]
+a: {ty},"
+                    ),
+                    ""
+                ),
+                Err(
+                    "Demo::a: a default of a `NonZero` type is not read; extend \
+                     xtask/src/commands/option_docs.rs"
+                        .to_owned()
+                ),
+                "{ty}"
+            );
+        }
+    }
+
+    #[test]
     fn a_default_function_that_makes_an_empty_list_renders_brackets() {
         assert_eq!(
             rows(
@@ -2356,6 +2387,7 @@ mod tests {
             "ClickHouseStoreConfig",
             "CsvFormatConfig",
             "DatagenSourceConfig",
+            "FeedKeys",
             "InflightSection",
             "JsonFormatConfig",
             "KafkaFeedConfig",

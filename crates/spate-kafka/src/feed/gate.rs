@@ -70,7 +70,7 @@ pub(crate) const GATE_STEP: Duration = Duration::from_secs(1);
 /// A test gate's bound on each watermark request, far past
 /// [`HANG`](spate_test::HANG). A reply held past `HANG` then fails the
 /// test's wait while the read still waits, and never ends with it.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub(crate) const REQUEST_OUT_OF_REACH: Duration = Duration::from_hours(1);
 
 /// A test's [`Gate::pass`] on a thread of its own. Dropping it never waits
@@ -310,7 +310,7 @@ impl Gate {
     /// The gate with `bound` on each watermark request, for a test of what a
     /// pass does when a read reaches it. Call it after
     /// [`with_step`](Self::with_step), which sets its own bound.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn with_request_bound(mut self, bound: Duration) -> Gate {
         self.request = bound;
         self

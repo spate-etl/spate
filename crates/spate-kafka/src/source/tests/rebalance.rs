@@ -720,78 +720,52 @@ fn first_offset_past_errors(source: &mut KafkaSource, lane: &mut KafkaLane) -> i
 }
 
 /// A partition assigned twice before the client has its metadata is
-/// read through its lane. The mock answers the topic's metadata with an
-/// error until the second assignment, so the client knows no partition
-/// of it before then.
+/// read through its lane. In the first case the client knows no partition
+/// of the topic: the mock answers the topic's metadata with an error until
+/// the second assignment. In the second case the client knows the topic with
+/// one partition, and the assigned partition was added since.
 #[test]
 fn a_reassigned_partition_without_metadata_reaches_its_lane() {
     use rdkafka::types::RDKafkaRespErr;
-    let cluster = MockKafka::new();
-    cluster.refuse_joins();
-    cluster.create_topic("orders", 2, 1).expect("create topic");
-    cluster
-        .topic_error(
-            "orders",
-            RDKafkaRespErr::RD_KAFKA_RESP_ERR_LEADER_NOT_AVAILABLE,
-        )
-        .expect("topic error");
-    let store = KafkaStoreConfig::new(cluster.bootstrap_servers());
-    let (mut source, clock) = opened_unassigned_over(test_config(), store, 2);
-    leave_the_group(&source);
-    let mut lane = reassigned(&mut source, &clock, 1);
-    cluster
-        .topic_error("orders", RDKafkaRespErr::RD_KAFKA_RESP_ERR_NO_ERROR)
-        .expect("clear the topic error");
-    produce_to(cluster.bootstrap_servers(), "orders", 1);
-    assert_eq!(first_offset_past_errors(&mut source, &mut lane), 0);
-}
-
-/// A partition added to a topic the client already knows, and assigned
-/// twice before the client has metadata for it, is read through its
-/// lane. The mock cannot add a partition to a topic.
-#[test]
-#[ignore = "requires Docker"]
-fn real_broker_an_added_partition_reaches_its_lane_after_a_reassign() {
-    use crate::testutil::raw::{Raw as _, raw_config};
-    use rdkafka::admin::{AdminClient, AdminOptions, NewPartitions, NewTopic, TopicReplication};
-    use rdkafka::client::DefaultClientContext;
-    use spate_test_support::{KafkaBroker, SingleBroker, create_topics};
-    let kafka = SingleBroker::start(KafkaBroker::selected()).expect("broker");
-    let brokers = kafka.bootstrap().to_owned();
-    let topic = NewTopic::new("orders", 1, TopicReplication::Fixed(1));
-    create_topics(&brokers, &[topic], HANG).unwrap_or_else(|e| panic!("{e}"));
-    let (mut source, clock) =
-        opened_unassigned_over(test_config(), KafkaStoreConfig::new(&brokers), 2);
-    leave_the_group(&source);
-    for member in &source.members {
-        member
-            .consumer
-            .client()
-            .fetch_metadata(Some("orders"), HANG)
-            .expect("metadata");
-        spate_test::wait_until(HANG, "the group coordinator", || {
-            member
-                .consumer
-                .committed_offsets(from_the_start("orders"), Duration::from_secs(5))
-                .is_ok()
-        });
+    for topic_known in [false, true] {
+        let cluster = MockKafka::new();
+        cluster.refuse_joins();
+        let partitions = if topic_known { 1 } else { 2 };
+        cluster
+            .create_topic("orders", partitions, 1)
+            .expect("create topic");
+        if !topic_known {
+            cluster
+                .topic_error(
+                    "orders",
+                    RDKafkaRespErr::RD_KAFKA_RESP_ERR_LEADER_NOT_AVAILABLE,
+                )
+                .expect("topic error");
+        }
+        let store = KafkaStoreConfig::new(cluster.bootstrap_servers());
+        let (mut source, clock) = opened_unassigned_over(test_config(), store, 2);
+        leave_the_group(&source);
+        if topic_known {
+            for member in &source.members {
+                let read = member
+                    .consumer
+                    .client()
+                    .fetch_metadata(Some("orders"), HANG)
+                    .expect("metadata");
+                assert_eq!(read.topics()[0].partitions().len(), 1);
+            }
+            cluster.delete_topic("orders");
+            cluster.create_topic("orders", 2, 1).expect("create topic");
+        }
+        let mut lane = reassigned(&mut source, &clock, 1);
+        if !topic_known {
+            cluster
+                .topic_error("orders", RDKafkaRespErr::RD_KAFKA_RESP_ERR_NO_ERROR)
+                .expect("clear the topic error");
+        }
+        produce_to(cluster.bootstrap_servers(), "orders", 1);
+        assert_eq!(first_offset_past_errors(&mut source, &mut lane), 0);
     }
-    let admin: AdminClient<DefaultClientContext> = raw_config()
-        .set("bootstrap.servers", &brokers)
-        .build()
-        .expect("admin");
-    let io = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("runtime");
-    let added = io
-        .block_on(admin.create_partitions(&[NewPartitions::new("orders", 2)], &AdminOptions::new()))
-        .expect("add a partition");
-    assert!(added.iter().all(Result::is_ok), "{added:?}");
-
-    let mut lane = reassigned(&mut source, &clock, 1);
-    produce_to(&brokers, "orders", 1);
-    assert_eq!(first_offset_past_errors(&mut source, &mut lane), 0);
 }
 
 /// The hold runs from the first held assignment of a rebalance, and a

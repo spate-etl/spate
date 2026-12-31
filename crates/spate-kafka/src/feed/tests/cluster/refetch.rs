@@ -366,3 +366,67 @@ fn a_released_unit_below_the_log_start_is_not_counted_as_skipped() {
     );
     assert!(core.lock().parked.is_empty());
 }
+
+/// Pins that a refetch job finishes as skipped the parked units below
+/// the log start a ListOffsets request reads, counts them, and lets the
+/// commit pass them: on work partition 0 with records left after them,
+/// whose parked unit the job returns, and on partition 1 with none left.
+#[test]
+fn a_refetch_job_skips_parked_units_deleted_below_the_log_start() {
+    let cluster = MockKafka::new();
+    cluster.create_topic("units", 2, 1).unwrap();
+    let producer = spate_test_support::producer(&cluster.bootstrap_servers()).unwrap();
+    let deadline = SystemClock.now() + HANG;
+    for partition in 0..2 {
+        for i in 0..8 {
+            let key = format!("u{i}");
+            let record = BaseRecord::to("units")
+                .partition(partition)
+                .key(&key)
+                .payload("body");
+            spate_test_support::send(&producer, record, deadline).unwrap();
+        }
+    }
+    producer.flush(HANG).unwrap();
+    cluster.delete_records_below("units", 0, 5);
+    cluster.delete_records_below("units", 1, 8);
+    let (config, core) = gate_parts(&cluster, "refetch-deleted", SyncClock::system());
+    let core = Arc::new(core);
+    {
+        let mut st = core.lock();
+        st.tracker.assign([tp(0), tp(1)]);
+        for (partition, offsets) in [(0, &[2, 3, 6][..]), (1, &[2, 3][..])] {
+            for &offset in offsets {
+                let receipt = st.tracker.deliver(&tp(partition), offset).unwrap();
+                st.parked.park(tp(partition), offset, receipt, 0);
+            }
+        }
+        st.parked.mark_due(&BTreeSet::from([0]));
+    }
+    let mut refetch = Refetch::new(&config, Arc::clone(&core))
+        .unwrap()
+        .with_step(REFETCH_STEP);
+    let rendered = spate_test::render_metrics(|| {
+        core.attach_metrics(feed_metrics_ctx(false));
+        wait_until(HANG, "every parked unit is settled", || {
+            if let Some(job) = refetch.next_job() {
+                refetch.run_job(job);
+            }
+            core.lock().parked.is_empty()
+        });
+    });
+    let st = core.lock();
+    assert_eq!(
+        st.gating
+            .iter()
+            .map(|g| g.unit.id.as_str())
+            .collect::<Vec<_>>(),
+        ["u6"]
+    );
+    assert_eq!(st.tracker.commit_point(&tp(0)), Some(6));
+    assert_eq!(st.tracker.commit_point(&tp(1)), Some(4));
+    assert_eq!(
+        feed_metric(&rendered, "offsets_skipped_total", &[("topic", "units")]),
+        Some(4.0)
+    );
+}

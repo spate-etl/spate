@@ -86,10 +86,10 @@ INV-1 states the retention exception. Tests in
 - `attempt_writes_stuck_in_an_outage_leave_the_others_reading` shows the resend
   bound at work.
 
-A test in `crates/spate-kafka/src/feed/tests.rs`:
+A test in `crates/spate-kafka/src/feed/tests/cluster/refetch.rs`:
 
-- `a_refetch_job_skips_parked_units_deleted_below_the_log_start` runs on both
-  broker lanes and shows the log-start read that decides a skip.
+- `a_refetch_job_skips_parked_units_deleted_below_the_log_start` runs on the
+  mock cluster and shows the log-start read that decides a skip.
 
 ## More information
 

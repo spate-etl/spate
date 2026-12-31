@@ -53,7 +53,7 @@ const STEP: Duration = Duration::from_millis(10);
 
 const ATTEMPTS: &str = "units-attempts";
 
-pub(super) fn section(group: &str) -> FeedSection {
+fn section(group: &str) -> FeedSection {
     section_with(group, "")
 }
 
@@ -171,7 +171,7 @@ fn cluster_holding<'k>(keys: impl IntoIterator<Item = Option<&'k [u8]>>) -> Mock
 
 /// The feed's parts for `group` on a two-partition attempt topic, with
 /// the consumer subscribed and no thread started.
-pub(super) fn parts_for(brokers: &str, group: &str) -> (Trusted, Arc<Core>, Producer, Driver) {
+fn parts_for(brokers: &str, group: &str) -> (Trusted, Arc<Core>, Producer, Driver) {
     parts_on(brokers, group, SyncClock::system())
 }
 
@@ -277,7 +277,7 @@ pub(super) fn admission(
 
 impl Admission {
     /// Stop the feed as dropping it does, and join both threads.
-    pub(super) fn stop(mut self) {
+    fn stop(mut self) {
         self.join();
     }
 
@@ -319,7 +319,7 @@ impl Drop for Admission {
 }
 
 /// Poll and serve rebalances until `done` holds.
-pub(super) fn drive(d: &mut Driver, what: &str, mut done: impl FnMut(&Driver) -> bool) {
+fn drive(d: &mut Driver, what: &str, mut done: impl FnMut(&Driver) -> bool) {
     wait_until(HANG, what, || {
         d.poll();
         d.serve_intents();
@@ -338,19 +338,19 @@ fn drive_until_paused(d: &mut Driver, what: &str) {
     });
 }
 
-pub(super) fn owns(d: &Driver) -> usize {
+fn owns(d: &Driver) -> usize {
     d.core.lock().tracker.owned().count()
 }
 
 /// Acknowledge the oldest buffered unit.
-pub(super) fn acknowledge_first(d: &Driver) {
+fn acknowledge_first(d: &Driver) {
     let mut st = d.core.lock();
     let ready = st.ready.pop_front().expect("a buffered unit");
     assert!(st.tracker.acknowledge(ready.receipt));
 }
 
 /// The offset `group` has committed for the work topic's partition.
-pub(super) fn committed(brokers: &str, group: &str) -> Option<i64> {
+fn committed(brokers: &str, group: &str) -> Option<i64> {
     let offsets =
         spate_test_support::committed_offsets(&in_group(brokers, group), "units", 1, HANG)
             .unwrap_or_else(|e| panic!("{e}"));

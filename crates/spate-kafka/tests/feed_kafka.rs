@@ -1,7 +1,8 @@
 //! The Kafka feed against a real broker, for what the MockCluster does not
 //! model: a member that dies is evicted at the session timeout, where the
 //! mock evicts an unpolled member on a timer of its own, a topic's
-//! configuration, which the mock does not describe, a confirmed write's
+//! configuration, which the mock does not describe, a rebalance held open,
+//! which the mock refuses every commit during, a confirmed write's
 //! place below the high watermark, and another writer's transaction, whose
 //! last stable offset and aborted ranges the mock does not model.
 //!
@@ -35,12 +36,12 @@ use spate_test_support::{ChildTest, KafkaBroker, SingleBroker};
 use std::path::PathBuf;
 use std::time::Duration;
 use support::feed::{
-    ATTEMPT, ATTEMPT_PARTITIONS, BoundedJob, DEAD, HeldUnit, ON_BROKER, RETRY, WORK, Worker,
-    assert_stalled, bounded_section, committed, committed_once, create_topics, direct_with, exists,
-    feed_yaml, group_stable, high_watermark, high_watermark_once, hold_for, hold_open,
-    launch_bounded, launch_source, launch_stopping, launch_with, list_once, open_transaction_with,
-    produce_raw, produce_with_headers, publish, publisher_on, read_attempts, read_depth,
-    run_to_exit,
+    ATTEMPT, ATTEMPT_PARTITIONS, BoundedJob, DEAD, FeedClock, HeldUnit, ON_BROKER, RETRY, WORK,
+    Worker, assert_stalled, bounded_section, committed, committed_once, create_topics, direct_on,
+    direct_with, exists, feed_yaml, group_stable, high_watermark, high_watermark_once, hold_for,
+    hold_open, launch_bounded, launch_source, launch_stopping, launch_with, list_once,
+    open_transaction_with, produce_raw, produce_with_headers, publish, publisher_on, read_attempts,
+    read_depth, run_to_exit,
 };
 use support::{
     TRANSACTION_TIMEOUT, Transaction, delete_records_below, log_end, log_end_once,
@@ -905,6 +906,48 @@ fn on_transactional_broker(body: impl FnOnce(&str)) {
 /// A bounded job on `brokers`, its lister run.
 fn listed(brokers: &str, tag: &str, extra: &str) -> BoundedJob {
     BoundedJob::listed(brokers, tag, extra, publisher_on)
+}
+
+/// Pins that a revocation commits before it unassigns. Worker A acknowledges
+/// every unit it takes and runs no periodic commit, because its clock is
+/// frozen. Worker B joins, and once the group is stable with both it has
+/// committed past every unit A acknowledged.
+#[test]
+#[ignore = "requires Docker"]
+fn a_revocation_commits_before_it_unassigns() {
+    let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
+    let brokers = kafka.bootstrap().to_owned();
+    create_topics(&brokers);
+    let group = spate_test::unique_name("revoke-order");
+    let section = feed_yaml(&brokers, &group, "", "");
+    let a = direct_on(&FeedClock::frozen(), &section);
+    let units = 5;
+    for i in 0..units {
+        publish(&a.feed, Unit::new(format!("u{i}"), b"body".to_vec()));
+    }
+    for _ in 0..units {
+        let taken = a.take("a unit");
+        a.feed.acknowledge(taken.receipt).unwrap();
+    }
+    let attempts = read_attempts(&brokers, ATTEMPT_PARTITIONS, 2 * units);
+    let finished = attempts
+        .iter()
+        .filter(|(.., count)| count.is_none())
+        .count();
+    assert_eq!(finished, units);
+    // An acknowledged unit is finished once its tombstone's delivery report is
+    // served. This publish is confirmed by a later report, so A has finished
+    // the units above once it returns.
+    publish(&a.feed, Unit::new("held", b"body".to_vec()));
+    assert_eq!(committed(&brokers, &group, WORK), None);
+
+    let _b = direct_on(&FeedClock::frozen(), &section);
+    group_stable(&brokers, &group, 2);
+    assert_eq!(
+        committed(&brokers, &group, WORK),
+        Some(i64::try_from(units).unwrap()),
+        "the revocation did not commit what A finished"
+    );
 }
 
 /// Stage a unit under `tag` without publishing it, for a transaction to hold.

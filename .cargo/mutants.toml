@@ -22,6 +22,7 @@ exclude_globs = [
     "crates/spate-core/src/bench_seams.rs",
     "crates/spate-csv/src/fuzz_seams.rs",
     "crates/spate-kafka/src/bench_seams.rs",
+    "crates/spate-kafka/src/feed/seams.rs",
     "crates/spate-object-store/src/source/bench_seams.rs",
     "crates/spate-object-store/src/source/fuzz_seams.rs",
 ]

@@ -108,6 +108,9 @@ mod testutil;
 
 pub use config::KafkaSourceConfig;
 pub use feed::config::KafkaFeedConfig;
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub use feed::seams as feed_seams;
 pub use feed::{KafkaFeed, KafkaFeedPublisher};
 pub use lane::{KafkaBatch, KafkaLane};
 pub use sink::{

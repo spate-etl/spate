@@ -1,6 +1,4 @@
-//! The feed's topics as the container tests create them. The library's tests
-//! include this file too, since they cannot reach the rest of the support
-//! module.
+//! The feed's topics as the tests create them.
 
 use rdkafka::admin::{NewTopic, TopicReplication};
 

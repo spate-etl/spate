@@ -22,6 +22,7 @@ use spate_core::pipeline::ExitState;
 use spate_core::task::spawn_thread;
 use spate_test::{HANG, WriteOutcome, wait_for_value, wait_until};
 use spate_test_s3_feed::{data_dir, recs, sorted, stage, written};
+use std::collections::BTreeSet;
 use std::sync::mpsc;
 use std::time::Duration;
 use support::feed::{
@@ -33,7 +34,8 @@ use support::feed::{
     run_to_exit,
 };
 use support::{
-    Marker, MockKafka, RawBatch, corrupt_batch, produce_batch, try_produce_batch, write_marker,
+    Marker, MockKafka, RawBatch, corrupt_batch, produce_batch, produce_payload, try_produce_batch,
+    write_marker,
 };
 
 /// A cluster of `brokers` with the work, retry and dead-letter topics, one
@@ -1496,6 +1498,36 @@ fn a_message_with_no_unit_ends_a_bounded_job_stalled() {
 /// A bounded job on the mock, its lister run.
 fn listed(brokers: &str, tag: &str) -> BoundedJob {
     BoundedJob::listed(brokers, tag, "", publisher_on_mock)
+}
+
+/// Pins that the gate admits the units of an attempt partition that holds no
+/// records: one partition never written, whose watermarks are both 0, and one
+/// whose records were all deleted, whose watermarks are both 3. The feed's
+/// clock is frozen, so the gate writes no fence that could admit them.
+#[test]
+fn a_gate_pass_admits_on_an_empty_or_emptied_attempt_partition() {
+    let cluster = cluster(1);
+    let brokers = cluster.bootstrap_servers();
+    for _ in 0..3 {
+        produce_payload(&brokers, ATTEMPT, 1, br#"{"v":1,"attempts":1}"#);
+    }
+    cluster.delete_records_below(ATTEMPT, 1, 3);
+    let group = spate_test::unique_name("emptied");
+    let feed = direct_on(&FeedClock::frozen(), &feed_yaml(&brokers, &group, "", ""));
+    // A unit's work offset decides its attempt partition. The first eight
+    // offsets reach both.
+    let units = 8;
+    for i in 0..units {
+        publish(&feed.feed, Unit::new(format!("u{i}"), b"body".to_vec()));
+    }
+    for _ in 0..units {
+        feed.take("a unit admitted with no fence");
+    }
+    let reached: BTreeSet<i32> = read_attempts(&brokers, ATTEMPT_PARTITIONS, units)
+        .into_iter()
+        .map(|(partition, ..)| partition)
+        .collect();
+    assert_eq!(reached, BTreeSet::from([0, 1]));
 }
 
 /// A transaction marker at the end of each attempt partition leaves the gate

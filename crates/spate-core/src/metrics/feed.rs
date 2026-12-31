@@ -213,6 +213,7 @@ impl FeedMetrics {
 }
 
 #[cfg(all(test, not(loom)))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

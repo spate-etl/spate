@@ -725,6 +725,7 @@ impl<F: RecFamily, R: ShardRouter> RecordRouter<F> for R {
 }
 
 #[cfg(all(test, not(loom)))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

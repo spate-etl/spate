@@ -523,6 +523,7 @@ struct Carried {
 }
 
 #[cfg(all(test, not(loom)))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -980,6 +981,7 @@ mod tests {
 }
 
 #[cfg(all(test, not(loom)))]
+#[cfg(test)]
 mod proptests {
     use super::*;
     use proptest::prelude::*;

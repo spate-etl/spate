@@ -243,6 +243,7 @@ fn api_versions(ver: i16, apis: &[(i16, i16, i16)], body: &mut Vec<u8>) {
 }
 
 #[cfg(all(test, feature = "tls"))]
+#[cfg(test)]
 mod tests {
     use super::raw::{Raw as _, raw_config};
     use rdkafka::producer::{BaseProducer, DefaultProducerContext};

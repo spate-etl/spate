@@ -348,6 +348,7 @@ impl<F: RecFamily, D: Deserializer<F>> Deserializer<AttributedFamily<F>> for Wit
 }
 
 #[cfg(all(test, not(loom)))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::record::{OwnedAttributes, PartitionId};

@@ -161,6 +161,7 @@ text_label!(
 );
 
 #[cfg(all(test, not(loom)))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::metrics::labels::{Outcome, PartitionGauges};

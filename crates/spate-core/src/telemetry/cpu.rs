@@ -127,6 +127,7 @@ fn log_features(arch: &str, compiled: &[String], detected: &[String]) {
 }
 
 #[cfg(all(test, not(loom)))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

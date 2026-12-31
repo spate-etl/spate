@@ -359,6 +359,7 @@ fn token_nonce(seed: u64) -> String {
 }
 
 #[cfg(all(test, not(loom)))]
+#[cfg(test)]
 mod nonce_tests {
     use super::token_nonce;
     use crate::rng::fresh_seed;

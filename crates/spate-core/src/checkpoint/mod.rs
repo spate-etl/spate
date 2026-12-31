@@ -29,6 +29,7 @@ mod ack;
 mod checkpointer;
 mod gate;
 #[cfg(all(test, loom))]
+#[cfg(test)]
 mod loom_tests;
 mod sync;
 mod tracker;

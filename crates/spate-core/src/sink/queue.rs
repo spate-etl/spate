@@ -154,6 +154,7 @@ pub fn shard_queues(
 
 /// A one-row chunk with no acknowledgments, for tests that fill a queue.
 #[cfg(all(test, not(loom)))]
+#[cfg(test)]
 pub(crate) fn test_chunk() -> EncodedChunk {
     EncodedChunk {
         oldest_ingest: crate::clock::Clock::now(&crate::clock::SystemClock),
@@ -168,6 +169,7 @@ pub(crate) fn test_chunk() -> EncodedChunk {
 /// The rendered `spate_queue_depth` of one shard's queue; panics when none
 /// renders.
 #[cfg(all(test, not(loom)))]
+#[cfg(test)]
 pub(crate) fn queue_depth(rendered: &str, shard: usize) -> u64 {
     let queue = format!("chain->sink/shard-{shard}");
     let value = spate_test::metric_value(rendered, "spate_queue_depth", &[("queue", &queue)])
@@ -180,6 +182,7 @@ pub(crate) fn queue_depth(rendered: &str, shard: usize) -> u64 {
 }
 
 #[cfg(all(test, not(loom)))]
+#[cfg(test)]
 mod tests {
     use super::test_chunk as chunk;
     use super::*;

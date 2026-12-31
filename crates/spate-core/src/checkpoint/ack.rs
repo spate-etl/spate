@@ -206,6 +206,7 @@ impl AckRef {
 }
 
 #[cfg(all(test, not(loom)))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -376,6 +377,7 @@ impl From<Vec<AckRef>> for AckSet {
 }
 
 #[cfg(all(test, not(loom)))]
+#[cfg(test)]
 mod ack_set_tests {
     use super::*;
 

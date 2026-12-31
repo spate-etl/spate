@@ -36,6 +36,7 @@ pub mod s3;
 #[cfg(all(feature = "s3", feature = "source"))]
 mod source;
 #[cfg(all(test, feature = "s3"))]
+#[cfg(test)]
 mod testutil;
 
 #[cfg(all(feature = "s3", feature = "source"))]

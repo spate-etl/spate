@@ -1,6 +1,6 @@
 [package]
 name = "spate"
-description = "High-performance at-least-once ETL pipeline framework with a chaining operator API, checkpoint-driven source commits, sharded asynchronous sinks, backpressure, and Prometheus metrics."
+description = "High-performance, at-least-once streaming ETL framework with a chaining operator API, checkpoint-driven source commits, sharded asynchronous sinks, backpressure, and Prometheus metrics."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

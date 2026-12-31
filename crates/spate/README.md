@@ -1,7 +1,11 @@
 # spate
 
 The front door to the [Spate](https://spate.kainth.dev/) framework: a
-high-performance, at-least-once ETL pipeline library for Rust.
+high-performance, at-least-once streaming ETL library for Rust.
+
+Spate is for teams that load millions of events a second into an analytical
+store and must keep compute costs low. A pipeline is one Rust binary, and you do
+not operate a cluster.
 
 ## Overview
 

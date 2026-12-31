@@ -129,7 +129,7 @@ the one exception, counted in a metric.
 `crates/spate-object-store/src/source/unit_reader.rs`:
 `a_unit_at_the_re_enqueue_cap_is_counted` and
 `a_412_truncation_is_counted_once_per_key`.
-`crates/spate-object-store/src/source/fetch.rs`:
+`crates/spate-object-store/src/source/fetch/tests/versions.rs`:
 `a_notification_unit_with_a_version_id_reads_that_version` and
 `a_null_or_absent_version_id_reads_by_key`.
 `crates/spate-object-store/src/source/unit.rs`:

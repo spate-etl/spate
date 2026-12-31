@@ -1,6 +1,6 @@
 use super::*;
-// `super::metrics` is the test module of that name.
 use crate::clock::tokio::{Stopwatch as IoStopwatch, SystemClock as IoSystemClock};
+// `super::metrics` is the test module of that name.
 use ::metrics;
 use std::sync::atomic::AtomicU8;
 

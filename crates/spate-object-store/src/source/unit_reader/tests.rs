@@ -390,22 +390,27 @@ fn pinned_notification(objects: &[(&str, u64)], re_enqueues: u32) -> Vec<u8> {
     serde_json::to_vec(&serde_json::json!({ "Records": records })).unwrap()
 }
 
-/// Report from the lane on `partition` that `data/<key>` was overwritten
+/// The report of the lane on `partition` that `data/<key>` was overwritten
 /// to `size` bytes.
+fn overwrite_report(partition: PartitionId, key: &str, size: u64) -> PoisonReport {
+    PoisonReport {
+        partition,
+        kind: PoisonKind::EtagDrift,
+        reason: "overwritten".into(),
+        overwrite: Some(Box::new(Overwrite {
+            key: format!("data/{key}"),
+            etag: Some("\"new\"".into()),
+            size,
+            last_modified_ms: 1_000,
+        })),
+    }
+}
+
+/// Send `reader` an [`overwrite_report`].
 fn report_overwrite(reader: &UnitReader, partition: PartitionId, key: &str, size: u64) {
     reader
         .poison_tx
-        .send(PoisonReport {
-            partition,
-            kind: PoisonKind::EtagDrift,
-            reason: "overwritten".into(),
-            overwrite: Some(Box::new(Overwrite {
-                key: format!("data/{key}"),
-                etag: Some("\"new\"".into()),
-                size,
-                last_modified_ms: 1_000,
-            })),
-        })
+        .send(overwrite_report(partition, key, size))
         .unwrap();
 }
 

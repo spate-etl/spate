@@ -419,18 +419,7 @@ fn an_overwrite_reported_during_the_sweep_is_re_enqueued() {
     let tx = reader.poison_tx.clone();
     let tracker = Arc::clone(&reader.lanes[&py].tracker);
     *feed.during_fail.lock().unwrap() = Some(Box::new(move || {
-        tx.send(PoisonReport {
-            partition: PartitionId(py.0),
-            kind: PoisonKind::EtagDrift,
-            reason: "overwritten".into(),
-            overwrite: Some(Box::new(Overwrite {
-                key: "data/y.ndjson".into(),
-                etag: Some("\"new\"".into()),
-                size: 20,
-                last_modified_ms: 1_000,
-            })),
-        })
-        .unwrap();
+        tx.send(overwrite_report(py, "y.ndjson", 20)).unwrap();
         tracker.set_terminal(0);
     }));
     for _ in 0..4 {

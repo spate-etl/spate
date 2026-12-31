@@ -10,10 +10,10 @@ import {setBrowserText} from '../helpers/text';
 /** The sections after the hero, in order. The benchmark's heading holds a measured figure. */
 const SECTIONS = [
   'A record counts as done once it is written',
+  /^Each core moves [\d.]+[Mk] rows a second$/,
   'Change the ends and keep the transform',
   'Connect what you already run',
   'What happens when something breaks',
-  /^Each core moves [\d.]+[Mk] rows a second$/,
   'Check these before you start',
   'How it was built and measured',
   'Run it on your laptop',
@@ -35,6 +35,21 @@ for (const colorMode of ['light', 'dark'] as const) {
       });
     });
   }
+}
+
+for (const colorMode of ['light', 'dark'] as const) {
+  test.describe(`section backgrounds: ${colorMode}`, () => {
+    test.use({colorMode});
+    test('no two neighboring sections share a background', async ({page}) => {
+      await gotoRoute(page, 'home', colorMode);
+      const bands = await page
+        .locator('.home-band')
+        .evaluateAll((all) => all.map((band) => ({id: band.id, background: getComputedStyle(band).backgroundColor})));
+      expect(bands).toHaveLength(SECTIONS.length);
+      const shared = bands.filter((band, i) => band.background === bands[i - 1]?.background).map((band) => band.id);
+      expect(shared).toEqual([]);
+    });
+  });
 }
 
 test.describe('without JavaScript', () => {

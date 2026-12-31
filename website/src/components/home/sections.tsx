@@ -250,7 +250,12 @@ export function Speed({rows, entrants, environments, basePath}: Field): React.JS
     <Band
       id="speed"
       title={`Each core moves ${fmt(of(ours).value, of(ours).unit)} rows a second`}
-      lead={<p>This workload reads Avro from Kafka, transforms it and writes to ClickHouse. Spate’s author ran every system.</p>}>
+      lead={
+        <>
+          <p>Built for a production workload at tens of millions of events a second.</p>
+          <p>The benchmark reads Avro from Kafka, transforms it and writes to ClickHouse. Spate’s author ran every system.</p>
+        </>
+      }>
       <ol className="home-bars">
         {order.map((r) => {
           const e = byId.get(r.entrant);
@@ -277,7 +282,7 @@ export function Speed({rows, entrants, environments, basePath}: Field): React.JS
 
 export function Before(): React.JSX.Element {
   return (
-    <Band id="before" ground="raised" small title="Check these before you start">
+    <Band id="before" small title="Check these before you start">
       <ul className="home-checks">
         <li>
           <h3>You run it</h3>
@@ -291,6 +296,10 @@ export function Before(): React.JSX.Element {
           <h3>Releases</h3>
           <p>Spate is 0.x. A minor release can contain breaking changes.</p>
         </li>
+        <li>
+          <h3>SQL and aggregation</h3>
+          <p>Spate has no SQL, materialized views or time windows. Your destination might.</p>
+        </li>
       </ul>
     </Band>
   );
@@ -301,6 +310,7 @@ export function Posts(): React.JSX.Element {
   return (
     <Band
       id="posts"
+      ground="raised"
       title="How it was built and measured"
       lead={
         <p>

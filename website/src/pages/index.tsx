@@ -13,7 +13,7 @@ import {githubUrl} from '../repoUrl';
 
 const TITLE = 'Spate: at-least-once streaming ETL framework for Rust';
 const DESCRIPTION =
-  'At-least-once streaming ETL for Rust. Transformations are ordinary functions; delivery, backpressure, checkpointing and drain belong to the framework.';
+  'At-least-once streaming ETL for Rust, for teams that load millions of events a second into an analytical store and must keep compute costs low.';
 
 export default function Home(): React.JSX.Element {
   const {siteConfig} = useDocusaurusContext();
@@ -41,10 +41,10 @@ export default function Home(): React.JSX.Element {
       </Head>
       <Hero perCore={ours?.metrics[PRIMARY].value} benchmarks={field.basePath} />
       <Delivery />
+      <Speed {...field} />
       <Swap />
       <Connect />
       <Failures />
-      <Speed {...field} />
       <Before />
       <Posts />
       <FirstRun />

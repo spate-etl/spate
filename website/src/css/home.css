@@ -118,6 +118,10 @@
   margin: 0;
 }
 
+.home-band .home-lead p + p {
+  margin-top: 0.75rem;
+}
+
 @container band (min-width: 60rem) {
   .home-head {
     grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
@@ -637,6 +641,10 @@
   gap: 1.75rem;
 }
 
+.home-checks p {
+  text-wrap: balance;
+}
+
 .home-band .home-checks h3 {
   margin: 0 0 0.375rem;
   font-size: inherit;
@@ -679,8 +687,8 @@
 
 @container band (min-width: 60rem) {
   .home-checks {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 3rem;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 2.5rem 4rem;
   }
 
   .home-posts li {

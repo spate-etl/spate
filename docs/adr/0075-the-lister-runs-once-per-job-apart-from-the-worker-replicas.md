@@ -103,13 +103,14 @@ startup WARN says so.
 
 ### Confirmation
 
-`crates/spate-object-store/src/source/lister.rs`:
+`crates/spate-object-store/src/source/lister/tests/end_marker.rs`:
 `the_end_marker_follows_every_confirmation_and_the_last_checkpoint`,
 `a_rerun_after_a_finished_run_replaces_its_marker`,
 `a_lister_run_writes_its_marker_whatever_it_publishes`,
 `the_end_marker_is_written_without_a_conditional_create`,
-`a_failed_end_marker_write_fails_the_run`,
-`an_end_marker_stored_with_its_reply_lost_fails_the_run`,
+`a_failed_end_marker_write_fails_the_run` and
+`an_end_marker_stored_with_its_reply_lost_fails_the_run`.
+`crates/spate-object-store/src/source/lister/tests/retries.rs`:
 `a_retryable_rejection_is_published_again_in_place` and
 `a_unit_rejected_past_the_retry_budget_fails_the_run`.
 `crates/spate-object-store/tests/lister.rs`:

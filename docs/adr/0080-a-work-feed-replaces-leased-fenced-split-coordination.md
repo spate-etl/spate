@@ -149,7 +149,7 @@ The solo run: `a_solo_bounded_job_ends_with_no_settling_window`,
 `a_solo_run_given_a_feed_in_code_keeps_running` in
 `crates/spate-object-store/tests/job_end.rs`, and
 `a_solo_run_publishes_the_objects_the_s3_client_cannot_address` in
-`crates/spate-object-store/src/source/lister.rs`.
+`crates/spate-object-store/src/source/lister/tests/unaddressable.rs`.
 
 The reader's wake rule: `every_lane_wakes_the_readers_park` in
 `crates/spate-object-store/src/source/unit_reader.rs`, and

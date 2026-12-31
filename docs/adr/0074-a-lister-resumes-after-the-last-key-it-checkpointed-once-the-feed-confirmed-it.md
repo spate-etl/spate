@@ -103,18 +103,21 @@ prefix from the start every run. SeaweedFS is unsupported for resume.
 
 ### Confirmation
 
-`crates/spate-object-store/src/source/lister.rs`, against `object_store`'s
-in-memory store:
+`crates/spate-object-store/src/source/lister/tests/checkpoint.rs`, against
+`object_store`'s in-memory store:
 `every_checkpoint_write_names_a_key_whose_listing_prefix_is_confirmed`,
 `a_failed_batch_entry_holds_the_checkpoint_before_its_key`,
 `a_timed_out_produce_holds_the_checkpoint`,
 `every_range_of_a_key_is_confirmed_before_it_is_checkpointed`,
 `a_zero_byte_object_is_skipped_and_never_checkpointed`,
-`a_resume_lists_after_the_checkpoint_byte_for_byte`,
+`a_resume_lists_after_the_checkpoint_byte_for_byte` and
+`a_lister_that_cannot_resume_reads_and_writes_no_checkpoint`.
+`crates/spate-object-store/src/source/lister/tests/location.rs`, against the
+same store:
 `a_lister_that_creates_the_fingerprint_lists_from_the_start`,
-`a_lost_fingerprint_create_reply_leaves_no_foreign_checkpoint`,
-`a_store_that_ignores_conditional_create_still_resumes`,
-`a_lister_that_cannot_resume_reads_and_writes_no_checkpoint` and
+`a_lost_fingerprint_create_reply_leaves_no_foreign_checkpoint` and
+`a_store_that_ignores_conditional_create_still_resumes`.
+`crates/spate-object-store/src/source/lister/tests/unaddressable.rs`:
 `an_unaddressable_key_with_bytes_is_published_and_never_checkpointed`.
 `crates/spate-object-store/src/s3/tests.rs`:
 `only_an_s3_client_without_s3_express_resumes`.

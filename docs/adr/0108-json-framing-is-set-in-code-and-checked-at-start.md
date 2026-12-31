@@ -76,8 +76,8 @@ rejected because a closure that omits it runs without any error.
 ### Confirmation
 
 `a_chain_that_refuses_the_source_framing_stops_the_start` in
-`crates/spate-core/src/pipeline/tests.rs` fails when `run` does not stop on a
-refusal. `a_per_record_source_is_refused_unless_framing_is_single` in
+`crates/spate-core/src/pipeline/tests/start.rs` fails when `run` does not stop
+on a refusal. `a_per_record_source_is_refused_unless_framing_is_single` in
 `crates/spate-json/src/deser.rs` checks each framing against each contract on
 both JSON deserializers.
 `array_framing_under_a_line_framed_s3_source_refuses_to_start` in

@@ -70,7 +70,7 @@ each ends `Failed`, which reports every unit, including those the sink wrote.
 
 INV-1: a unit failed back is never acknowledged, since its watermark cannot
 pass the failed batch, and a dead letter counts as unacknowledged.
-`crates/spate-core/src/pipeline/tests.rs`:
+`crates/spate-core/src/pipeline/tests/stalls.rs`:
 `each_tick_names_the_stalled_partition_to_the_source` and
 `revoking_a_stalled_partition_ends_its_stall`.
 `crates/spate-object-store/src/source/unit_reader.rs`:

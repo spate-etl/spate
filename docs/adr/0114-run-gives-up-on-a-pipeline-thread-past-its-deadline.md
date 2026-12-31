@@ -105,12 +105,13 @@ fail a run whose thread is late only by a lane drop.
 
 ### Confirmation
 
-The tests in `crates/spate-core/src/pipeline/tests.rs`:
+The tests in `crates/spate-core/src/pipeline/tests/giving_up.rs`:
 `a_thread_that_never_stops_does_not_hold_run`,
 `a_thread_that_stops_within_the_grace_is_joined`,
-`a_controller_panic_does_not_wait_on_a_thread_that_never_stops`,
-`a_controller_panic_joins_a_thread_that_stops_within_the_grace` and
-`a_driver_panic_outside_the_batch_guard_fails_the_run`, and
+`a_controller_panic_does_not_wait_on_a_thread_that_never_stops` and
+`a_controller_panic_joins_a_thread_that_stops_within_the_grace`.
+`a_driver_panic_outside_the_batch_guard_fails_the_run` is in
+`crates/spate-core/src/pipeline/tests/panics.rs`, and
 `the_driver_joins_end_500_ms_past_the_drivers_deadline` in
 `crates/spate-core/src/pipeline/runtime.rs`. The wait is
 `ThreadHandle::join_by`, tested in `crates/spate-core/src/task.rs`.

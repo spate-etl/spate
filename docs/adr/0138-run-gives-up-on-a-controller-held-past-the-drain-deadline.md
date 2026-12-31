@@ -99,7 +99,7 @@ exits.
 
 ### Confirmation
 
-The tests in `crates/spate-core/src/pipeline/tests.rs`:
+The tests in `crates/spate-core/src/pipeline/tests/giving_up.rs`:
 `a_final_flush_that_never_returns_does_not_hold_run`,
 `a_final_commit_that_never_returns_can_still_land`,
 `a_poll_that_never_returns_does_not_hold_a_stop`,

@@ -156,8 +156,8 @@ The reader's wake rule: `every_lane_wakes_the_readers_park` in
 `end_of_input_wakes_the_control_plane` and `poison_wakes_the_control_plane` in
 `crates/spate-object-store/src/source/lane.rs`.
 `the_runtime_closes_its_feed_after_the_final_commit` in
-`crates/spate-core/src/pipeline/tests.rs` pins the order of the final commit and
-the feed's close.
+`crates/spate-core/src/pipeline/tests/stop.rs` pins the order of the final
+commit and the feed's close.
 
 SQS accepts a stale receipt handle, so the backend treats a successful
 `DeleteMessage` as no evidence of a held lease, and no test depends on

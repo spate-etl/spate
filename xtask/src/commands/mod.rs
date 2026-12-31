@@ -3,6 +3,7 @@
 
 mod bench;
 mod deny;
+mod doc_tables;
 mod docs;
 mod example_image;
 mod fuzz;

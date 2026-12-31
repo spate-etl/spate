@@ -21,7 +21,7 @@ use syn::{
     Visibility,
 };
 
-use super::option_docs::{at, description, files, generic, ident, imports, write};
+use super::doc_tables::{self, at, description, files, generic, ident, imports, write};
 use crate::checks::read;
 use crate::run::{Error, Outcome};
 
@@ -276,7 +276,7 @@ fn arms(body: &[Stmt]) -> Option<Vec<String>> {
 
 /// The error for a form that no declaration has used.
 fn unread(what: &str) -> String {
-    format!("{what} is not read; extend xtask/src/commands/metric_docs.rs")
+    doc_tables::unread(what, "xtask/src/commands/metric_docs.rs")
 }
 
 /// The body of `text_label!`.

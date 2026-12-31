@@ -431,7 +431,7 @@ the 30-second window and the wake. `crates/spate-core/src/sink/pool_tests.rs`:
 `a_sink_whose_writes_hang_shuts_down_by_its_deadline_with_readiness_running`.
 `crates/spate-core/src/metrics/mod.rs`:
 `a_sink_check_gauge_starts_at_zero_and_has_one_owner` (INV-10).
-`crates/spate-core/src/pipeline/builder.rs`:
+`crates/spate-core/src/pipeline/builder/tests/sink_metrics.rs`:
 `only_a_checked_sink_publishes_its_check_gauge`.
 
 `crates/spate-kafka/src/sink/context.rs`:

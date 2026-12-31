@@ -69,8 +69,8 @@ cluster, which is a different system from the registry the format reaches.
 `an_undeclared_store_fails_at_the_section_store_key` in
 `crates/spate-core/src/config/mod.rs`, and
 `a_claimed_encoder_block_carries_its_store` in
-`crates/spate-core/src/pipeline/builder.rs`. Whether a format reads or refuses
-the store is checked by review, under the store rule in
+`crates/spate-core/src/pipeline/builder/tests/claims.rs`. Whether a format
+reads or refuses the store is checked by review, under the store rule in
 [the connector crate guide](../developer/06-connector-crate.md).
 
 ## More information

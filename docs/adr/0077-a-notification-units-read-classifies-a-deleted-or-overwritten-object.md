@@ -126,7 +126,7 @@ the one exception, counted in a metric.
 `a_412_notification_unit_is_acknowledged_without_dead_lettering`,
 `a_unit_at_the_re_enqueue_cap_412s_and_is_acknowledged` and
 `a_head_after_a_412_classifies_404_and_403_as_the_read_does`.
-`crates/spate-object-store/src/source/unit_reader.rs`:
+`crates/spate-object-store/src/source/unit_reader/tests/overwrites.rs`:
 `a_unit_at_the_re_enqueue_cap_is_counted` and
 `a_412_truncation_is_counted_once_per_key`.
 `crates/spate-object-store/src/source/fetch/tests/versions.rs`:

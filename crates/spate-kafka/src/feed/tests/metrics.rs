@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::client::Hooks as _;
+use crate::feed::consumer::retire_below_log_start;
 use spate_test::render_metrics;
 
 /// A `Core` whose clients would emit statistics every `interval`.
@@ -109,8 +110,8 @@ fn offsets_below_the_log_start_are_logged_and_counted() {
     let rendered = render_metrics(|| {
         core.attach_metrics(feed_metrics_ctx(false));
         lines = spate_test::capture_logs(tracing::Level::WARN, || {
-            super::super::consumer::retire_below_log_start(&core);
-            super::super::consumer::retire_below_log_start(&core);
+            retire_below_log_start(&core);
+            retire_below_log_start(&core);
         });
     });
     assert_eq!(lines.len(), 1, "{lines:?}");
@@ -133,7 +134,7 @@ fn a_partition_with_no_log_start_read_is_left_alone() {
     let rendered = render_metrics(|| {
         core.attach_metrics(feed_metrics_ctx(false));
         lines = spate_test::capture_logs(tracing::Level::WARN, || {
-            super::super::consumer::retire_below_log_start(&core);
+            retire_below_log_start(&core);
         });
     });
     assert_eq!(lines, Vec::<String>::new());
@@ -571,7 +572,7 @@ fn a_publisher_registers_no_feed_families() {
     let hooks = FeedProducerHooks::new(Arc::clone(&core));
     let producer = config
         .base(false)
-        .create::<super::super::write::Producer, _>(
+        .create::<write::Producer, _>(
             &config.client(FeedRole::Producer),
             FeedProducerHooks::new(Arc::clone(&core)),
         )

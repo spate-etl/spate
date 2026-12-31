@@ -268,9 +268,10 @@ counts payloads.
 `spate_deser_batch_duration_seconds` and
 [`spate_operator_batch_duration_seconds`](#operators-spate_operator_) record the
 same time, because Spate does not time the stages of a chain apart. A batch that
-stops for backpressure or for a dependency is observed once for each try. A
-batch with no payloads is observed too. A source returns one to retire offsets
-that hold no record.
+stops for backpressure or for a dependency is tried again, and each try that
+reaches the deserializer is observed. A retry that finds the queue of the sink
+still full is not. A batch with no payloads is observed too. A source returns
+one to retire offsets that hold no record.
 
 ## Operators (`spate_operator_*`)
 

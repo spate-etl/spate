@@ -2,8 +2,8 @@
 //! [`KafkaFeed`](crate::KafkaFeed) cannot show what a test checks.
 //!
 //! The seams follow the rules of this crate's `bench_seams` module: behind the
-//! off-by-default `testing` feature and `#[doc(hidden)]`, and functions only,
-//! never the feed's own types.
+//! off-by-default `testing` feature and `#[doc(hidden)]`, and functions only.
+//! They take the public config types, and no private type crosses them.
 
 use super::attempt::{self, PublishId};
 use super::gate::{Gate, REQUEST_OUT_OF_REACH};

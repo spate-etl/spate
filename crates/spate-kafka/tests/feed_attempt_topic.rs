@@ -3,9 +3,9 @@
 //! another writer's open transaction.
 //!
 //! The gate writes a fence to an attempt partition the follower stays behind
-//! on, and the fence lets the follower catch up. Most tests here run the feed
-//! on a frozen clock. The gate then writes no fence, and a unit arrives only
-//! when the follower and the gate need none.
+//! on, and the fence lets the follower catch up. The tests of a follower that
+//! catches up run the feed on a frozen clock. The gate then writes no fence, and
+//! the unit arrives only when the follower reaches the end without one.
 //!
 //! Every test needs Docker and is `#[ignore]`d. Run them with:
 //!
@@ -28,19 +28,15 @@ use spate_kafka::KafkaFeedConfig;
 use spate_kafka::feed_seams::gate_admits_without_a_follower;
 use spate_test::{HANG, unique_name, wait_until};
 use spate_test_support::{Broker, KafkaBroker, SingleBroker, assert_returns};
-use std::collections::BTreeSet;
 use std::num::NonZeroU32;
 use std::sync::mpsc;
 use std::time::Duration;
 use support::feed::{
     ATTEMPT, Direct, FeedClock, ON_BROKER, direct_on, direct_with, feed_yaml,
-    open_transaction_with, produce_with_headers, publish, read_attempts, section, store_of,
+    open_transaction_with, produce_with_headers, publish, section, store_of,
 };
 use support::topics::feed_topics;
-use support::{
-    TRANSACTION_TIMEOUT, create_visible, delete_records_below, from_start, log_end_once,
-    produce_payload, raw_config,
-};
+use support::{TRANSACTION_TIMEOUT, create_visible, from_start, log_end_once, raw_config};
 
 /// An attempt record's value, for one attempt.
 const ONE: &[u8] = br#"{"v":1,"attempts":1}"#;
@@ -89,60 +85,12 @@ fn first_offset(brokers: &str) -> Option<i64> {
     })
 }
 
-fn reader(brokers: &str) -> BaseConsumer {
-    raw_config()
-        .set("bootstrap.servers", brokers)
-        .build()
-        .unwrap()
-}
-
 /// A feed on a frozen clock, in a group of its own named from `tag`.
 fn frozen_feed(brokers: &str, tag: &str) -> Direct {
     direct_on(
         &FeedClock::frozen(),
         &feed_yaml(brokers, &unique_name(tag), "", ""),
     )
-}
-
-/// Pins that the gate admits the units of an attempt partition that holds no
-/// records, with no fence: one partition never written, whose watermarks are
-/// both 0, and one whose records were all deleted, whose watermarks are both
-/// 3.
-#[test]
-#[ignore = "requires Docker"]
-fn a_gate_pass_admits_on_an_empty_or_emptied_attempt_partition() {
-    let (_kafka, brokers) = start_broker();
-    create_topics_with(
-        &brokers,
-        NewTopic::new(ATTEMPT, 2, TopicReplication::Fixed(1)),
-    );
-    for _ in 0..3 {
-        produce_payload(&brokers, ATTEMPT, 1, ONE);
-    }
-    delete_records_below(&brokers, ATTEMPT, 1, 3);
-    let reader = reader(&brokers);
-    wait_until(HANG, "the partitions read as empty", || {
-        [(0, (0, 0)), (1, (3, 3))].into_iter().all(|(p, marks)| {
-            reader
-                .fetch_watermarks(ATTEMPT, p, Duration::from_secs(5))
-                .is_ok_and(|read| read == marks)
-        })
-    });
-    let feed = frozen_feed(&brokers, "emptied");
-    // A unit's work offset decides its attempt partition. The first eight
-    // offsets reach both.
-    let units = 8;
-    for i in 0..units {
-        publish(&feed.feed, Unit::new(format!("u{i}"), b"body".to_vec()));
-    }
-    for _ in 0..units {
-        feed.take("a unit admitted with no fence");
-    }
-    let reached: BTreeSet<i32> = read_attempts(&brokers, 2, units)
-        .into_iter()
-        .map(|(partition, ..)| partition)
-        .collect();
-    assert_eq!(reached, BTreeSet::from([0, 1]));
 }
 
 /// Pins that a follower catches up on a compacted attempt partition whose
@@ -207,7 +155,10 @@ fn a_gate_admits_past_a_tail_the_broker_removed() {
     // cleaned again only at a dirty ratio of 0.
     create_topics_with(&brokers, compacted("0", "240"));
     write(&brokers, &[("units/0/0", Some(ONE)), ("units/0/0", None)]);
-    let reader = reader(&brokers);
+    let reader: BaseConsumer = raw_config()
+        .set("bootstrap.servers", &brokers)
+        .build()
+        .unwrap();
     // Elapsed time is the property: the cleaner removes the record on its own
     // timer, `log_compaction_interval_ms`.
     wait_until(

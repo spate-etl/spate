@@ -3240,7 +3240,7 @@ mod accept_bounds {
     /// group forms. No test here needs a group: the start commit's test sets
     /// its generation by hand, and a flush's consumers hold no assignment, so
     /// each answers `NoOffset` before any request.
-    fn mock() -> MockKafka {
+    fn mock_without_a_group() -> MockKafka {
         let cluster = MockKafka::new();
         let partitions = i32::try_from(CONSUMERS).expect("partitions");
         cluster
@@ -3298,7 +3298,7 @@ mod accept_bounds {
     fn the_end_read_and_the_seek_get_what_the_lookup_left() {
         let secs = Duration::from_secs;
         for (listing_cost, seek) in [(secs(0), Some(secs(6))), (secs(6), None)] {
-            let cluster = mock();
+            let cluster = mock_without_a_group();
             produce_orders(&cluster, 5);
             let (mut source, _clock, recorded) =
                 recording(&cluster, "earliest", 1, move |call| match call {
@@ -3338,7 +3338,7 @@ mod accept_bounds {
     /// since the end cannot change its start.
     #[test]
     fn the_error_policy_seeks_with_no_end_read() {
-        let cluster = mock();
+        let cluster = mock_without_a_group();
         produce_orders(&cluster, 5);
         let (mut source, _clock, recorded) = recording(&cluster, "error", 1, |_| Duration::ZERO);
         commit_orders(&cluster, &source.config.group_id, 2);
@@ -3366,7 +3366,7 @@ mod accept_bounds {
         use rdkafka::types::{RDKafkaApiKey, RDKafkaRespErr};
         let secs = Duration::from_secs;
         for (lookup_cost, refused) in [(secs(10), false), (secs(0), true)] {
-            let cluster = mock();
+            let cluster = mock_without_a_group();
             produce_orders(&cluster, 5);
             let (mut source, _clock, recorded) =
                 recording(&cluster, "latest", 1, move |call| match call {
@@ -3455,7 +3455,7 @@ mod accept_bounds {
     /// whatever the consumer count.
     #[test]
     fn the_lookups_of_one_accept_share_one_bound() {
-        let cluster = mock();
+        let cluster = mock_without_a_group();
         let (mut source, _clock, recorded) =
             recording(&cluster, "earliest", CONSUMERS, |_| Duration::from_secs(4));
         let starts = source
@@ -3488,7 +3488,7 @@ mod accept_bounds {
     /// member for not polling. Regression for #1529.
     #[test]
     fn the_lookup_bound_follows_a_short_poll_interval() {
-        let cluster = mock();
+        let cluster = mock_without_a_group();
         let short = [
             ("max.poll.interval.ms", "8000"),
             ("session.timeout.ms", "6000"),
@@ -3532,7 +3532,7 @@ mod accept_bounds {
     fn the_listing_gets_what_the_lookup_left() {
         let secs = Duration::from_secs;
         for (spent, listing) in [(7, Some(3)), (10, None)] {
-            let cluster = mock();
+            let cluster = mock_without_a_group();
             let (mut source, _clock, recorded) =
                 recording(&cluster, "latest", 1, move |call| match call {
                     BrokerCall::Lookup { .. } => secs(spent),
@@ -3574,7 +3574,7 @@ mod accept_bounds {
         // Sixteen of these leave every wait a budget, so none goes unanswered
         // and holds the consumers' close.
         const WAIT: Duration = Duration::from_millis(500);
-        let cluster = mock();
+        let cluster = mock_without_a_group();
         cluster.request_errors(
             RDKafkaApiKey::OffsetCommit,
             &[RDKafkaRespErr::RD_KAFKA_RESP_ERR_UNKNOWN; CONSUMERS],
@@ -3622,7 +3622,7 @@ mod accept_bounds {
     fn a_flush_sends_every_commit_before_the_first_wait() {
         const SEND: Duration = Duration::from_millis(100);
         const WAIT: Duration = Duration::from_millis(500);
-        let cluster = mock();
+        let cluster = mock_without_a_group();
         let (mut source, _clock, recorded) =
             recording(&cluster, "latest", CONSUMERS, |call| match call {
                 BrokerCall::CommitSent { .. } => SEND,
@@ -3669,14 +3669,14 @@ mod queued_rebalance {
 
     type Member = Arc<BaseConsumer<SourceContext>>;
 
-    fn mock() -> MockKafka {
+    fn two_partition_mock() -> MockKafka {
         let cluster = MockKafka::new();
         cluster.create_topic("orders", 2, 1).expect("create topic");
         cluster
     }
 
     /// A source of `consumers` logging librdkafka's group protocol.
-    fn config(group: &str, consumers: usize) -> KafkaSourceConfig {
+    fn group_log_config(group: &str, consumers: usize) -> KafkaSourceConfig {
         let mut cfg = test_config();
         cfg.group_id = group.into();
         cfg.consumers = consumers;
@@ -3690,7 +3690,10 @@ mod queued_rebalance {
     /// A source opened from `cfg` on `cluster`, and its consumers, which
     /// outlive a drop of the source so a test can read them before they
     /// close.
-    fn open(cluster: &MockKafka, cfg: KafkaSourceConfig) -> (KafkaSource, Vec<Member>) {
+    fn open_with_members(
+        cluster: &MockKafka,
+        cfg: KafkaSourceConfig,
+    ) -> (KafkaSource, Vec<Member>) {
         let store = KafkaStoreConfig::new(cluster.bootstrap_servers());
         let mut source = KafkaSource::new(cfg, store).expect("the config validates");
         let cp = Checkpointer::new();
@@ -3724,15 +3727,15 @@ mod queued_rebalance {
     /// scripted failure holds the offer.
     #[test]
     fn a_member_with_no_generation_is_discarded_with_no_commit() {
-        let cluster = mock();
+        let cluster = two_partition_mock();
         cluster.request_errors(
             RDKafkaApiKey::OffsetCommit,
             &[RDKafkaRespErr::RD_KAFKA_RESP_ERR_UNKNOWN],
         );
-        let mut cfg = config("no-generation", 1);
+        let mut cfg = group_log_config("no-generation", 1);
         cfg.rdkafka
             .insert("auto.offset.reset".to_string(), "latest".to_string());
-        let (mut source, _members) = open(&cluster, cfg);
+        let (mut source, _members) = open_with_members(&cluster, cfg);
         let mut to_commit = TopicPartitionList::new();
         to_commit
             .add_partition_offset("orders", 0, Offset::Offset(0))
@@ -3762,9 +3765,9 @@ mod queued_rebalance {
     /// and once the pace comes due every consumer's lanes arrive as one set.
     #[test]
     fn a_reassign_whose_lookup_fails_is_retried_as_one_lane_set() {
-        let cluster = mock();
+        let cluster = two_partition_mock();
         cluster.hold_first_rebalance();
-        let mut cfg = config("retried-reassign", 2);
+        let mut cfg = group_log_config("retried-reassign", 2);
         cfg.rdkafka
             .insert("auto.offset.reset".to_string(), "latest".to_string());
         let store = KafkaStoreConfig::new(cluster.bootstrap_servers());
@@ -3832,10 +3835,10 @@ mod queued_rebalance {
     /// would answer it.
     #[test]
     fn a_reassign_leaves_an_unseen_revocation_unanswered() {
-        let cluster = mock();
+        let cluster = two_partition_mock();
         cluster.hold_first_rebalance();
         let group = "unseen-revocation";
-        let (mut source, members) = open(&cluster, config(group, 2));
+        let (mut source, members) = open_with_members(&cluster, group_log_config(group, 2));
         let mut lanes = Vec::new();
         wait_until(HANG, "a lane on each consumer", || {
             if let Ok(SourceEvent::LanesAssigned(new)) =
@@ -3949,12 +3952,12 @@ mod queued_rebalance {
     /// warning naming the consumer and every partition with that error.
     #[test]
     fn a_partition_whose_lookup_fails_holds_the_offer_under_latest() {
-        let cluster = mock();
+        let cluster = two_partition_mock();
         let open_on = |policy: &str| {
-            let mut cfg = config(&format!("element-{policy}"), 1);
+            let mut cfg = group_log_config(&format!("element-{policy}"), 1);
             cfg.rdkafka
                 .insert("auto.offset.reset".to_string(), policy.to_string());
-            open(&cluster, cfg).0
+            open_with_members(&cluster, cfg).0
         };
         let until = || SystemClock.now() + crate::client::COMMITTED_LOOKUP_MAX;
         let mut latest = open_on("latest");
@@ -4002,11 +4005,11 @@ mod queued_rebalance {
     /// from that commit. Regression for #1704.
     #[test]
     fn a_rebalance_error_on_a_never_committed_partition_loses_no_record() {
-        let cluster = mock();
-        let mut cfg = config("error-start", 1);
+        let cluster = two_partition_mock();
+        let mut cfg = group_log_config("error-start", 1);
         cfg.rdkafka
             .insert("auto.offset.reset".to_string(), "latest".to_string());
-        let (mut source, members) = open(&cluster, cfg);
+        let (mut source, members) = open_with_members(&cluster, cfg);
         let lanes = live_lanes(&mut source);
         drop(lanes);
         push_intent_to(
@@ -4087,15 +4090,15 @@ mod queued_rebalance {
             ("drop-queued-assign", 2, None),
             ("drop-queued-assign-static", 1, Some("worker-a")),
         ] {
-            let cluster = mock();
+            let cluster = two_partition_mock();
             if consumers > 1 {
                 cluster.hold_first_rebalance();
             }
-            let mut cfg = config(group, consumers);
+            let mut cfg = group_log_config(group, consumers);
             if let Some(id) = static_id {
                 cfg.rdkafka.insert("group.instance.id".into(), id.into());
             }
-            let (source, members) = open(&cluster, cfg);
+            let (source, members) = open_with_members(&cluster, cfg);
             for consumer in &members {
                 stop_at(consumer, ASSIGN_STOP);
             }
@@ -4126,8 +4129,9 @@ mod queued_rebalance {
     /// which one poll does not.
     #[test]
     fn serving_a_consumer_reaches_a_rebalance_behind_its_log_lines() {
-        let cluster = mock();
-        let (source, members) = open(&cluster, config("drop-queued-serve", 1));
+        let cluster = two_partition_mock();
+        let (source, members) =
+            open_with_members(&cluster, group_log_config("drop-queued-serve", 1));
         stop_at(&members[0], ASSIGN_STOP);
         crate::client::serve_passes(&members[0], 1, || {});
         assert_front_is_assign(&members[0]);
@@ -4142,8 +4146,9 @@ mod queued_rebalance {
     /// ahead of the rebalance and takes a poll of the first pass.
     #[test]
     fn serving_a_consumer_reaches_a_rebalance_behind_a_line_queued_during_the_serve() {
-        let cluster = mock();
-        let (source, members) = open(&cluster, config("drop-queued-line", 1));
+        let cluster = two_partition_mock();
+        let (source, members) =
+            open_with_members(&cluster, group_log_config("drop-queued-line", 1));
         stop_at(&members[0], ASSIGN_STOP);
         let mut first = true;
         crate::client::serve_passes(&members[0], crate::client::DROP_SERVE_PASSES, || {
@@ -4160,8 +4165,9 @@ mod queued_rebalance {
     /// A serve whose queue never reads empty stops after its last pass.
     #[test]
     fn a_serve_stops_after_its_last_pass() {
-        let cluster = mock();
-        let (source, members) = open(&cluster, config("drop-queued-passes", 1));
+        let cluster = two_partition_mock();
+        let (source, members) =
+            open_with_members(&cluster, group_log_config("drop-queued-passes", 1));
         stop_at(&members[0], ASSIGN_STOP);
         let passes = crate::client::DROP_SERVE_PASSES;
         let mut reads = 0;
@@ -4216,9 +4222,9 @@ mod queued_rebalance {
     /// returns.
     #[test]
     fn dropping_with_a_queued_revocation_returns() {
-        let cluster = mock();
+        let cluster = two_partition_mock();
         let group = "drop-queued-revoke";
-        let (mut source, members) = open(&cluster, config(group, 1));
+        let (mut source, members) = open_with_members(&cluster, group_log_config(group, 1));
         let lanes = live_lanes(&mut source);
         let joiner = joiner(&cluster, group);
         stop_at(&members[0], REBALANCE_STOP);
@@ -4245,8 +4251,9 @@ mod queued_rebalance {
     /// for #1683.
     #[test]
     fn dropping_with_a_queued_lost_revocation_returns() {
-        let cluster = mock();
-        let (mut source, members) = open(&cluster, config("drop-queued-lost", 1));
+        let cluster = two_partition_mock();
+        let (mut source, members) =
+            open_with_members(&cluster, group_log_config("drop-queued-lost", 1));
         let lanes = live_lanes(&mut source);
         cluster.request_errors(
             RDKafkaApiKey::Heartbeat,
@@ -4274,9 +4281,9 @@ mod queued_rebalance {
     /// that the last lane's drop closes it with the revocation completed.
     #[test]
     fn dropping_the_source_before_its_lanes_with_a_queued_revocation_completes() {
-        let cluster = mock();
+        let cluster = two_partition_mock();
         let group = "drop-queued-lanes";
-        let (mut source, mut members) = open(&cluster, config(group, 1));
+        let (mut source, mut members) = open_with_members(&cluster, group_log_config(group, 1));
         let lanes = live_lanes(&mut source);
         let joiner = joiner(&cluster, group);
         let consumer = members.pop().expect("one consumer");

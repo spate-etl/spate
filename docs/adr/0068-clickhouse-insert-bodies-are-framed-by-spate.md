@@ -135,14 +135,14 @@ size checks one at a time, and
 frame is checked. `server_decode_failures_are_fatal`,
 `a_server_side_decode_failure_is_fatal_only_when_coded` and
 `a_server_side_checksum_failure_is_retryable` (`src/writer.rs`) and
-`decompress_is_a_reserved_setting` (`src/config.rs`) pin the classification and
-the reserved setting. The block codec's oracle, round-trip, context-reuse and
-scratch tests are in `src/codec/tests.rs`. Against a real server on every
-container lane, `tests/container/frame_codec.rs` inserts coded frames under
-every compression, many blocks of very different sizes in one insert,
-incompressible rows, and empty and one-row batches; checks that a corrupted
-block fails `Fatal` with code 271; and checks that a retry after a lost
-response resends identical bytes and inserts once.
+`decompress_is_a_reserved_setting` (`src/config/tests/settings.rs`) pin the
+classification and the reserved setting. The block codec's oracle, round-trip,
+context-reuse and scratch tests are in `src/codec/tests.rs`. Against a real
+server on every container lane, `tests/container/frame_codec.rs` inserts coded
+frames under every compression, many blocks of very different sizes in one
+insert, incompressible rows, and empty and one-row batches; checks that a
+corrupted block fails `Fatal` with code 271; and checks that a retry after a
+lost response resends identical bytes and inserts once.
 
 ## Evidence
 

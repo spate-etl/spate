@@ -411,7 +411,7 @@ If an enum has its own parser, the Type column lists only the words that the par
 State any other form that it accepts in the rustdoc of the field, as `compression` does for `zstd:N` in [`config.rs`](repo:crates/spate-clickhouse/src/config.rs).
 
 The command fails on a type, a default or an attribute that it does not read.
-Add that form and its test to [`option_docs.rs`](repo:xtask/src/commands/option_docs.rs).
+Add that form and its test to the file that the error names.
 
 Write a table by hand only when it does not list the fields of a config struct, as the table of the `${VAR}` forms does.
 Never mix the two forms for one struct.

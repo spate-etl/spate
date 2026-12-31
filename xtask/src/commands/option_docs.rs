@@ -2119,8 +2119,6 @@ a: {ty},"
         );
     }
 
-    /// The name becomes a file name under the generated directory, so a path
-    /// is refused.
     fn put(root: &Path, path: &str, text: &str) {
         let path = root.join(path);
         std::fs::create_dir_all(path.parent().expect("has a parent")).expect("creates");

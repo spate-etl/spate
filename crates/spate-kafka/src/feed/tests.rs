@@ -21,18 +21,23 @@ use super::write::{
     SHOWN_ID_CHARS, Tombstone, Write, WriteClass, classify_write, route,
 };
 use super::{Core, Gating, KafkaFeed, KafkaFeedPublisher, Ready};
+use crate::testutil::meter::runtime_meter;
 use crate::testutil::raw::raw_config;
 use crate::testutil::{assert_returns, codes_where, returns_within};
 use rdkafka::Offset;
 use rdkafka::error::{KafkaError, RDKafkaErrorCode as C};
 use rdkafka::message::{Header, Headers as _, OwnedHeaders};
+use rdkafka::statistics::Statistics;
 use spate_core::backoff::{Backoff, DEFAULT_JITTER};
 use spate_core::clock::SyncClock;
 use spate_core::clock::TestClock;
 use spate_core::config::FeedSection;
 use spate_core::error::ConnectErrorKind;
+use spate_core::feed::FeedMetricsCtx;
 use spate_core::feed::{Feed, FeedErrorKind, Receipt, Unit, confirmation, wake_channel};
+use spate_core::metrics::{Meter, MetricRole};
 use spate_test::HANG;
+use spate_test::{metric_value, unique_name};
 use std::cell::RefCell;
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -2418,6 +2423,61 @@ fn a_close_returns_while_the_broker_is_down() {
     );
 }
 
+/// The `Meter` the runtime hands a Kafka feed, under a pipeline of its own.
+fn feed_meter() -> Meter {
+    runtime_meter(MetricRole::Feed, unique_name("feed-metrics"), "feed")
+}
+
+fn feed_metrics_ctx(detail: bool) -> FeedMetricsCtx {
+    FeedMetricsCtx::new(Some(feed_meter())).with_partition_detail(detail)
+}
+
+fn feed_metric(rendered: &str, name: &str, labels: &[(&str, &str)]) -> Option<f64> {
+    metric_value(rendered, &format!("spate_kafka_feed_{name}"), labels)
+}
+
+/// A consumer snapshot carrying the work and retry topics' partition 0,
+/// both stopped, as a consumer with one forwarded queue reports them:
+/// each partition with the whole queue's `queued` entries.
+#[expect(
+    clippy::disallowed_types,
+    reason = "rdkafka's `Statistics` fields are std maps"
+)]
+fn consumer_snapshot(queued: i64) -> Statistics {
+    use rdkafka::statistics::{ConsumerGroup, Partition, Topic};
+    use std::collections::HashMap;
+
+    let topic = |name: &str| {
+        (
+            name.to_owned(),
+            Topic {
+                topic: name.to_owned(),
+                partitions: HashMap::from([(
+                    0,
+                    Partition {
+                        partition: 0,
+                        fetchq_cnt: queued,
+                        fetch_state: "stopped".to_owned(),
+                        consumer_lag_stored: -1,
+                        ..Default::default()
+                    },
+                )]),
+                ..Default::default()
+            },
+        )
+    };
+    Statistics {
+        topics: HashMap::from([topic("units"), topic("units-retry")]),
+        cgrp: Some(ConsumerGroup {
+            state: "up".to_owned(),
+            join_state: "steady".to_owned(),
+            assignment_size: 2,
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
 mod cluster;
 
 mod docker {
@@ -2743,7 +2803,7 @@ mod docker {
         }
         let mut refetch = Refetch::new(&config, Arc::clone(&core)).unwrap();
         let rendered = spate_test::render_metrics(|| {
-            core.attach_metrics(super::metrics::attached(false));
+            core.attach_metrics(super::feed_metrics_ctx(false));
             wait_until(HANG, "every parked unit is settled", || {
                 if let Some(job) = refetch.next_job() {
                     refetch.run_job(job);
@@ -2762,7 +2822,7 @@ mod docker {
         assert_eq!(st.tracker.commit_point(&tp(0)), Some(6));
         assert_eq!(st.tracker.commit_point(&tp(1)), Some(4));
         assert_eq!(
-            super::metrics::value(&rendered, "offsets_skipped_total", &[("topic", WORK)]),
+            super::feed_metric(&rendered, "offsets_skipped_total", &[("topic", WORK)]),
             Some(4.0)
         );
     }
@@ -2998,8 +3058,4 @@ fn a_certificate_the_client_rejects_latches_the_publisher() {
     );
 }
 
-#[expect(
-    clippy::disallowed_types,
-    reason = "rdkafka's `Statistics` fields are std maps"
-)]
 mod metrics;

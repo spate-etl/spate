@@ -2052,7 +2052,7 @@ fn a_refetch_job_skips_units_below_the_recorded_log_start() {
     let job = refetch.next_job().expect("a job");
     let mut lines = Vec::new();
     let rendered = spate_test::render_metrics(|| {
-        core.attach_metrics(super::metrics::attached(false));
+        core.attach_metrics(super::feed_metrics_ctx(false));
         lines = spate_test::capture_logs(tracing::Level::WARN, || refetch.run_job(job));
     });
     let st = core.lock();
@@ -2071,7 +2071,7 @@ fn a_refetch_job_skips_units_below_the_recorded_log_start() {
         assert!(skipped[0].contains(field), "{field} in {}", skipped[0]);
     }
     assert_eq!(
-        super::metrics::value(&rendered, "offsets_skipped_total", &[("topic", "units")]),
+        super::feed_metric(&rendered, "offsets_skipped_total", &[("topic", "units")]),
         Some(2.0)
     );
 }
@@ -2311,12 +2311,12 @@ fn a_released_unit_below_the_log_start_is_not_counted_as_skipped() {
     core.lock().tracker.revoke(&[super::tp(0)]);
     let mut lines = Vec::new();
     let rendered = spate_test::render_metrics(|| {
-        core.attach_metrics(super::metrics::attached(false));
+        core.attach_metrics(super::feed_metrics_ctx(false));
         lines = spate_test::capture_logs(tracing::Level::WARN, || refetch.run_job(job));
     });
     assert!(!lines.iter().any(|l| l.contains("deleted")), "{lines:?}");
     assert_eq!(
-        super::metrics::value(&rendered, "offsets_skipped_total", &[("topic", "units")])
+        super::feed_metric(&rendered, "offsets_skipped_total", &[("topic", "units")])
             .unwrap_or(0.0),
         0.0
     );
@@ -3815,7 +3815,7 @@ fn per_partition_statistics_are_released_by_the_next_assignment() {
         let meter = runtime_meter(MetricRole::Feed, group.clone(), "feed");
         core.attach_metrics(FeedMetricsCtx::new(Some(meter)).with_partition_detail(true));
         let owned: Vec<Tp> = owned_tps(&core).into_iter().collect();
-        core.publish_consumer_stats(&super::metrics::consumer_snapshot(6), &owned);
+        core.publish_consumer_stats(&super::consumer_snapshot(6), &owned);
     });
     assert_eq!(
         (stopped("units"), stopped("units-retry")),
@@ -3870,8 +3870,7 @@ fn the_consumer_drain_publishes_the_partitions_it_holds() {
     metrics::with_local_recorder(&recorder, || {
         let meter = runtime_meter(MetricRole::Feed, group.clone(), "feed");
         core.attach_metrics(FeedMetricsCtx::new(Some(meter)).with_partition_detail(true));
-        *d.consumer.context().stats.lock().unwrap() =
-            Some(Box::new(super::metrics::consumer_snapshot(6)));
+        *d.consumer.context().stats.lock().unwrap() = Some(Box::new(super::consumer_snapshot(6)));
         d.publish_stats();
     });
     let rendered = prom.render();

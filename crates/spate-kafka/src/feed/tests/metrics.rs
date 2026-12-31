@@ -3,25 +3,7 @@
 
 use super::*;
 use crate::client::Hooks as _;
-use crate::testutil::meter::runtime_meter;
-use rdkafka::statistics::{ConsumerGroup, Partition, Statistics, Topic};
-use spate_core::feed::FeedMetricsCtx;
-use spate_core::metrics::{Meter, MetricRole};
-use spate_test::{metric_value, render_metrics, unique_name};
-use std::collections::HashMap;
-
-/// The `Meter` the runtime hands a Kafka feed, under a pipeline of its own.
-fn feed_meter() -> Meter {
-    runtime_meter(MetricRole::Feed, unique_name("feed-metrics"), "feed")
-}
-
-pub(super) fn attached(detail: bool) -> FeedMetricsCtx {
-    FeedMetricsCtx::new(Some(feed_meter())).with_partition_detail(detail)
-}
-
-pub(super) fn value(rendered: &str, name: &str, labels: &[(&str, &str)]) -> Option<f64> {
-    metric_value(rendered, &format!("spate_kafka_feed_{name}"), labels)
-}
+use spate_test::render_metrics;
 
 /// A `Core` whose clients would emit statistics every `interval`.
 fn core_with_statistics(interval: &str) -> Core {
@@ -77,41 +59,6 @@ fn sent(stats: &mut Statistics, tx: u64) {
     stats.brokers.insert(broker.name.clone(), broker);
 }
 
-/// A consumer snapshot carrying the work and retry topics' partition 0,
-/// both stopped, as a consumer with one forwarded queue reports them:
-/// each partition with the whole queue's `queued` entries.
-pub(super) fn consumer_snapshot(queued: i64) -> Statistics {
-    let topic = |name: &str| {
-        (
-            name.to_owned(),
-            Topic {
-                topic: name.to_owned(),
-                partitions: HashMap::from([(
-                    0,
-                    Partition {
-                        partition: 0,
-                        fetchq_cnt: queued,
-                        fetch_state: "stopped".to_owned(),
-                        consumer_lag_stored: -1,
-                        ..Default::default()
-                    },
-                )]),
-                ..Default::default()
-            },
-        )
-    };
-    Statistics {
-        topics: HashMap::from([topic("units"), topic("units-retry")]),
-        cgrp: Some(ConsumerGroup {
-            state: "up".to_owned(),
-            join_state: "steady".to_owned(),
-            assignment_size: 2,
-            ..Default::default()
-        }),
-        ..Default::default()
-    }
-}
-
 fn both_partition_zeros() -> Vec<Tp> {
     vec![tp(0), Tp::new(&Arc::from("units-retry"), 0)]
 }
@@ -126,21 +73,21 @@ fn a_confirmed_attempt_counts_and_times_its_write() {
     let write = attempt_write(&core, gated(&core, 0));
     clock.advance(Duration::from_secs(3));
     let rendered = render_metrics(|| {
-        core.attach_metrics(attached(false));
+        core.attach_metrics(feed_metrics_ctx(false));
         core.settle(write, Ok(()));
     });
     assert_eq!(
-        value(&rendered, "attempt_write_duration_seconds_count", &[]),
+        feed_metric(&rendered, "attempt_write_duration_seconds_count", &[]),
         Some(1.0)
     );
     assert_eq!(
-        value(&rendered, "attempt_write_duration_seconds_sum", &[]),
+        feed_metric(&rendered, "attempt_write_duration_seconds_sum", &[]),
         Some(3.0)
     );
-    assert_eq!(value(&rendered, "retry_writes_total", &[]), Some(0.0));
+    assert_eq!(feed_metric(&rendered, "retry_writes_total", &[]), Some(0.0));
     for reason in ["attempt_cap", "no_unit"] {
         assert_eq!(
-            value(&rendered, "dead_letter_writes_total", &[("reason", reason)]),
+            feed_metric(&rendered, "dead_letter_writes_total", &[("reason", reason)]),
             Some(0.0),
             "{reason}"
         );
@@ -160,7 +107,7 @@ fn offsets_below_the_log_start_are_logged_and_counted() {
     }
     let mut lines = Vec::new();
     let rendered = render_metrics(|| {
-        core.attach_metrics(attached(false));
+        core.attach_metrics(feed_metrics_ctx(false));
         lines = spate_test::capture_logs(tracing::Level::WARN, || {
             super::super::consumer::retire_below_log_start(&core);
             super::super::consumer::retire_below_log_start(&core);
@@ -170,7 +117,7 @@ fn offsets_below_the_log_start_are_logged_and_counted() {
     for field in ["topic=\"units\"", "partition=0", "from=0", "to=3"] {
         assert!(lines[0].contains(field), "{field} in {}", lines[0]);
     }
-    let skipped = |topic| value(&rendered, "offsets_skipped_total", &[("topic", topic)]);
+    let skipped = |topic| feed_metric(&rendered, "offsets_skipped_total", &[("topic", topic)]);
     assert_eq!(skipped("units"), Some(3.0));
     assert_eq!(skipped("units-retry"), Some(0.0));
     assert_eq!(core.lock().tracker.commit_point(&tp(0)), Some(3));
@@ -184,14 +131,14 @@ fn a_partition_with_no_log_start_read_is_left_alone() {
     core.lock().log_starts.insert(tp(1), 3);
     let mut lines = Vec::new();
     let rendered = render_metrics(|| {
-        core.attach_metrics(attached(false));
+        core.attach_metrics(feed_metrics_ctx(false));
         lines = spate_test::capture_logs(tracing::Level::WARN, || {
             super::super::consumer::retire_below_log_start(&core);
         });
     });
     assert_eq!(lines, Vec::<String>::new());
     assert_eq!(
-        value(&rendered, "offsets_skipped_total", &[("topic", "units")]),
+        feed_metric(&rendered, "offsets_skipped_total", &[("topic", "units")]),
         Some(0.0)
     );
     assert_eq!(core.lock().tracker.commit_point(&tp(0)), None);
@@ -210,14 +157,14 @@ fn a_confirmed_move_counts_under_its_destination() {
         move_to(&core, 3, Destination::DeadLetter(Cause::NoUnit)),
     ];
     let rendered = render_metrics(|| {
-        core.attach_metrics(attached(false));
+        core.attach_metrics(feed_metrics_ctx(false));
         for write in moves {
             core.settle(write, Ok(()));
         }
     });
-    assert_eq!(value(&rendered, "retry_writes_total", &[]), Some(1.0));
+    assert_eq!(feed_metric(&rendered, "retry_writes_total", &[]), Some(1.0));
     assert_eq!(
-        value(
+        feed_metric(
             &rendered,
             "dead_letter_writes_total",
             &[("reason", "attempt_cap")]
@@ -225,7 +172,7 @@ fn a_confirmed_move_counts_under_its_destination() {
         Some(1.0)
     );
     assert_eq!(
-        value(
+        feed_metric(
             &rendered,
             "dead_letter_writes_total",
             &[("reason", "no_unit")]
@@ -233,7 +180,7 @@ fn a_confirmed_move_counts_under_its_destination() {
         Some(2.0)
     );
     assert_eq!(
-        value(&rendered, "attempt_write_duration_seconds_count", &[]),
+        feed_metric(&rendered, "attempt_write_duration_seconds_count", &[]),
         Some(0.0)
     );
 }
@@ -247,7 +194,7 @@ fn a_write_sent_again_counts_once_on_confirmation() {
     core.lock().tracker.assign([tp(0)]);
     let write = attempt_write(&core, gated(&core, 0));
     let rendered = render_metrics(|| {
-        core.attach_metrics(attached(false));
+        core.attach_metrics(feed_metrics_ctx(false));
         clock.advance(Duration::from_secs(2));
         core.settle(write, Err(failure(C::MessageTimedOut)));
         let resend = core
@@ -260,11 +207,11 @@ fn a_write_sent_again_counts_once_on_confirmation() {
         core.settle(resend, Ok(()));
     });
     assert_eq!(
-        value(&rendered, "attempt_write_duration_seconds_count", &[]),
+        feed_metric(&rendered, "attempt_write_duration_seconds_count", &[]),
         Some(1.0)
     );
     assert_eq!(
-        value(&rendered, "attempt_write_duration_seconds_sum", &[]),
+        feed_metric(&rendered, "attempt_write_duration_seconds_sum", &[]),
         Some(3.0)
     );
 }
@@ -276,12 +223,12 @@ fn a_refused_write_counts_nothing() {
     core.lock().tracker.assign([tp(0)]);
     let write = move_to(&core, 0, Destination::DeadLetter(Cause::AttemptCap));
     let rendered = render_metrics(|| {
-        core.attach_metrics(attached(false));
+        core.attach_metrics(feed_metrics_ctx(false));
         core.settle(write, Err(failure(C::UnknownTopicOrPartition)));
     });
     assert!(core.latched());
     assert_eq!(
-        value(
+        feed_metric(
             &rendered,
             "dead_letter_writes_total",
             &[("reason", "attempt_cap")]
@@ -299,10 +246,10 @@ fn a_write_confirmed_after_its_partition_left_is_counted() {
     let write = move_to(&core, 0, Destination::Retry);
     core.lock().tracker.unassign_all();
     let rendered = render_metrics(|| {
-        core.attach_metrics(attached(false));
+        core.attach_metrics(feed_metrics_ctx(false));
         core.settle(write, Ok(()));
     });
-    assert_eq!(value(&rendered, "retry_writes_total", &[]), Some(1.0));
+    assert_eq!(feed_metric(&rendered, "retry_writes_total", &[]), Some(1.0));
 }
 
 /// Pins the attach: every write series renders at 0 from it, a write
@@ -316,10 +263,10 @@ fn writes_count_from_the_attach_on() {
     let after = move_to(&core, 1, Destination::Retry);
     let rendered = render_metrics(|| {
         core.settle(before, Ok(()));
-        core.attach_metrics(attached(false));
+        core.attach_metrics(feed_metrics_ctx(false));
         core.settle(after, Ok(()));
     });
-    assert_eq!(value(&rendered, "retry_writes_total", &[]), Some(1.0));
+    assert_eq!(feed_metric(&rendered, "retry_writes_total", &[]), Some(1.0));
 
     let unattached = super::core(10);
     unattached.lock().tracker.assign([tp(0)]);
@@ -354,7 +301,7 @@ fn a_second_attach_replaces_the_first() {
     });
     for pipeline in [&first, &second] {
         assert_eq!(
-            value(&rendered, "retry_writes_total", &[("pipeline", pipeline)]),
+            feed_metric(&rendered, "retry_writes_total", &[("pipeline", pipeline)]),
             Some(1.0),
             "{pipeline}"
         );
@@ -389,7 +336,7 @@ fn a_second_attach_replaces_the_statistics_translators() {
     for (client, tx) in [("consumer", 31.0), ("producer", 7.0)] {
         for (pipeline, expected) in [(&first, 0.0), (&second, tx)] {
             assert_eq!(
-                value(
+                feed_metric(
                     &rendered,
                     "tx_requests_total",
                     &[("pipeline", pipeline), ("client", client)]
@@ -400,7 +347,7 @@ fn a_second_attach_replaces_the_statistics_translators() {
         }
     }
     assert_eq!(
-        value(
+        feed_metric(
             &rendered,
             "partition_not_fetching",
             &[("pipeline", &second), ("topic", "units")]
@@ -462,7 +409,7 @@ fn a_reattach_counts_each_statistics_total_once() {
     for (client, names) in [("consumer", &consumer[..]), ("producer", &producer[..])] {
         for name in names {
             assert_eq!(
-                value(
+                feed_metric(
                     &rendered,
                     name,
                     &[("pipeline", &pipeline), ("client", client)]
@@ -480,21 +427,21 @@ fn a_reattach_counts_each_statistics_total_once() {
 #[test]
 fn statistics_families_follow_the_interval() {
     let off = core_with_statistics("0s");
-    let rendered = render_metrics(|| off.attach_metrics(attached(false)));
-    assert_eq!(value(&rendered, "retry_writes_total", &[]), Some(0.0));
+    let rendered = render_metrics(|| off.attach_metrics(feed_metrics_ctx(false)));
+    assert_eq!(feed_metric(&rendered, "retry_writes_total", &[]), Some(0.0));
     assert!(!rendered.contains("tx_requests_total"), "{rendered}");
 
     let on = core_with_statistics("5s");
-    let rendered = render_metrics(|| on.attach_metrics(attached(false)));
+    let rendered = render_metrics(|| on.attach_metrics(feed_metrics_ctx(false)));
     for client in ["consumer", "producer"] {
         assert_eq!(
-            value(&rendered, "tx_requests_total", &[("client", client)]),
+            feed_metric(&rendered, "tx_requests_total", &[("client", client)]),
             Some(0.0),
             "{client}"
         );
     }
     assert_eq!(
-        value(
+        feed_metric(
             &rendered,
             "group_assignment_size",
             &[("client", "consumer")]
@@ -512,24 +459,24 @@ fn the_feed_clients_statistics_render_apart() {
     let mut consumer = consumer_snapshot(0);
     sent(&mut consumer, 31);
     let rendered = render_metrics(|| {
-        core.attach_metrics(attached(false));
+        core.attach_metrics(feed_metrics_ctx(false));
         core.publish_consumer_stats(&consumer, &[]);
         hooks.stats(snapshot(7));
     });
     assert_eq!(
-        value(&rendered, "tx_requests_total", &[("client", "consumer")]),
+        feed_metric(&rendered, "tx_requests_total", &[("client", "consumer")]),
         Some(31.0)
     );
     assert_eq!(
-        value(&rendered, "tx_requests_total", &[("client", "producer")]),
+        feed_metric(&rendered, "tx_requests_total", &[("client", "producer")]),
         Some(7.0)
     );
     assert_eq!(
-        value(&rendered, "group_healthy", &[("client", "producer")]),
+        feed_metric(&rendered, "group_healthy", &[("client", "producer")]),
         None
     );
     assert_eq!(
-        value(&rendered, "group_healthy", &[("client", "consumer")]),
+        feed_metric(&rendered, "group_healthy", &[("client", "consumer")]),
         Some(1.0)
     );
 }
@@ -542,21 +489,27 @@ fn the_feed_clients_statistics_render_apart() {
 fn per_partition_statistics_carry_the_topic() {
     let off = core_with_statistics("5s");
     let rendered = render_metrics(|| {
-        off.attach_metrics(attached(false));
+        off.attach_metrics(feed_metrics_ctx(false));
         off.publish_consumer_stats(&consumer_snapshot(6), &both_partition_zeros());
     });
     assert!(!rendered.contains("partition=\""), "{rendered}");
-    assert_eq!(value(&rendered, "fetch_queue_messages", &[]), Some(6.0));
+    assert_eq!(
+        feed_metric(&rendered, "fetch_queue_messages", &[]),
+        Some(6.0)
+    );
 
     let on = core_with_statistics("5s");
     let rendered = render_metrics(|| {
-        on.attach_metrics(attached(true));
+        on.attach_metrics(feed_metrics_ctx(true));
         on.publish_consumer_stats(&consumer_snapshot(6), &both_partition_zeros());
     });
-    assert_eq!(value(&rendered, "fetch_queue_messages", &[]), Some(6.0));
+    assert_eq!(
+        feed_metric(&rendered, "fetch_queue_messages", &[]),
+        Some(6.0)
+    );
     for topic in ["units", "units-retry"] {
         assert_eq!(
-            value(
+            feed_metric(
                 &rendered,
                 "partition_not_fetching",
                 &[("topic", topic), ("partition", "0"), ("client", "consumer")]
@@ -572,11 +525,11 @@ fn per_partition_statistics_carry_the_topic() {
 
     let work_only = core_with_statistics("5s");
     let rendered = render_metrics(|| {
-        work_only.attach_metrics(attached(true));
+        work_only.attach_metrics(feed_metrics_ctx(true));
         work_only.publish_consumer_stats(&consumer_snapshot(6), &[tp(0)]);
     });
     assert_eq!(
-        value(
+        feed_metric(
             &rendered,
             "partition_not_fetching",
             &[("topic", "units-retry")]
@@ -591,16 +544,16 @@ fn per_partition_statistics_carry_the_topic() {
 fn a_release_zeroes_only_the_partitions_given_up() {
     let core = core_with_statistics("5s");
     let rendered = render_metrics(|| {
-        core.attach_metrics(attached(true));
+        core.attach_metrics(feed_metrics_ctx(true));
         core.publish_consumer_stats(&consumer_snapshot(6), &both_partition_zeros());
         core.release_consumer_partitions(&[tp(0)]);
     });
     assert_eq!(
-        value(&rendered, "partition_not_fetching", &[("topic", "units")]),
+        feed_metric(&rendered, "partition_not_fetching", &[("topic", "units")]),
         Some(1.0)
     );
     assert_eq!(
-        value(
+        feed_metric(
             &rendered,
             "partition_not_fetching",
             &[("topic", "units-retry")]
@@ -625,7 +578,7 @@ fn a_publisher_registers_no_feed_families() {
         .unwrap();
     let publisher = KafkaFeedPublisher::from_parts(Arc::clone(&core), producer);
     let rendered = render_metrics(|| {
-        publisher.attach_metrics(attached(true));
+        publisher.attach_metrics(feed_metrics_ctx(true));
         hooks.stats(snapshot(7));
     });
     assert!(!rendered.contains("spate_kafka_"), "{rendered}");

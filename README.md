@@ -39,8 +39,8 @@ in SQL or configuration, another tool is probably a better choice.
 ## Why Spate
 
 - **It uses little compute for each record.** The Rust compiler turns your
-  operators into one loop. The operator chain allocates no memory per record,
-  although a source or a deserializer can. The
+  operators into one loop. The operator chain adds no memory allocation per
+  record. A source, a deserializer or your own functions can still allocate. The
   [benchmarks](https://spate.kainth.dev/benchmarks) show the results and the method.
 - **You do not write the delivery code.** Spate saves the position of a source
   only after the sink writes the records, or after your pipeline drops them on
@@ -118,8 +118,8 @@ To connect real systems, replace the test source, the test sink and their
 formats. The operators between them do not change.
 
 `run` blocks until the pipeline stops. When the process receives a stop signal,
-Spate stops reading and writes the records it already holds, within a time limit
-that you set.
+Spate takes no new work. It writes the records it already holds, within a time
+limit that you set.
 
 The [examples](crates/spate/examples/README.md) include complete production
 pipelines, backfills and custom connectors.
@@ -191,8 +191,9 @@ traits.
   [deployment guide](https://spate.kainth.dev/docs/user/deployment) covers containers,
   Kubernetes and tuning.
 - **Scale out** with more replicas of the same binary. Kafka divides the
-  partitions between them. To divide S3 objects between replicas, you also need a
-  feed, such as an Amazon SQS queue.
+  partitions between them. An S3 pipeline reads its work from a feed. To divide S3
+  objects between replicas, use a feed that they can share, such as an Amazon SQS
+  queue.
   [Scaling out](https://spate.kainth.dev/docs/user/deployment/scaling-out) explains
   both.
 - **Monitor** with Prometheus metrics and with health and readiness probes.

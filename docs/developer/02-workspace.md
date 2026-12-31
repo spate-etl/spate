@@ -9,7 +9,7 @@ The workspace's members are listed in the root `Cargo.toml`, and every one of th
 ## The published crates
 
 The framework crates are `spate`, `spate-core` and `spate-test`.
-Each connector has a crate of its own, and a feature of the `spate` crate turns it on.
+A connector crate holds one or more connectors, and features of the `spate` crate turn them on.
 The table under "Connectors by role" in [`crates/spate/README.md`](repo:crates/spate/README.md) lists each connector with its feature and its crate.
 
 One more crate is published and is not in that table: `spate-clickhouse-derive`, the proc macro behind `#[derive(ClickHouseRow)]` in `spate-clickhouse`.

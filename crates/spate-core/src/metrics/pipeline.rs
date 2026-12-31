@@ -599,14 +599,6 @@ mod tests {
         .expect("`done` accepts only a sample")
     }
 
-    fn one_worker_runtime() -> tokio::runtime::Runtime {
-        tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_all()
-            .build()
-            .expect("runtime")
-    }
-
     /// A worker kept busy by a spinning task reads as busy through the
     /// runtime's own metrics.
     #[test]
@@ -615,7 +607,7 @@ mod tests {
         reason = "a test task ends when the test's runtime drops"
     )]
     fn a_spinning_worker_reads_busy() {
-        let io = one_worker_runtime();
+        let io = spate_test_support::one_worker_runtime();
         let stop = Arc::new(AtomicBool::new(false));
         let spin = Arc::clone(&stop);
         io.spawn(async move {
@@ -638,7 +630,7 @@ mod tests {
     /// A worker with nothing to run reads as idle.
     #[test]
     fn an_idle_worker_reads_idle() {
-        let io = one_worker_runtime();
+        let io = spate_test_support::one_worker_runtime();
         let ratio = sample_until(&io, |r| r < 0.5);
         assert!(ratio < 0.5, "idle runtime read {ratio}");
     }

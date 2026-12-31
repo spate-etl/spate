@@ -1,13 +1,20 @@
-//! Test-only framer, store wrapper, source metrics and source scope shared
-//! across the crate's unit tests.
+//! Test-only framer, store wrapper, source metrics, source scopes,
+//! descriptor entry and end check shared across the crate's unit tests.
 
 use crate::source::config::COMPONENT_TYPE;
+use crate::source::job_end::{Finish, JobEnd};
+use crate::source::location::Location;
 use crate::source::metrics::S3SourceMetrics;
+use crate::source::split::DescriptorObject;
 use crate::source::unit::Scope;
 use spate_core::backoff::DEFAULT_JITTER;
+use spate_core::clock::tokio::{SharedClock, TestClock};
 use spate_core::framing::RecordFramer;
 use spate_core::metrics::{Meter, MetricRole, SharedString};
+use spate_core::source::StopSignal;
 use spate_json::JsonFormat;
+use spate_test_support::one_worker_runtime;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -35,6 +42,59 @@ pub(crate) fn scope() -> Scope {
         bucket: Some("bucket".into()),
         prefix: object_store::path::Path::from("data"),
     }
+}
+
+/// The scope of a source over the whole of `s3://bucket/`.
+pub(crate) fn whole_bucket() -> Scope {
+    Scope {
+        bucket: Some("bucket".into()),
+        prefix: object_store::path::Path::from(""),
+    }
+}
+
+/// A descriptor's entry for the object at `key`.
+pub(crate) fn member(key: &str, size: u64, etag: Option<&str>) -> DescriptorObject {
+    DescriptorObject {
+        key: key.into(),
+        size,
+        etag: etag.map(Into::into),
+        last_modified_ms: 1,
+    }
+}
+
+/// An end marker that names one run.
+pub(crate) const END_MARKER: &[u8] = b"run=0123456789abcdef0123456789abcdef\n";
+
+/// The end check of a job with a 60 s window, on the frozen clock returned.
+/// It reads `marker`, or finds no end marker on `None`, on the runtime
+/// returned, through `get` when that is set.
+pub(crate) fn marker_end(
+    marker: Option<&'static [u8]>,
+    get: Option<GetHook>,
+) -> (JobEnd, Arc<TestClock>, tokio::runtime::Runtime) {
+    use object_store::ObjectStoreExt as _;
+    let io = one_worker_runtime();
+    let store = HookStore {
+        get,
+        ..HookStore::default()
+    };
+    let location = Location::parse("s3://ops/jobs/a/", "s3://data/events/").unwrap();
+    if let Some(marker) = marker {
+        io.block_on(store.inner.put(&location.end(), marker.into()))
+            .unwrap();
+    }
+    let clock = TestClock::frozen();
+    let end = JobEnd::new(
+        Finish::Marker {
+            store: Arc::new(store),
+            location,
+            window: Duration::from_secs(60),
+        },
+        Arc::clone(&clock) as SharedClock,
+        io.handle().clone(),
+        StopSignal::default(),
+    );
+    (end, clock, io)
 }
 
 /// The time between consecutive instants.

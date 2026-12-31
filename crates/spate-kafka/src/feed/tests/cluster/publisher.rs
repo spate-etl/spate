@@ -1,4 +1,5 @@
 use super::*;
+use spate_test_support::one_worker_runtime;
 
 /// A publisher on `brokers` with `rdkafka` appended to its passthrough,
 /// checking only that the topics exist.
@@ -18,14 +19,6 @@ fn connect_publisher(
     .unwrap()
 }
 
-fn io() -> tokio::runtime::Runtime {
-    tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap()
-}
-
 /// The outcome of `confirmation`, waiting for it under the deadline.
 fn settled(
     mut confirmation: spate_core::feed::Confirmation,
@@ -43,7 +36,7 @@ fn settled(
 #[test]
 fn a_publish_too_large_for_the_producer_is_refused() {
     let cluster = cluster_with(0);
-    let io = io();
+    let io = one_worker_runtime();
     let publisher = connect_publisher(
         &cluster.bootstrap_servers(),
         "    message.max.bytes: \"1000\"\n",
@@ -61,7 +54,7 @@ fn a_publish_too_large_for_the_producer_is_refused() {
 fn a_fatal_publish_latches_the_publisher() {
     let cluster = cluster_with(0);
     let brokers = cluster.bootstrap_servers();
-    let io = io();
+    let io = one_worker_runtime();
     let publisher = connect_publisher(&brokers, "", &io);
     cluster.request_errors(
         RDKafkaApiKey::Produce,
@@ -83,7 +76,7 @@ fn a_fatal_publish_latches_the_publisher() {
 #[test]
 fn dropping_a_publisher_with_a_publish_in_flight_settles_it() {
     let cluster = cluster_with(0);
-    let io = io();
+    let io = one_worker_runtime();
     let publisher = connect_publisher(&cluster.bootstrap_servers(), "", &io);
     cluster.request_errors(
         RDKafkaApiKey::Produce,
@@ -111,7 +104,7 @@ fn a_publisher_without_write_is_fatal_with_its_cause() {
         RDKafkaApiKey::InitProducerId,
         &[RDKafkaRespErr::RD_KAFKA_RESP_ERR_CLUSTER_AUTHORIZATION_FAILED],
     );
-    let io = io();
+    let io = one_worker_runtime();
     let publisher = connect_publisher(&cluster.bootstrap_servers(), "", &io);
     let first = settled(publisher.publish(Unit::new("a", b"body".to_vec())));
     assert!(first.is_err(), "{first:?}");
@@ -140,7 +133,7 @@ fn latched_reason(publisher: &KafkaFeedPublisher) -> spate_core::feed::FeedError
 #[test]
 fn a_fatal_unknown_producer_id_latches_the_publisher_with_its_cause() {
     let cluster = cluster_with(0);
-    let io = io();
+    let io = one_worker_runtime();
     let publisher = connect_publisher(&cluster.bootstrap_servers(), "", &io);
     settled(publisher.publish(Unit::new("warm", b"body".to_vec()))).unwrap();
     cluster.request_errors(
@@ -170,7 +163,7 @@ fn a_fenced_producer_id_latches_the_publisher_with_its_cause() {
         RDKafkaApiKey::InitProducerId,
         &[RDKafkaRespErr::RD_KAFKA_RESP_ERR_INVALID_PRODUCER_EPOCH],
     );
-    let io = io();
+    let io = one_worker_runtime();
     let publisher = connect_publisher(&cluster.bootstrap_servers(), "", &io);
     let first = settled(publisher.publish(Unit::new("a", b"body".to_vec())));
     assert!(first.is_err(), "{first:?}");
@@ -193,7 +186,7 @@ fn a_fenced_feed_releases_its_core_on_drop() {
         RDKafkaApiKey::JoinGroup,
         &[RDKafkaRespErr::RD_KAFKA_RESP_ERR_FENCED_INSTANCE_ID],
     );
-    let io = io();
+    let io = one_worker_runtime();
     let feed = connect(&cluster.bootstrap_servers(), "fenced-core", &io);
     wait_until(HANG, "the feed latches", || feed.core.latched());
     let core = Arc::downgrade(&feed.core);
@@ -206,7 +199,7 @@ fn a_fenced_feed_releases_its_core_on_drop() {
 #[test]
 fn a_publisher_logs_its_own_start_line() {
     let cluster = cluster_with(0);
-    let io = io();
+    let io = one_worker_runtime();
     let mut publisher = None;
     let lines = spate_test::capture_logs(tracing::Level::INFO, || {
         publisher = Some(connect_publisher(&cluster.bootstrap_servers(), "", &io));

@@ -1256,17 +1256,13 @@ mod tests {
     /// Pins that `pause` and `resume` reach the lanes the source holds.
     #[test]
     fn pause_and_resume_reach_the_held_lanes() {
-        use crate::source::split::{DescriptorObject, SplitDescriptor};
+        use crate::source::split::SplitDescriptor;
         use spate_core::feed::Unit;
         use spate_core::feed::memory::MemoryFeed;
         use spate_core::source::SourceLane as _;
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("a.ndjson"), b"{\"k\":1}\n").unwrap();
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_all()
-            .build()
-            .unwrap();
+        let rt = spate_test_support::one_worker_runtime();
         let feed = MemoryFeed::new();
         let key = dir
             .path()
@@ -1274,14 +1270,9 @@ mod tests {
             .to_string_lossy()
             .trim_start_matches('/')
             .to_owned();
-        let body = SplitDescriptor::new(vec![DescriptorObject {
-            key,
-            size: 9,
-            etag: None,
-            last_modified_ms: 1,
-        }])
-        .encode()
-        .unwrap();
+        let body = SplitDescriptor::new(vec![testutil::member(&key, 9, None)])
+            .encode()
+            .unwrap();
         drop(feed.publish(Unit::new("a", body)));
         let mut source = S3Source::from_component_config(
             &spate_test::component_config(
@@ -1318,11 +1309,7 @@ mod tests {
     /// A source over `body`, naming the `s3` store `store` when given, on its
     /// own runtime.
     fn source_in(body: &str, store: Option<&str>) -> (S3Source, tokio::runtime::Runtime) {
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_all()
-            .build()
-            .unwrap();
+        let rt = spate_test_support::one_worker_runtime();
         let source = S3Source::from_component_config(
             &source_naming(body, store),
             rt.handle(),
@@ -1484,11 +1471,7 @@ mod tests {
     /// never go to AWS signed with the source's credentials.
     #[test]
     fn a_location_beside_a_source_named_by_another_host_needs_an_endpoint() {
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_all()
-            .build()
-            .unwrap();
+        let rt = spate_test_support::one_worker_runtime();
         let source = |store: &str| {
             S3Source::from_component_config(
                 &source_naming(

@@ -17,6 +17,7 @@ use spate_core::source::{Source, SourceCtx, SourceEvent};
 use spate_object_store::SplitDescriptor;
 use spate_object_store::s3::{S3Source, split_id_for, split_id_for_range};
 use spate_test::{ScriptedFeed, WriteOutcome, scripted_feed, wait_until};
+use spate_test_support::one_worker_runtime;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -609,11 +610,7 @@ fn the_fingerprint_wait_logs_the_location_and_window() {
     let data = data_dir(&dir);
     let yaml = PipelineYaml::file("s3-job-location-log", &data).build();
     let config = PipelineConfig::from_str(&yaml).unwrap();
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap();
+    let rt = one_worker_runtime();
     let (store, hooks) = location_store();
     let clock = IoTestClock::frozen();
     let mut source = S3Source::from_component_config(&config.source, rt.handle(), line_framer)

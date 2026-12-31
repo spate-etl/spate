@@ -19,6 +19,7 @@ use spate_core::pipeline::{ExitState, RuntimeOptions};
 use spate_test::{
     FeedScript, HANG, ScriptedFeed, SinkScript, WriteOutcome, scripted_feed, wait_until,
 };
+use spate_test_support::one_worker_runtime;
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -1071,11 +1072,7 @@ fn configure_feed_takes_a_settling_window_on_the_in_process_feed() {
         YamlValue::Mapping(Default::default()),
     ));
     section.settling_window = Some(Duration::from_secs(60));
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap();
+    let rt = one_worker_runtime();
     let mut source = spate_object_store::s3::S3Source::from_component_config(
         &config.source,
         rt.handle(),
@@ -1301,11 +1298,7 @@ fn a_seeded_feed_on_a_durable_backend_is_refused() {
     let config =
         PipelineConfig::from_str(&PipelineYaml::file("s3-seeded-durable", &data).build()).unwrap();
     let section = FeedSection::new(spate_test::component_config("scripted", "{}"));
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap();
+    let rt = one_worker_runtime();
     let source = || {
         spate_object_store::s3::S3Source::from_component_config(
             &config.source,
@@ -1345,11 +1338,7 @@ fn a_section_feed_on_a_durable_backend_opens_without_a_depth() {
     let config =
         PipelineConfig::from_str(&PipelineYaml::file("s3-section-durable", &data).build()).unwrap();
     let section = FeedSection::new(spate_test::component_config("scripted", "{}"));
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap();
+    let rt = one_worker_runtime();
     let mut source = spate_object_store::s3::S3Source::from_component_config(
         &config.source,
         rt.handle(),

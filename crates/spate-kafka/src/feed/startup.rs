@@ -625,6 +625,7 @@ mod tests {
     use spate_core::clock::TestClock;
     use spate_core::error::{ConnectErrorKind, ErrorClass};
     use spate_test::{HANG, wait_until};
+    use spate_test_support::one_worker_runtime;
     use std::sync::mpsc;
 
     const WORK: &str = "units";
@@ -1281,19 +1282,11 @@ mod tests {
         Bounded { step, done }
     }
 
-    fn multi_thread() -> tokio::runtime::Runtime {
-        tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_all()
-            .build()
-            .unwrap()
-    }
-
     /// Pins that the connect bound names the read it was on, for a metadata
     /// read and for a configuration read.
     #[test]
     fn the_connect_bound_names_the_read_it_was_on() {
-        let io = multi_thread();
+        let io = one_worker_runtime();
         for (hangs, step) in [
             (
                 (RETRY, true),
@@ -1327,7 +1320,7 @@ mod tests {
         let untimed = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap();
-        let stopped = multi_thread().handle().clone();
+        let stopped = one_worker_runtime().handle().clone();
         for (name, io) in [
             ("current-thread", current.handle().clone()),
             ("timers disabled", untimed.handle().clone()),
@@ -1467,7 +1460,7 @@ mod tests {
     /// the bound.
     #[test]
     fn a_recorded_rejection_ends_the_checks_before_the_bound() {
-        let io = multi_thread();
+        let io = one_worker_runtime();
         let limit = Duration::from_secs(600);
         let clock = TestClock::frozen();
         let run = bounded_with(io.handle().clone(), (RETRY, true), limit, &clock, || {
@@ -1490,7 +1483,7 @@ mod tests {
     /// clock, and not before.
     #[test]
     fn the_connect_bound_fires_at_its_limit_on_the_given_clock() {
-        let io = multi_thread();
+        let io = one_worker_runtime();
         let limit = Duration::from_secs(600);
         let clock = TestClock::frozen();
         let asked = Arc::new(Mutex::new(0_usize));
@@ -1547,7 +1540,7 @@ mod tests {
         let given = SyncClock::new(Arc::clone(&clock) as _);
         let (tx, done) = mpsc::channel();
         std::thread::spawn(move || {
-            let io = multi_thread();
+            let io = one_worker_runtime();
             let connected = crate::feed::KafkaFeed::connect_with(
                 crate::KafkaFeedConfig::from_section(&section).unwrap(),
                 crate::KafkaStoreConfig::new(brokers),
@@ -1655,7 +1648,7 @@ mod tests {
         let store = serde_yaml::from_str(&store_body(brokers, rdkafka)).unwrap();
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
-            let io = multi_thread();
+            let io = one_worker_runtime();
             let _ = tx.send(connect(&section, store, io.handle(), limit));
         });
         rx.recv_timeout(HANG)
@@ -1695,7 +1688,7 @@ mod tests {
         let reader = Arc::downgrade(&brokers.reader);
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
-            let io = multi_thread();
+            let io = one_worker_runtime();
             let _ = tx.send(run_checks(
                 brokers,
                 &topics(),
@@ -1803,7 +1796,7 @@ mod tests {
         );
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
-            let io = multi_thread();
+            let io = one_worker_runtime();
             let _ = tx.send(io.block_on(brokers.metadata(WORK)).map_err(|e| e.code));
         });
         match rx.recv_timeout(HANG) {
@@ -1857,7 +1850,7 @@ mod tests {
         let brokers = Brokers::new(raw(&properties, ()), raw(&properties, hooks), limit);
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
-            let io = multi_thread();
+            let io = one_worker_runtime();
             let read = io.block_on(brokers.metadata(WORK));
             let _ = tx.send(read.map_err(|e| (e.code, e.bound)));
         });
@@ -1887,7 +1880,7 @@ mod tests {
         );
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
-            let io = multi_thread();
+            let io = one_worker_runtime();
             let read = io.block_on(brokers.metadata("units\0"));
             let _ = tx.send(read.map_err(|e| (e.code, e.cause)));
         });
@@ -1910,7 +1903,7 @@ mod tests {
         let watched = Arc::downgrade(&held);
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
-            let io = multi_thread();
+            let io = one_worker_runtime();
             let step = Mutex::new("starting".to_owned());
             let got = io.block_on(bounded(
                 &step,
@@ -2025,7 +2018,7 @@ mod tests {
             ))
             .unwrap();
             let section = cfg.feed.unwrap();
-            let io = multi_thread();
+            let io = one_worker_runtime();
             spate_test::capture_logs(tracing::Level::INFO, || {
                 let got = connect(&section, io.handle());
                 assert!(
@@ -2115,7 +2108,7 @@ mod tests {
             let other = spate_test_support::TestCa::new("feed-other-ca");
             let dir = tempfile::tempdir().unwrap();
             let ca = other.write(dir.path());
-            let io = multi_thread();
+            let io = one_worker_runtime();
             let addr = io.block_on(spate_test_support::serve_tls(
                 server.server_config(None),
                 |_| async {},

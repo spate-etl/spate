@@ -1,5 +1,6 @@
 use super::*;
 use crate::source::split;
+use crate::source::testutil::whole_bucket;
 
 /// Pins that a notification unit naming a version sends it on every
 /// window of a pinned read and on an unpinned read.
@@ -37,10 +38,6 @@ async fn a_notification_unit_with_a_version_id_reads_that_version() {
 #[tokio::test]
 async fn a_null_or_absent_version_id_reads_by_key() {
     let (inner, entry) = thirty_bytes().await;
-    let scope = unit::Scope {
-        bucket: Some("bucket".into()),
-        prefix: Path::from(""),
-    };
     let packing = split::Packing {
         target_bytes: 1 << 20,
         compression: config::ObjectCompression::None,
@@ -61,9 +58,11 @@ async fn a_null_or_absent_version_id_reads_by_key() {
             "eventName": "ObjectCreated:Put",
             "s3": { "bucket": { "name": "bucket" }, "object": object },
         }]});
-        let unit::Decoded::Read(cursors) =
-            unit::decode(&serde_json::to_vec(&body).unwrap(), &scope, packing)
-        else {
+        let unit::Decoded::Read(cursors) = unit::decode(
+            &serde_json::to_vec(&body).unwrap(),
+            &whole_bucket(),
+            packing,
+        ) else {
             panic!("the notification is not read");
         };
         origins.extend(cursors.into_iter().flatten().map(|part| part.origin));

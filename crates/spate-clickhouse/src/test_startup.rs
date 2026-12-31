@@ -14,15 +14,7 @@ use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::Runtime;
 
-/// A runtime with one worker, so a spawned call runs while the test's thread
-/// waits on it.
-pub(crate) fn runtime() -> Runtime {
-    tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .expect("build a runtime")
-}
+pub(crate) use spate_test_support::one_worker_runtime as runtime;
 
 /// A frozen clock, and the same clock in the form a bound takes.
 pub(crate) fn frozen() -> (Arc<TestClock>, SyncClock) {

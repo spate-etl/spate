@@ -19,6 +19,7 @@ use spate_core::source::{Source, SourceCtx};
 use spate_object_store::s3::S3Source;
 use spate_object_store::{DescriptorObject, SplitDescriptor};
 use spate_test::{FeedScript, SinkScript, WriteOutcome, scripted_feed, wait_until};
+use spate_test_support::one_worker_runtime;
 use std::fs;
 use std::num::NonZeroUsize;
 use std::path::Path;
@@ -428,11 +429,7 @@ fn renew_held_renews_the_unit_the_source_holds() {
     stage(&data, "a.ndjson", &[r#"{"k":1}"#.to_owned()]);
     let config =
         PipelineConfig::from_str(&PipelineYaml::file("s3-feed-renew-held", &data).build()).unwrap();
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap();
+    let rt = one_worker_runtime();
     let (feed, script) = scripted_feed();
     let receipt = script.deliver(unit_over(&data, "a.ndjson"));
     let mut source = S3Source::from_component_config(&config.source, rt.handle(), line_framer)
@@ -478,11 +475,7 @@ fn a_framer_with_no_delimiter_is_reported_when_the_feed_path_opens() {
     let data = data_dir(&dir);
     let config =
         PipelineConfig::from_str(&PipelineYaml::file("s3-feed-resync", &data).build()).unwrap();
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap();
+    let rt = one_worker_runtime();
     let open_logs = |resync: bool| {
         let source = if resync {
             S3Source::from_component_config(&config.source, rt.handle(), line_framer)
@@ -589,11 +582,7 @@ fn a_source_opened_without_a_thread_count_holds_96() {
     stage(&data, "a.ndjson", &[r#"{"k":1}"#.to_owned()]);
     let config =
         PipelineConfig::from_str(&PipelineYaml::file("s3-feed-fallback", &data).build()).unwrap();
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap();
+    let rt = one_worker_runtime();
     let (feed, script) = scripted_feed();
     for _ in 0..98 {
         script.deliver(unit_over(&data, "a.ndjson"));
@@ -619,11 +608,7 @@ fn the_open_log_states_units_held_and_its_origin() {
     let data = data_dir(&dir);
     let config =
         PipelineConfig::from_str(&PipelineYaml::file("s3-feed-held-log", &data).build()).unwrap();
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap();
+    let rt = one_worker_runtime();
     let open_logs = |explicit: Option<usize>, threads: Option<usize>| {
         let mut source =
             S3Source::from_component_config(&config.source, rt.handle(), line_framer).unwrap();
@@ -687,11 +672,7 @@ fn the_open_log_on_a_seeded_feed_is_info() {
     let data = data_dir(&dir);
     let config =
         PipelineConfig::from_str(&PipelineYaml::file("s3-feed-seeded-log", &data).build()).unwrap();
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap();
+    let rt = one_worker_runtime();
     let mut source =
         S3Source::from_component_config(&config.source, rt.handle(), line_framer).unwrap();
     let section = FeedSection::new(spate_test::component_config("memory", "{}"));
@@ -1036,11 +1017,7 @@ fn a_feed_section_is_refused_beside_a_feed_given_in_code() {
         .build();
     let config = PipelineConfig::from_str(&yaml).unwrap();
     let section = config.feed.as_ref().expect("the section parses");
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap();
+    let rt = one_worker_runtime();
     let source =
         || S3Source::from_component_config(&config.source, rt.handle(), line_framer).unwrap();
 

@@ -206,14 +206,6 @@ impl ReadPlan {
     }
 }
 
-fn runtime() -> tokio::runtime::Runtime {
-    tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap()
-}
-
 /// Read `range` of `object` through a fetcher over a [`FlakyStore`] and a
 /// lane resuming `resume` records in, returning each emitted record's
 /// offset and bytes. Panics if the split poisons.
@@ -364,7 +356,7 @@ proptest::proptest! {
         tail_failures in 0u32..3,
         cut_after in proptest::option::of(0usize..24),
     ) {
-        let rt = runtime();
+        let rt = spate_test_support::one_worker_runtime();
         let size = object.len() as u64;
         let n = pieces.min(size);
         let bound = |i: u64| (u128::from(i) * u128::from(size) / u128::from(n)) as u64;
@@ -386,7 +378,7 @@ proptest::proptest! {
 /// at `end - 1` and at the object's end.
 #[test]
 fn a_resumed_range_emits_the_same_tail_under_any_windows() {
-    let rt = runtime();
+    let rt = spate_test_support::one_worker_runtime();
     // Delimiters at 2, 7, 11, 13, 20 and 23; 27 bytes.
     let object = b"aa\nbbbb\ncc\r\n \ndddddd\nee\nfff";
     let ranges = [

@@ -39,6 +39,8 @@ kafka-config = ["dep:rdkafka"]
 # Vendored OpenSSL in rdkafka, as spate-kafka's `tls` builds it: each client
 # then initialises OpenSSL first.
 kafka-config-tls = ["kafka-config", "rdkafka/ssl-vendored", "dep:openssl-sys"]
+# `one_worker_runtime`.
+runtime = ["dep:tokio", "tokio/rt-multi-thread"]
 # `S3Store`. A notifying store reaches the broker on `BROKER_FROM_INSIDE`.
 s3 = ["container", "kafka", "dep:http", "dep:object_store", "dep:tokio"]
 # `ElasticMq`.

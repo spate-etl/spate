@@ -51,7 +51,7 @@ spate-object-store = { workspace = true, features = ["s3", "source", "testing"] 
 # for the feed's families under their production names.
 spate-core = { workspace = true, features = ["testing", "tls-roots"] }
 spate-test = { workspace = true }
-spate-test-support = { workspace = true, features = ["elasticmq", "tls"] }
+spate-test-support = { workspace = true, features = ["elasticmq", "runtime", "tls"] }
 spate-test-s3-feed = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util"] }

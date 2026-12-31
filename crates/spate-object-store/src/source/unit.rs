@@ -908,7 +908,7 @@ mod tests {
     use crate::source::config::ObjectCompression;
     use crate::source::split;
     use crate::source::split::MAX_SUBDIVIDABLE_BYTES;
-    use crate::source::testutil::scope;
+    use crate::source::testutil::{member, scope, whole_bucket};
     use proptest::prelude::*;
 
     const MIB: u64 = 1 << 20;
@@ -1013,14 +1013,6 @@ mod tests {
             .map(|part| part.range.expect("the object is cut").delimiter)
             .collect();
         assert_eq!(delimiters, [b'\r'; 3]);
-    }
-
-    /// The scope of a source over the whole of `s3://bucket/`.
-    fn whole_bucket() -> Scope {
-        Scope {
-            bucket: Some("bucket".into()),
-            prefix: Path::from(""),
-        }
     }
 
     /// The packing of a source whose range target is 100 bytes.
@@ -1574,12 +1566,7 @@ mod tests {
             keys(decode(&records, &scope(), packing())),
             ["data/a b.ndjson"]
         );
-        let object = DescriptorObject {
-            key: "data/listed.ndjson".into(),
-            size: 10,
-            etag: None,
-            last_modified_ms: 1,
-        };
+        let object = member("data/listed.ndjson", 10, None);
         let descriptor: serde_json::Value =
             serde_json::from_slice(&SplitDescriptor::new(vec![object]).encode().unwrap()).unwrap();
         assert_eq!(
@@ -1805,12 +1792,7 @@ mod tests {
             let reason = failed(decode(&body, &scope(), packing()));
             assert!(reason.contains("not a descriptor"), "{reason}");
         }
-        let object = DescriptorObject {
-            key: "data/a.ndjson".into(),
-            size: 10,
-            etag: None,
-            last_modified_ms: 1,
-        };
+        let object = member("data/a.ndjson", 10, None);
         let body = SplitDescriptor::new(vec![object]).encode().unwrap();
         assert_eq!(keys(decode(&body, &scope(), packing())), ["data/a.ndjson"]);
     }
@@ -1856,12 +1838,7 @@ mod tests {
         for etag in ["a\tb", "a b", "a~b", "a\u{e9}b"] {
             assert_eq!(keys(with_etag(etag)), ["data/a.ndjson"], "{etag:?}");
         }
-        let object = |etag: &str| DescriptorObject {
-            key: "data/a.ndjson".into(),
-            size: 10,
-            etag: Some(etag.to_owned()),
-            last_modified_ms: 1,
-        };
+        let object = |etag: &str| member("data/a.ndjson", 10, Some(etag));
         let body = SplitDescriptor::new(vec![object("\"abc\u{1}\"")])
             .encode()
             .unwrap();
@@ -1873,22 +1850,13 @@ mod tests {
         assert_eq!(keys(decode(&body, &scope(), packing())), ["data/a.ndjson"]);
     }
 
-    fn member(key: &str, size: u64, etag: &str) -> DescriptorObject {
-        DescriptorObject {
-            key: key.into(),
-            size,
-            etag: Some(etag.to_owned()),
-            last_modified_ms: 1,
-        }
-    }
-
     /// Pins that a descriptor of two members is one whole part naming both
     /// in order, with no member cut, though the first qualifies for cutting.
     #[test]
     fn a_multi_member_descriptor_is_one_whole_part() {
         let body = SplitDescriptor::new(vec![
-            member("data/big.ndjson", 3 * packing().target_bytes, "\"a\""),
-            member("data/small.ndjson", 10, "\"b\""),
+            member("data/big.ndjson", 3 * packing().target_bytes, Some("\"a\"")),
+            member("data/small.ndjson", 10, Some("\"b\"")),
         ])
         .encode()
         .unwrap();
@@ -1907,8 +1875,8 @@ mod tests {
     #[test]
     fn a_descriptor_with_an_unsendable_second_etag_fails() {
         let body = SplitDescriptor::new(vec![
-            member("data/a.ndjson", 10, "\"abc\""),
-            member("data/b.ndjson", 10, "\"abc\u{1}\""),
+            member("data/a.ndjson", 10, Some("\"abc\"")),
+            member("data/b.ndjson", 10, Some("\"abc\u{1}\"")),
         ])
         .encode()
         .unwrap();
@@ -1926,7 +1894,7 @@ mod tests {
         let body = |n: usize| {
             SplitDescriptor::new(
                 (0..n)
-                    .map(|i| member(&format!("data/{i}.ndjson"), 10, "\"e\""))
+                    .map(|i| member(&format!("data/{i}.ndjson"), 10, Some("\"e\"")))
                     .collect(),
             )
             .encode()
@@ -1963,12 +1931,7 @@ mod tests {
     /// it does a whole-object descriptor.
     #[test]
     fn a_ranged_descriptor_with_an_unsendable_etag_fails() {
-        let object = |etag: &str| DescriptorObject {
-            key: "data/a.ndjson".into(),
-            size: 300,
-            etag: Some(etag.to_owned()),
-            last_modified_ms: 1,
-        };
+        let object = |etag: &str| member("data/a.ndjson", 300, Some(etag));
         let range = SplitRange::new(0, 100, b'\n');
         let body = SplitDescriptor::new_with_range(object("\"abc\u{1}\""), range)
             .encode()
@@ -1988,7 +1951,7 @@ mod tests {
 
     /// A descriptor of one whole member, `key`.
     fn descriptor_of(key: &str) -> Vec<u8> {
-        SplitDescriptor::new(vec![member(key, 10, "\"e\"")])
+        SplitDescriptor::new(vec![member(key, 10, Some("\"e\""))])
             .encode()
             .unwrap()
     }
@@ -2029,7 +1992,7 @@ mod tests {
     fn a_descriptor_with_one_member_outside_the_prefix_fails() {
         for at in 0..3 {
             let mut members: Vec<DescriptorObject> = (0..3)
-                .map(|i| member(&format!("data/{i}.ndjson"), 10, "\"e\""))
+                .map(|i| member(&format!("data/{i}.ndjson"), 10, Some("\"e\"")))
                 .collect();
             members[at].key = "secret/a.ndjson".into();
             let body = SplitDescriptor::new(members).encode().unwrap();
@@ -2041,7 +2004,7 @@ mod tests {
     /// Pins that the scope check covers a descriptor naming a byte range.
     #[test]
     fn a_ranged_descriptor_outside_the_prefix_fails() {
-        let object = member("secret/a.ndjson", 300, "\"e\"");
+        let object = member("secret/a.ndjson", 300, Some("\"e\""));
         let body = SplitDescriptor::new_with_range(object, SplitRange::new(0, 100, b'\n'))
             .encode()
             .unwrap();
@@ -2056,7 +2019,7 @@ mod tests {
         let n = MAX_UNIT_MEMBERS + 1;
         let body = SplitDescriptor::new(
             (0..n)
-                .map(|i| member(&format!("secret/{i}.ndjson"), 10, "\"e\""))
+                .map(|i| member(&format!("secret/{i}.ndjson"), 10, Some("\"e\"")))
                 .collect(),
         )
         .encode()
@@ -2064,7 +2027,7 @@ mod tests {
         let reason = failed(decode(&body, &scope(), packing()));
         assert!(reason.contains(&format!("names {n} objects")), "{reason}");
 
-        let body = SplitDescriptor::new(vec![member("secret/a.ndjson", 10, "\"abc\u{1}\"")])
+        let body = SplitDescriptor::new(vec![member("secret/a.ndjson", 10, Some("\"abc\u{1}\""))])
             .encode()
             .unwrap();
         let reason = failed(decode(&body, &scope(), packing()));

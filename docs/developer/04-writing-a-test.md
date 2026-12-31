@@ -8,10 +8,52 @@ A test pins one property of the code and passes on every run in which that prope
 This guide's other test page, [Tests that do not flake](05-flaky-tests.md), gives the rules that keep it passing on every CI runner.
 Read that page before your first test.
 
+## Answer these questions for each test
+
+Answer the questions in order.
+The section linked from each answer holds the rule.
+
+1. **Does a test cover the behavior already?**
+   Search the module's tests first.
+   [Where a test lives](#where-a-test-lives) says when to extend a test and when to add one.
+2. **Which kind of test is it?**
+   If it checks one module, write a unit test.
+   If it checks a whole crate or needs a real server, write an integration test.
+   If it shows a reader how to use a public item, write a doc test.
+   [Where a test lives](#where-a-test-lives) lists every case.
+3. **Which file does a unit test go in?**
+   If the module's tests are inline, add it to them.
+   If they are split, add it to the file for its concern.
+   [Split a module's tests by concern](#split-a-modules-tests-by-concern) says when a concern gets a new file.
+4. **Which harness does it use?**
+   Take the first one in [Choose the harness](#choose-the-harness) that can run the code.
+   If that is a container, write an integration test.
+5. **Can it flake?**
+   If it waits, reads a clock, opens a port or shares a name, read [Tests that do not flake](05-flaky-tests.md#rules).
+6. **Does it catch the defect?**
+   If it pins a fix, [show that it fails at base](10-before-review.md#show-the-test-fails-at-base).
+   If it covers a new condition, match arm or bound, [kill the mutant](10-before-review.md#kill-or-name-each-mutant).
+
 ## Where a test lives
 
+Before you write a test, search the module's tests for the behavior.
+If a test covers it, extend that test.
+If none does, put yours beside the tests of related behavior.
+
 Put a unit test in a `#[cfg(test)]` module beside the code it tests.
-Put an integration test in the crate's `tests/` directory, and a doc test on the public item it shows.
+A unit test checks one module, and the items it calls can be private or public.
+It never needs a real server.
+It can use an in-process fake, such as the Kafka mock cluster.
+
+Put an integration test in the crate's `tests/` directory.
+Write an integration test when one of these is true:
+
+- The test drives the crate end to end through its public API.
+- The test runs against a real system, such as Kafka or ClickHouse.
+- The test needs a binary of its own, because it changes state that the whole process shares, such as the global subscriber.
+- The test checks the crate as a whole, such as its manifest or its bench corpora.
+
+Put a doc test on the public item it shows.
 
 A helper that only this repository's tests need, such as reading a pinned image, goes in the unpublished `spate-test-support` crate under `test-support/`.
 A helper that needs `spate-core` or a connector crate goes in a crate of its own under `test-support/`, as the S3 feed-worker harness in `spate-test-s3-feed` does.
@@ -36,6 +78,51 @@ An integration test under `tests/` links one copy, so it can use any `spate-test
 
 The tests of `spate-kafka` depend on `spate-test-kafka-client`, which depends on `spate-kafka`, so the same rule holds there.
 In a `spate-kafka` unit test, use nothing from `spate-test-kafka-client`.
+
+### Split a module's tests by concern
+
+Start with an inline `tests` module.
+When it passes about 1,000 lines, it is due for a split into one file for each concern.
+A concern is one behavior of the module, such as its commits or its seeks.
+
+**Why:** a reader finds the tests for a behavior by the name of the file.
+An edit to an inline test also rebuilds the library and every crate that depends on it.
+An edit to a test in a file of its own does not.
+
+A maintainer makes the split, in a pull request that only moves code.
+If your test takes a module past that size, leave the module as it is.
+The size does not hold up your pull request.
+
+If your change adds several hundred lines of tests on a new concern, give them their own file.
+
+A split module has this layout:
+
+```text
+src/lane.rs                the code, then `#[cfg(test)] mod tests;`
+src/lane/tests.rs          shared helpers and `mod` lines, and no tests
+src/lane/tests/commits.rs  the tests for one concern
+src/lane/tests/seeks.rs    the tests for another
+```
+
+If the module's own file is a `mod.rs`, `tests.rs` goes in the same directory.
+
+Name a file for the behavior that its tests check.
+The way a test runs, such as on a test clock, does not decide its file.
+
+If one file uses a helper, keep the helper in that file.
+If several files use it, keep it in `tests.rs`.
+A large fake can have a file of its own.
+
+If `mod tests` has the `#[cfg(all(test, not(loom)))]` gate, add `#[cfg(test)]` to the same declaration:
+
+```rust
+#[cfg(all(test, not(loom)))]
+#[cfg(test)]
+mod tests;
+```
+
+**Why:** cargo-mutants skips test code only under exactly `#[cfg(test)]`.
+Without that line, it reports mutants of the helpers in `tests.rs` and in the files below it.
 
 ## Choose the harness
 
@@ -168,7 +255,8 @@ A test that fails the endpoint puts it on a mock of its own, as `check_beside` i
 ### A container
 
 Use a container for what no double can show: a client's wire behavior, a store's semantics, or a drain against a paused sink.
-Mark the test `#[ignore = "requires Docker"]`, so that a normal run skips it.
+Put the test in the crate's `tests/` directory.
+Mark it `#[ignore = "requires Docker"]`, so that a normal run skips it.
 Start its image through `spate_test_support::container_image`, which reads the image pinned under `ci/<service>/`.
 [Run the container suites](03-commands.md#run-the-container-suites) says how to run them.
 

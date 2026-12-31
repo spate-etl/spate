@@ -79,7 +79,7 @@ tag-to-constructor registry.
 `custom_debug_shows_keys_and_hides_values` in
 `crates/spate-core/src/config/mod.rs`, and
 `into_runtime_refuses_an_unclaimed_custom_entry` in
-`crates/spate-core/src/pipeline/builder.rs`.
+`crates/spate-core/src/pipeline/builder/tests/claims.rs`.
 
 ## More information
 

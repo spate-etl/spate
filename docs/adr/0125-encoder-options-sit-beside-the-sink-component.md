@@ -67,7 +67,7 @@ reads this block's shape and hands its body to code by claim.
 ### Confirmation
 
 `into_runtime_refuses_an_unclaimed_encoder_on_an_installed_sink` in
-`crates/spate-core/src/pipeline/builder.rs`, and
+`crates/spate-core/src/pipeline/builder/tests/claims.rs`, and
 `with_encoder_matches_the_yaml_form` in `crates/spate-core/src/config/mod.rs`.
 
 ## More information

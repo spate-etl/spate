@@ -431,7 +431,7 @@ the 30-second window and the wake. `crates/spate-core/src/sink/pool_tests.rs`:
 `a_sink_whose_writes_hang_shuts_down_by_its_deadline_with_readiness_running`.
 `crates/spate-core/src/metrics/mod.rs`:
 `a_sink_check_gauge_starts_at_zero_and_has_one_owner` (INV-10).
-`crates/spate-core/src/pipeline/builder.rs`:
+`crates/spate-core/src/pipeline/builder/tests/sink_metrics.rs`:
 `only_a_checked_sink_publishes_its_check_gauge`.
 
 `crates/spate-kafka/src/sink/context.rs`:
@@ -443,7 +443,7 @@ the 30-second window and the wake. `crates/spate-core/src/sink/pool_tests.rs`:
 `the_check_does_not_keep_the_producer` and
 `a_stuck_partition_fails_the_run`.
 
-`crates/spate-clickhouse/src/config.rs`:
+`crates/spate-clickhouse/src/config/tests/recheck.rs`:
 `fewer_shards_fail_the_check_once_past_the_bound`,
 `a_passing_round_restarts_the_bound`,
 `a_rolling_restart_holds_each_node_to_its_own_bound`,
@@ -455,11 +455,12 @@ the 30-second window and the wake. `crates/spate-core/src/sink/pool_tests.rs`:
 `a_silent_endpoint_ends_at_its_share`,
 `a_silent_replica_ends_at_its_share_while_shards_are_missing`,
 `a_silent_replica_holds_no_other_while_shards_are_missing`,
-`the_first_failure_ends_each_connect_stage`,
-`the_schema_refusal_names_the_first_replica_in_store_order`,
-`a_table_missing_on_the_first_replica_is_refused_before_the_others_are_asked`,
 `a_short_round_reports_a_failure_over_a_count_seen_first` and
 `a_round_with_every_slot_silent_ends_within_the_round`.
+`crates/spate-clickhouse/src/config/tests/startup.rs`:
+`the_first_failure_ends_each_connect_stage`,
+`the_schema_refusal_names_the_first_replica_in_store_order` and
+`a_table_missing_on_the_first_replica_is_refused_before_the_others_are_asked`.
 `crates/spate-clickhouse/src/http.rs`:
 `a_reread_request_ends_at_the_sooner_bound` and
 `a_request_started_past_its_share_ends_at_once`.

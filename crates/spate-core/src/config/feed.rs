@@ -10,16 +10,12 @@ use std::time::Duration;
 /// The pipeline's `feed:` section, handed to the source through
 /// [`Source::configure_feed`](crate::source::Source::configure_feed).
 ///
-/// One key names the backend, as in `source:`; its body holds the backend's
-/// own keys and is decoded by the backend.
-/// `units_held` applies whatever the backend; `attempt_cap` applies to the
-/// in-process and Kafka feeds, and a backend that cannot honor it refuses
-/// it; a source that re-enqueues units caps them at it. `location` names a job location for a source that reads one, and
-/// `settling_window` is the settling window of a source that ends a job
-/// with a location. `store` names the `stores:` entry the backend connects
-/// with, which it reads through
-/// [`ComponentConfig::store_of`](super::ComponentConfig::store_of). The
-/// in-process feed refuses `location`, `settling_window` and `store`.
+/// One key names the backend, as in `source:`, and the backend decodes the
+/// body of that key. The [`feed:`
+/// reference](https://spate.kainth.dev/docs/user/reference/configuration#feed)
+/// describes the keys that every backend shares. A backend reads the store
+/// that the section names through
+/// [`ComponentConfig::store_of`](super::ComponentConfig::store_of).
 ///
 /// ```yaml
 /// feed:
@@ -34,28 +30,18 @@ use std::time::Duration;
 #[non_exhaustive]
 pub struct FeedSection {
     backend: ComponentConfig,
-    /// Units the source holds and reads at once. `None` leaves the source's
-    /// own default.
+    /// How many units the source reads at the same time. `None` leaves the
+    /// source's own default.
     pub units_held: Option<NonZeroUsize>,
-    /// The delivery on which a failed unit moves to its feed's dead-letter
-    /// destination, on the in-process and Kafka feeds. The Kafka feed also
-    /// moves a unit whose recorded deliveries have reached it, without
-    /// delivering it again. `None` leaves
-    /// [`DEFAULT_ATTEMPT_CAP`](crate::feed::DEFAULT_ATTEMPT_CAP). A backend
-    /// that cannot honor the key refuses it. A source that re-enqueues units
-    /// caps their re-enqueues at it.
+    /// The delivery on which a failed unit becomes a dead letter. `None`
+    /// leaves [`DEFAULT_ATTEMPT_CAP`](crate::feed::DEFAULT_ATTEMPT_CAP).
     pub attempt_cap: Option<NonZeroU32>,
-    /// A job location, an object-store prefix, for a source that reads
-    /// one; that source defines what the prefix holds. `None` when the
-    /// section names none.
-    /// The in-process feed refuses one.
+    /// The job location, an object-store prefix. `None` when the section names
+    /// none.
     pub location: Option<String>,
-    /// The settling window of a job with a `location`, for a source that ends
-    /// one through an [`EndCheck`](crate::feed::EndCheck): how long the feed
-    /// must read empty before the job ends. The source's page says what else
-    /// it bounds. `None` leaves
-    /// [`DEFAULT_SETTLING_WINDOW`](crate::feed::DEFAULT_SETTLING_WINDOW). The
-    /// in-process feed refuses one.
+    /// How long the feed must read empty before an
+    /// [`EndCheck`](crate::feed::EndCheck) ends a job with a `location`. `None`
+    /// leaves [`DEFAULT_SETTLING_WINDOW`](crate::feed::DEFAULT_SETTLING_WINDOW).
     pub settling_window: Option<Duration>,
 }
 
@@ -179,57 +165,63 @@ impl FeedSection {
     }
 }
 
+/// The keys of the `feed:` section that every backend shares.
+// No `Debug`: a `location` can hold credentials.
+#[derive(Deserialize)]
+struct FeedKeys {
+    /// How many units the source reads at the same time. If it is not set, the
+    /// source uses its own default, which its page gives. Increase it to read
+    /// more units at once, which uses more memory. A source that reads a unit
+    /// in parts can count each part. The minimum is 1.
+    units_held: Option<NonZeroUsize>,
+    /// The delivery on which a failed unit becomes a dead letter, on the
+    /// `memory` and Kafka feeds. If it is not set, this is the tenth delivery.
+    /// Increase it if units often fail for a short time. Decrease it to stop
+    /// sooner on a unit that always fails. A source that puts units back in the
+    /// feed also stops at this number. A feed that has its own limit, such as
+    /// SQS, refuses this key. The minimum is 1.
+    attempt_cap: Option<NonZeroU32>,
+    /// The [job
+    /// location](https://spate.kainth.dev/docs/user/reference/glossary#job-location),
+    /// which is an object-store prefix. Set it for a job that must end. Without
+    /// it, a job on a durable feed does not end. The page of the source says
+    /// what the prefix holds. The `memory` feed refuses it.
+    location: Option<String>,
+    /// How long the feed must stay empty before a job with a `location` ends.
+    /// At startup, a worker waits for the job's lister for up to the same time.
+    /// If it is not set, this is 5 minutes. Increase it if the lister starts
+    /// slowly. The range is `20s` to `1day`, and some feeds have a larger
+    /// minimum. It needs a `location`, and the `memory` feed refuses it. See
+    /// [How a bounded job
+    /// ends](https://spate.kainth.dev/docs/user/concepts/work-feed#how-a-bounded-job-ends).
+    #[serde(default, with = "humantime_serde")]
+    settling_window: Option<Duration>,
+    /// The name of the entry in `stores` that the feed connects with. The page
+    /// of the feed says which type of store it needs. The `memory` feed refuses
+    /// it.
+    store: Option<String>,
+}
+
 impl<'de> Deserialize<'de> for FeedSection {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: serde::Deserializer<'de>,
     {
-        use serde::de::Error as _;
         let keys = serde_yaml::Mapping::deserialize(deserializer)?;
-        let ([units_held, attempt_cap, location, settling_window, store], backend) =
-            super::component::split_backend::<D::Error, 5>(
-                keys,
-                "`feed:`",
-                "backend",
-                [
-                    "units_held",
-                    "attempt_cap",
-                    "location",
-                    "settling_window",
-                    "store",
-                ],
-                "`memory: {}`",
-            )?;
-        let units_held = units_held
-            .map(|v| {
-                Option::<NonZeroUsize>::deserialize(v)
-                    .map_err(|e| D::Error::custom(format!("units_held: {e}")))
-            })
-            .transpose()?
-            .flatten();
-        let attempt_cap = attempt_cap
-            .map(|v| {
-                Option::<NonZeroU32>::deserialize(v)
-                    .map_err(|e| D::Error::custom(format!("attempt_cap: {e}")))
-            })
-            .transpose()?
-            .flatten();
-        let location = location
-            .map(|v| {
-                Option::<String>::deserialize(v)
-                    .map_err(|e| D::Error::custom(format!("location: {e}")))
-            })
-            .transpose()?
-            .flatten();
-        let settling_window = settling_window
-            .map(|v| {
-                humantime_serde::Serde::<Option<Duration>>::deserialize(v)
-                    .map(humantime_serde::Serde::into_inner)
-                    .map_err(|e| D::Error::custom(format!("settling_window: {e}")))
-            })
-            .transpose()?
-            .flatten();
-        let mut backend = backend.named_by(store)?;
+        let (common, backend) = super::component::split_common::<FeedKeys, D::Error>(
+            keys,
+            "`feed:`",
+            "backend",
+            "`memory: {}`",
+        )?;
+        let FeedKeys {
+            units_held,
+            attempt_cap,
+            location,
+            settling_window,
+            store,
+        } = common;
+        let mut backend = backend.named_by(store.map(serde_yaml::Value::String))?;
         backend.set_section("feed");
         Ok(FeedSection {
             backend,
@@ -261,7 +253,7 @@ mod tests {
     fn one_backend_sits_beside_the_common_keys() {
         let s = parse(
             "units_held: 12\nattempt_cap: 3\nlocation: s3://ops/jobs/a/\n\
-             settling_window: 2m 30s\nmemory: { x: 7 }\n",
+             settling_window: 2m 30s\nstore: ops\nmemory: { x: 7 }\n",
         )
         .unwrap();
         assert_eq!(s.backend().component_type(), "memory");
@@ -269,10 +261,16 @@ mod tests {
         assert_eq!(s.attempt_cap, NonZeroU32::new(3));
         assert_eq!(s.location.as_deref(), Some("s3://ops/jobs/a/"));
         assert_eq!(s.settling_window, Some(Duration::from_secs(150)));
+        assert_eq!(s.backend().store_name(), Some("ops"));
         let body: Body = s.backend().deserialize_into().unwrap();
         assert_eq!(body.x, 7);
 
-        let bare = parse("memory: {}\nlocation: null\nsettling_window: null\n").unwrap();
+        let bare = parse(
+            "memory: {}\nunits_held: null\nattempt_cap: null\nlocation: null\n\
+             settling_window: null\nstore: null\n",
+        )
+        .unwrap();
+        assert_eq!(bare.backend().store_name(), None);
         assert_eq!(bare.units_held, None);
         assert_eq!(bare.attempt_cap, None);
         assert_eq!(bare.location, None);
@@ -451,6 +449,86 @@ mod tests {
             err.contains("`memory`") && !err.contains("must be from"),
             "{err}"
         );
+    }
+
+    /// Pins the whole error for a misspelled common key, which lists the common
+    /// keys. A wrong value beside it does not change the error.
+    #[test]
+    fn a_misspelled_key_is_reported_before_a_wrong_value() {
+        for wrong in ["", "units_held: x\n"] {
+            let err = parse(&format!("memory: {{}}\n{wrong}unit_held: 4\n")).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                "`feed:` must name exactly one backend beside `units_held`, `attempt_cap`, \
+                 `location`, `settling_window` and `store`; found `memory`, `unit_held`",
+                "{wrong:?}"
+            );
+        }
+    }
+
+    /// Pins the whole error for a wrong value of each common key.
+    #[test]
+    fn a_wrong_value_is_refused_under_its_key() {
+        for (keys, error) in [
+            (
+                "units_held: x",
+                "units_held: invalid type: string \"x\", expected a nonzero usize",
+            ),
+            (
+                "units_held: 0",
+                "units_held: invalid value: integer `0`, expected a nonzero usize",
+            ),
+            (
+                "attempt_cap: true",
+                "attempt_cap: invalid type: boolean `true`, expected a nonzero u32",
+            ),
+            (
+                "attempt_cap: 0",
+                "attempt_cap: invalid value: integer `0`, expected a nonzero u32",
+            ),
+            (
+                "location: 5",
+                "location: invalid type: integer `5`, expected a string",
+            ),
+            (
+                "settling_window: 5",
+                "settling_window: invalid type: integer `5`, expected a duration",
+            ),
+            (
+                "store: 5",
+                "store: invalid type: integer `5`, expected a string",
+            ),
+        ] {
+            let err = parse(&format!("memory: {{}}\n{keys}\n")).unwrap_err();
+            assert_eq!(err.to_string(), error, "{keys}");
+        }
+    }
+
+    /// Pins that the order in the file does not choose which of two wrong
+    /// values is reported.
+    #[test]
+    fn the_first_declared_key_is_reported_in_either_order() {
+        for keys in ["attempt_cap: 0\nlocation: 5", "location: 5\nattempt_cap: 0"] {
+            let err = parse(&format!("memory: {{}}\n{keys}\n")).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                "attempt_cap: invalid value: integer `0`, expected a nonzero u32",
+                "{keys}"
+            );
+        }
+    }
+
+    /// Pins that the error of a loaded file does not quote the value.
+    #[test]
+    fn a_load_error_omits_a_wrong_value() {
+        for key in ["units_held", "settling_window"] {
+            let err = load(&format!("{{ sqs: {{}}, {key}: hunter2 }}")).unwrap_err();
+            assert!(
+                err.starts_with(&format!("invalid configuration at `feed`: {key}: ")),
+                "{err}"
+            );
+            assert!(!err.contains("hunter2"), "{err}");
+        }
     }
 
     /// Pins that a `location` that is not a string is refused under its own

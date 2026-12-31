@@ -603,11 +603,7 @@ pub(super) fn format_section<E: serde::de::Error>(
 }
 
 /// Split a role section (`feed:`, a sink section) into the values of its
-/// `common` keys, in order, and its one backend. Every key left after the
-/// common ones names a backend, so a misspelled common key shows up as a
-/// second backend. `role` names the section in an error, `noun` what its
-/// kind key selects, such as `backend` or `format`, and `example` shows a
-/// kind key.
+/// `common` keys, in order, and its one backend, as [`one_backend`] reads it.
 pub(super) fn split_backend<E: serde::de::Error, const N: usize>(
     mut keys: serde_yaml::Mapping,
     role: &str,
@@ -616,6 +612,83 @@ pub(super) fn split_backend<E: serde::de::Error, const N: usize>(
     example: &str,
 ) -> Result<([Option<serde_yaml::Value>; N], ComponentConfig), E> {
     let values = common.map(|key| keys.remove(key));
+    let backend = one_backend(keys, role, noun, &common, example)?;
+    Ok((values, backend))
+}
+
+/// Split a role section into its common keys, decoded as a `T`, and its one
+/// backend, as [`one_backend`] reads it. The fields of `T` are the common
+/// keys, and an error names them in the order `T` declares them. `T` derives
+/// `Deserialize`, with no flattened field and no alias.
+pub(super) fn split_common<T: DeserializeOwned, E: serde::de::Error>(
+    mut keys: serde_yaml::Mapping,
+    role: &str,
+    noun: &str,
+    example: &str,
+) -> Result<(T, ComponentConfig), E> {
+    let names = field_names::<T>();
+    // Declaration order, so the order in the file does not choose which of
+    // two wrong values is reported.
+    let common = names
+        .iter()
+        .filter_map(|name| keys.remove_entry(*name))
+        .collect();
+    let backend = one_backend(keys, role, noun, names, example)?;
+    let common = serde_path_to_error::deserialize(serde_yaml::Value::Mapping(common))
+        .map_err(|e| E::custom(format!("{}: {}", e.path(), e.inner())))?;
+    Ok((common, backend))
+}
+
+/// The YAML names of the fields of `T`, a struct that derives `Deserialize`.
+fn field_names<T: DeserializeOwned>() -> &'static [&'static str] {
+    use serde::de::value;
+
+    /// Keeps the names the derive passes to `deserialize_struct`, then fails.
+    struct Names<'a>(&'a mut &'static [&'static str]);
+
+    impl<'de> serde::Deserializer<'de> for Names<'_> {
+        type Error = value::Error;
+
+        fn deserialize_struct<V: serde::de::Visitor<'de>>(
+            self,
+            _name: &'static str,
+            fields: &'static [&'static str],
+            visitor: V,
+        ) -> Result<V::Value, Self::Error> {
+            *self.0 = fields;
+            self.deserialize_any(visitor)
+        }
+
+        fn deserialize_any<V: serde::de::Visitor<'de>>(
+            self,
+            _visitor: V,
+        ) -> Result<V::Value, Self::Error> {
+            Err(serde::de::Error::custom("only the field names are read"))
+        }
+
+        serde::forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+            bytes byte_buf option unit unit_struct newtype_struct seq tuple
+            tuple_struct map enum identifier ignored_any
+        }
+    }
+
+    let mut names: &'static [&'static str] = &[];
+    let _ = T::deserialize(Names(&mut names));
+    names
+}
+
+/// The one backend among `keys`, the keys left after the `common` ones. Each
+/// names a backend, so a misspelled common key shows up as a second backend.
+/// `role` names the section in an error, `noun` what its kind key selects,
+/// such as `backend` or `format`, and `example` shows a kind key.
+fn one_backend<E: serde::de::Error>(
+    keys: serde_yaml::Mapping,
+    role: &str,
+    noun: &str,
+    common: &[&str],
+    example: &str,
+) -> Result<ComponentConfig, E> {
     if keys.len() != 1 {
         let found: Vec<String> = keys
             .keys()
@@ -629,14 +702,12 @@ pub(super) fn split_backend<E: serde::de::Error, const N: usize>(
         } else {
             format!(
                 "{role} must name exactly one {noun} beside {}; found {}",
-                key_list(&common),
+                key_list(common),
                 found.join(", ")
             )
         }));
     }
-    let backend =
-        ComponentConfig::deserialize(serde_yaml::Value::Mapping(keys)).map_err(E::custom)?;
-    Ok((values, backend))
+    ComponentConfig::deserialize(serde_yaml::Value::Mapping(keys)).map_err(E::custom)
 }
 
 /// `` `a`, `b` and `c` ``.
@@ -925,6 +996,20 @@ mod tests {
         let err = cc.deserialize_into::<FakeKafkaConfig>().unwrap_err();
         assert!(err.to_string().contains("chunk"), "{err}");
         assert!(!parse("memory:\n").unwrap().has_body_key("chunk"));
+    }
+
+    #[test]
+    fn field_names_reads_the_yaml_names_in_declaration_order() {
+        #[derive(Deserialize)]
+        #[allow(dead_code)]
+        struct Keys {
+            zone: Option<String>,
+            #[serde(rename = "type")]
+            kind: u32,
+            #[serde(default, with = "humantime_serde")]
+            after: Option<std::time::Duration>,
+        }
+        assert_eq!(field_names::<Keys>(), ["zone", "type", "after"]);
     }
 
     /// The key list in a split error reads as prose for one, two and more keys.

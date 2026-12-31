@@ -98,7 +98,7 @@ RabbitMQ, would name its destination `queue`.
 `a_misspelled_framework_key_is_refused_as_a_second_backend` and
 `chunk_inside_a_body_is_rejected`. `crates/spate-core/src/config/sink.rs`:
 `an_empty_overlay_keeps_the_base_exactly`.
-`crates/spate-core/src/pipeline/builder.rs`:
+`crates/spate-core/src/pipeline/builder/tests/sink_settings.rs`:
 `a_yaml_pool_block_overlays_the_base_and_code_replaces_it` and
 `each_key_set_in_yaml_and_in_code_collides`.
 `crates/spate-test/tests/sink_pool_keys.rs` pins that the resolved pool reaches

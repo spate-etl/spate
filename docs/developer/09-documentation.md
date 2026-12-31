@@ -413,8 +413,8 @@ State any other form that it accepts in the rustdoc of the field, as `compressio
 The command fails on a type, a default or an attribute that it does not read.
 Add that form and its test to [`option_docs.rs`](repo:xtask/src/commands/option_docs.rs).
 
-Some pages still hold a table that is written by hand.
-When you convert a table, convert all of it, and never mix the two forms for one struct.
+Write a table by hand only when it does not list the fields of a config struct, as the table of the `${VAR}` forms does.
+Never mix the two forms for one struct.
 
 **Why:** a table written by hand repeats the struct, and one of the two copies goes stale.
 

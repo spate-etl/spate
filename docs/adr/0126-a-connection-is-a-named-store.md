@@ -95,7 +95,7 @@ The other options were set aside for these reasons:
 ### Confirmation
 
 `into_runtime_refuses_an_unused_store` in
-`crates/spate-core/src/pipeline/builder.rs`,
+`crates/spate-core/src/pipeline/builder/tests/claims.rs`,
 `an_undeclared_store_fails_at_the_section_store_key` in
 `crates/spate-core/src/config/mod.rs`, and
 `refuse_store_refuses_any_named_store` in

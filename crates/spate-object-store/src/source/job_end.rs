@@ -324,15 +324,8 @@ mod tests {
     use crate::source::testutil;
     use spate_core::clock::tokio::TestClock;
     use spate_core::feed::wake_channel;
+    use spate_test_support::one_worker_runtime;
     use std::cell::Cell;
-
-    fn runtime() -> tokio::runtime::Runtime {
-        tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_all()
-            .build()
-            .unwrap()
-    }
 
     fn solo(rt: &tokio::runtime::Runtime) -> JobEnd {
         let mut end = JobEnd::new(
@@ -350,7 +343,7 @@ mod tests {
     /// the job complete.
     #[test]
     fn a_closing_receive_that_takes_a_unit_restarts_the_check() {
-        let rt = runtime();
+        let rt = one_worker_runtime();
         let (feed, _script) = spate_test::scripted_feed();
         let mut end = solo(&rt);
         let receives = Cell::new(0);
@@ -376,7 +369,7 @@ mod tests {
     /// run as stalled.
     #[test]
     fn a_seeded_check_completes_over_dead_letters_and_logs_their_count() {
-        let rt = runtime();
+        let rt = one_worker_runtime();
         let (feed, script) = spate_test::scripted_feed();
         let receipt = script.deliver(spate_core::feed::Unit::new("a", b"a".to_vec()));
         script.dead_letter(receipt);
@@ -415,7 +408,7 @@ mod tests {
     /// and any other job as a bounded job.
     #[test]
     fn the_end_line_names_a_seeded_run() {
-        let rt = runtime();
+        let rt = one_worker_runtime();
         let ended = |mut end: JobEnd| {
             let (feed, _script) = spate_test::scripted_feed();
             let logs = spate_test::capture_logs(tracing::Level::INFO, || {
@@ -452,7 +445,7 @@ mod tests {
     /// its poll timeout.
     #[test]
     fn a_finished_marker_read_wakes_the_reader() {
-        let rt = runtime();
+        let rt = one_worker_runtime();
         let store: Arc<dyn ObjectStore> = Arc::new(object_store::memory::InMemory::new());
         let location = Location::parse("s3://ops/jobs/a/", "s3://data/events/").unwrap();
         let mut end = JobEnd::new(
@@ -481,7 +474,7 @@ mod tests {
     #[test]
     fn the_poll_a_marker_read_wakes_reads_its_answer() {
         use object_store::ObjectStoreExt as _;
-        let rt = runtime();
+        let rt = one_worker_runtime();
         let store: Arc<dyn ObjectStore> = Arc::new(object_store::memory::InMemory::new());
         let location = Location::parse("s3://ops/jobs/a/", "s3://data/events/").unwrap();
         rt.block_on(store.put(
@@ -526,7 +519,7 @@ mod tests {
     #[test]
     fn a_fatal_marker_read_fails_the_run() {
         use object_store::ObjectStoreExt as _;
-        let rt = runtime();
+        let rt = one_worker_runtime();
         let store: Arc<dyn ObjectStore> = Arc::new(object_store::memory::InMemory::new());
         let location = Location::parse("s3://ops/jobs/a/", "s3://data/events/").unwrap();
         rt.block_on(store.put(&location.end(), b"not a marker".to_vec().into()))
@@ -589,7 +582,7 @@ mod tests {
                 extensions: Default::default(),
             }))
         }
-        let rt = runtime();
+        let rt = one_worker_runtime();
         let store: Arc<dyn ObjectStore> = Arc::new(testutil::HookStore {
             get: Some(hanging_get),
             ..testutil::HookStore::default()

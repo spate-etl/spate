@@ -43,6 +43,8 @@ mod kafka_config;
 mod openssl;
 mod registry_stub;
 mod returns;
+#[cfg(feature = "runtime")]
+mod runtime;
 #[cfg(feature = "s3")]
 mod s3;
 mod s3_stub;
@@ -90,6 +92,8 @@ pub use openssl::assert_openssl_runs_through_exit;
 pub use openssl::leave_openssl_running;
 pub use registry_stub::{RegistryRequest, RegistryStub};
 pub use returns::{assert_returns, returns_within};
+#[cfg(feature = "runtime")]
+pub use runtime::one_worker_runtime;
 #[cfg(feature = "s3")]
 pub use s3::{ACCESS_KEY, REGION, RGW_OPAQUE_DATA, S3Store, SECRET_KEY, Store, stub_store_builder};
 pub use s3_stub::{

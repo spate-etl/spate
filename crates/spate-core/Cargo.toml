@@ -71,9 +71,9 @@ libc = { workspace = true }
 # test in `src/` may use from it is in docs/developer/04-writing-a-test.md.
 [target.'cfg(not(loom))'.dev-dependencies]
 spate-test = { path = "../spate-test" }
-# `TestCa`, for the `tls` tests. Its TLS helpers use tokio::net, which loom
-# compiles out; the edge above without the feature serves loom builds.
-spate-test-support = { workspace = true, features = ["tls"] }
+# `one_worker_runtime`, and `TestCa` for the `tls` tests. Loom compiles out the
+# tokio they use; the edge above without the features serves loom builds.
+spate-test-support = { workspace = true, features = ["runtime", "tls"] }
 
 # The library swaps to loom atomics under `--cfg loom`; a dev-dependency does
 # not reach the library build.

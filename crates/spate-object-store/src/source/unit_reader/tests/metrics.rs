@@ -47,11 +47,7 @@ fn a_released_range_finishing_before_its_barrier_settles_the_gauge_once() {
         let rendered = render_local(|| {
             let metrics = source_metrics(pipeline.clone(), "src");
             // The lane's fetcher has to run while the test polls the lane.
-            let rt = tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(1)
-                .enable_all()
-                .build()
-                .unwrap();
+            let rt = spate_test_support::one_worker_runtime();
             let store = object_store::memory::InMemory::new();
             let body = b"line\n".repeat(40);
             let size = body.len() as u64;

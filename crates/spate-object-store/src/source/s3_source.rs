@@ -1262,11 +1262,7 @@ mod tests {
         use spate_core::source::SourceLane as _;
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("a.ndjson"), b"{\"k\":1}\n").unwrap();
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_all()
-            .build()
-            .unwrap();
+        let rt = spate_test_support::one_worker_runtime();
         let feed = MemoryFeed::new();
         let key = dir
             .path()
@@ -1318,11 +1314,7 @@ mod tests {
     /// A source over `body`, naming the `s3` store `store` when given, on its
     /// own runtime.
     fn source_in(body: &str, store: Option<&str>) -> (S3Source, tokio::runtime::Runtime) {
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_all()
-            .build()
-            .unwrap();
+        let rt = spate_test_support::one_worker_runtime();
         let source = S3Source::from_component_config(
             &source_naming(body, store),
             rt.handle(),
@@ -1484,11 +1476,7 @@ mod tests {
     /// never go to AWS signed with the source's credentials.
     #[test]
     fn a_location_beside_a_source_named_by_another_host_needs_an_endpoint() {
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_all()
-            .build()
-            .unwrap();
+        let rt = spate_test_support::one_worker_runtime();
         let source = |store: &str| {
             S3Source::from_component_config(
                 &source_naming(

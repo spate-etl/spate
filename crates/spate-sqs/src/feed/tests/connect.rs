@@ -1,6 +1,7 @@
 use super::*;
 use spate_core::clock::TestClock;
 use spate_core::error::ConnectErrorKind;
+use spate_test_support::one_worker_runtime;
 use std::sync::mpsc;
 
 /// A store calling the server at `addr` over plain HTTP in `eu-west-2`.
@@ -58,19 +59,11 @@ impl BoundRun {
     }
 }
 
-fn bound_runtime() -> tokio::runtime::Runtime {
-    tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap()
-}
-
 /// Pins the 30 s bound on connecting, timed on the clock it is given, and
 /// that its error names the step under way.
 #[test]
 fn connecting_is_bounded_at_30_seconds_and_names_its_step() {
-    let io = bound_runtime();
+    let io = one_worker_runtime();
     let run = BoundRun::start(io.handle().clone(), |step| {
         hangs_on(step, "reading the queue's ARN")
     });
@@ -98,7 +91,7 @@ fn the_connect_bound_fires_on_any_runtime() {
     let untimed = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap();
-    let stopped = bound_runtime().handle().clone();
+    let stopped = one_worker_runtime().handle().clone();
     for (name, io) in [
         ("current-thread", current.handle().clone()),
         ("timers disabled", untimed.handle().clone()),
@@ -300,7 +293,7 @@ fn a_refused_role_fails_connect_as_refused() {
         let config = SqsFeedConfig::new(format!("http://{addr}/000000000000/jobs"));
         let mut store = store_calling(addr);
         store.role_arn = Some("arn:aws:iam::111122223333:role/reader".to_owned());
-        let io = bound_runtime();
+        let io = one_worker_runtime();
         match SqsFeed::connect(config, store, io.handle()) {
             Err(e) if e.kind() == ConnectErrorKind::Refused => {
                 let shown = chain(&e);
@@ -356,7 +349,7 @@ fn an_sso_403_fails_connect_as_refused_and_its_401_as_unavailable() {
             let config = SqsFeedConfig::new(format!("http://{addr}/000000000000/jobs"));
             let mut store = store_calling(addr);
             store.profile = Some(profile.to_owned());
-            let io = bound_runtime();
+            let io = one_worker_runtime();
             match SqsFeed::connect(config, store, io.handle()) {
                 Err(e) if e.kind() == kind => {
                     let shown = chain(&e);
@@ -465,7 +458,7 @@ fn an_imds_403_fails_connect_as_refused_and_its_401_as_unavailable() {
         let addr: std::net::SocketAddr = addr.parse().unwrap();
         let (_, _, _, _, kind, text) = CASES.iter().find(|c| c.0 == case).unwrap();
         let config = SqsFeedConfig::new(format!("http://{addr}/000000000000/jobs"));
-        let io = bound_runtime();
+        let io = one_worker_runtime();
         match SqsFeed::connect(config, store_calling(addr), io.handle()) {
             Err(e) if e.kind() == *kind => {
                 let shown = chain(&e);
@@ -644,7 +637,7 @@ async fn the_feed_refuses_the_section_keys_it_cannot_honor() {
 /// for its dead-letter queue.
 #[test]
 fn the_connect_bound_names_the_read_it_was_on() {
-    let io = bound_runtime();
+    let io = one_worker_runtime();
     for (url, step) in [
         (
             "http://h/000000000000/jobs",

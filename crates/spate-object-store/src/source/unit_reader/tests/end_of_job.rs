@@ -75,11 +75,7 @@ fn an_unsent_fail_keeps_the_reader_from_draining() {
 /// returned, through `get` when that is set.
 fn marker_end(get: Option<testutil::GetHook>) -> (JobEnd, Arc<TestClock>, tokio::runtime::Runtime) {
     use object_store::ObjectStoreExt as _;
-    let io = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap();
+    let io = spate_test_support::one_worker_runtime();
     let store = testutil::HookStore {
         get,
         ..testutil::HookStore::default()

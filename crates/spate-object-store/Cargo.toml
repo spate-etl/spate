@@ -66,7 +66,7 @@ spate-object-store = { path = ".", features = ["s3", "source", "testing"] }
 # tests build over.
 spate-core = { workspace = true, features = ["testing", "tls-roots"] }
 spate-test = { workspace = true }
-spate-test-support = { workspace = true, features = ["s3", "tls"] }
+spate-test-support = { workspace = true, features = ["runtime", "s3", "tls"] }
 spate-json = { workspace = true }
 crc32fast = { workspace = true }
 miniz_oxide = { workspace = true }

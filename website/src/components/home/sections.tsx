@@ -297,11 +297,8 @@ export function Before(): React.JSX.Element {
           <p>Spate is 0.x. A minor release can contain breaking changes.</p>
         </li>
         <li>
-          <h3>Another tool may fit better</h3>
-          <p>
-            If your volume is low, or you prefer SQL or configuration, another tool is probably a better choice. The same is
-            true if you need time windows or state for each key.
-          </p>
+          <h3>SQL and aggregation</h3>
+          <p>Spate has no SQL, materialized views or time windows. Your destination might.</p>
         </li>
       </ul>
     </Band>

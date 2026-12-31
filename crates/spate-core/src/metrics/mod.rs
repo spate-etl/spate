@@ -391,7 +391,7 @@ pub fn install(settings: &MetricsSettings) -> Result<MetricsHandle, MetricsError
         BuildError::FailedToSetGlobalRecorder(_) => MetricsError::AlreadyInstalled,
         other => MetricsError::Build(other.to_string()),
     })?;
-    let process = metrics_process::Collector::new("process_");
+    let process = metrics_process::Collector::default();
     process.describe();
     process.collect();
     let handle = MetricsHandle {
@@ -1350,8 +1350,8 @@ mod tests {
         assert!(rendered.contains("spate_pipeline_info"));
         assert!(rendered.contains("spate_pipeline_threads"));
         assert!(
-            rendered.contains("process_cpu_seconds_total"),
-            "process collector wired:\n{rendered}"
+            spate_test::metric_value(&rendered, "process_cpu_seconds_total", &[]).is_some(),
+            "process collector wired under the standard name:\n{rendered}"
         );
 
         handle.upkeep_tick();

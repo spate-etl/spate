@@ -74,7 +74,7 @@ decision sets can be asserted directly.
 
 `a_pause_with_no_poll_since_the_last_keeps_its_instant` and
 `a_poll_between_pauses_starts_the_wait_again` in
-`crates/spate-kafka/src/source.rs` test the rule.
+`crates/spate-kafka/src/source/tests/pauses.rs` test the rule.
 `a_poll_between_short_pauses_keeps_the_prefetch` in
 `crates/spate-kafka/tests/mock_cluster.rs` shows a lane's poll restarting the
 wait on a real client.

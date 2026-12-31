@@ -157,7 +157,7 @@ Test a timing property of the code on a clock the test moves.
 Code on OS threads or a multi-thread runtime holds a shared clock, and the test hands it the `TestClock` from the same module.
 That is `spate_core::clock::TestClock` for a `spate_core::clock::SharedClock`, and `spate_core::clock::tokio::TestClock` for a `spate_core::clock::tokio::SharedClock`.
 Code on a current-thread tokio runtime that reads `tokio::time` runs under `#[tokio::test(start_paused = true)]`.
-In [`spate-kafka/src/source.rs`](repo:crates/spate-kafka/src/source.rs), the Kafka source's hold runs on a frozen clock.
+In [`spate-kafka/src/source/tests/rebalance.rs`](repo:crates/spate-kafka/src/source/tests/rebalance.rs), the Kafka source's hold runs on a frozen clock.
 The test moves the clock to one millisecond before the hold's end, and then to the end:
 
 ```rust
@@ -215,7 +215,7 @@ There are two exceptions: the deadline is what the test checks, or the test chec
 **Why:** the code's deadline can end the wait first.
 Its error can then look like the one the test waits for, so the test passes and checks nothing.
 
-The Kafka source's startup deadline reports the last consumer error, so the TLS handshake tests in [`spate-kafka/src/source.rs`](repo:crates/spate-kafka/src/source.rs) set the deadline to an hour:
+The Kafka source's startup deadline reports the last consumer error, so the TLS handshake tests in [`spate-kafka/src/source/tests/errors.rs`](repo:crates/spate-kafka/src/source/tests/errors.rs) set the deadline to an hour:
 
 ```rust
 // Out of real time's reach: the startup deadline's error carries the last

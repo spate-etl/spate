@@ -46,8 +46,11 @@ use tokio::sync::Semaphore;
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct QueueSection {
-    /// Encoded bytes per shard queue, as `8MiB`-style sizes or a plain byte
-    /// count. Above zero, and at most [`Semaphore::MAX_PERMITS`] chunks.
+    /// How much encoded data the queue of each shard can hold. The queue holds
+    /// whole chunks, so the pipeline divides this size by `chunk.target_bytes`
+    /// and rounds up. Increase it if the queue becomes full while the sink can
+    /// accept more writes. It must be more than 0. See
+    /// [Queues](https://spate.kainth.dev/docs/user/deployment/tuning#queues).
     pub max_bytes: ByteSize,
 }
 
@@ -100,20 +103,23 @@ impl QueueSection {
 #[serde(deny_unknown_fields, default)]
 #[non_exhaustive]
 pub struct BatchSection {
-    /// Seal at this many rows (for a message-oriented sink, messages).
-    ///
-    /// Must be at least 1; [`SinkPoolConfig::validate`] rejects `0`.
+    /// How many rows a batch can have before the sink writes it. For a message
+    /// sink, a row is a message. The last chunk can take the batch above this
+    /// number. Increase it to make fewer, larger writes. The minimum is 1. See
+    /// [Sink
+    /// batching](https://spate.kainth.dev/docs/user/deployment/tuning#sink-batching-batchmax_rows--batchmax_bytes--batchlinger).
     pub max_rows: u64,
-    /// Seal at this many encoded, uncompressed bytes.
-    ///
-    /// Must be greater than zero; [`SinkPoolConfig::validate`] rejects `0`.
+    /// How much encoded data a batch can have before the sink writes it,
+    /// without compression. The last chunk can take the batch above this size.
+    /// Larger batches use more memory and need a larger
+    /// `backpressure.max_inflight_bytes`. It must be more than 0. See [Sizing
+    /// the
+    /// budget](https://spate.kainth.dev/docs/user/concepts/backpressure#sizing-the-budget).
     #[serde(serialize_with = "ser_byte_size_exact")]
     pub max_bytes: ByteSize,
-    /// Seal a non-empty batch this long after its first chunk arrived,
-    /// bounding latency at low throughput.
-    ///
-    /// At most a year ([`LONGEST_DEADLINE`]); [`SinkPoolConfig::validate`]
-    /// rejects more.
+    /// How long after its first chunk the sink writes a batch that is not full.
+    /// Increase it if the batches are too small. Decrease it to write the
+    /// records sooner.
     #[serde(with = "humantime_serde")]
     pub linger: Duration,
 }
@@ -133,12 +139,11 @@ impl Default for BatchSection {
 #[serde(deny_unknown_fields, default)]
 #[non_exhaustive]
 pub struct InflightSection {
-    /// Concurrent sealed batches per shard (for a replicated sink, writes to
-    /// different replicas). While all permits are taken the worker stops
-    /// consuming its queue, which fills and surfaces as backpressure.
-    ///
-    /// Must be at least 1 and at most tokio's [`Semaphore::MAX_PERMITS`];
-    /// [`SinkPoolConfig::validate`] rejects anything else.
+    /// How many batches each shard can write at the same time. When a shard is
+    /// at this limit, its queue fills and then the sources pause. Increase it
+    /// if the sink can accept more writes. More writes at the same time use
+    /// more memory. The minimum is 1. See
+    /// [Concurrency](https://spate.kainth.dev/docs/user/deployment/tuning#concurrency-inflightmax_per_shard).
     pub max_per_shard: usize,
 }
 
@@ -154,27 +159,35 @@ impl Default for InflightSection {
 #[serde(deny_unknown_fields, default)]
 #[non_exhaustive]
 pub struct RetrySection {
-    /// First backoff delay.
+    /// How long the sink waits after the first failure of a batch before it
+    /// tries again. Later waits grow from this one, as `multiplier` sets.
+    /// Increase it to put less load on a system that recovers from a failure.
+    /// It must be more than `0s`, and it cannot be more than `max`.
     #[serde(with = "humantime_serde")]
     pub initial: Duration,
-    /// Backoff cap.
+    /// The longest time that the sink waits between two attempts. Increase it
+    /// to put less load on a system that does not answer. Decrease it to
+    /// continue sooner after an outage. It must be more than `0s`.
     #[serde(with = "humantime_serde")]
     pub max: Duration,
-    /// Backoff growth factor per attempt.
+    /// How much longer each wait is than the wait before it. With `2.0`, each
+    /// wait is two times as long, until it reaches `max`. Increase it to reach
+    /// `max` after fewer attempts. With `1.0`, all the waits are equal. From
+    /// `1.0` to `1e9`.
     pub multiplier: f64,
-    /// Fraction of the delay randomized away (`0.0..=1.0`).
+    /// The largest part of each wait that the sink removes at random. With
+    /// `0.2`, a wait is between 80% and 100% of its full length. This keeps the
+    /// shards from trying again at the same time. Increase it if many shards or
+    /// instances write to the same system. From `0.0` to `1.0`.
     pub jitter: f64,
-    /// Total write attempts before the batch is abandoned (acknowledgments
-    /// failed, watermark stalls). `0` means unbounded, retrying until the drain
-    /// deadline, at which point the attempt in flight is aborted and the batch
-    /// abandoned. The at-least-once default.
-    ///
-    /// An unbounded policy holds its in-flight slot
-    /// ([`InflightSection::max_per_shard`]) for the whole outage, since a slot
-    /// frees only when its write task ends. That is how a down sink
-    /// back-pressures the source rather than buffering, and it means a shard
-    /// talking to a dead sink runs at zero in-flight capacity until either the
-    /// sink recovers or the drain deadline arrives.
+    /// How many times the sink tries to write a batch. With `0`, it tries until
+    /// the write succeeds or the pipeline stops. With a limit, the sink
+    /// abandons the batch after the last attempt. If an error is not temporary,
+    /// the sink abandons the batch at once. The pipeline then fails after
+    /// `checkpoint.stalled_fail_after`, and the source sends the records again
+    /// after a restart. A [seeded S3
+    /// run](https://spate.kainth.dev/docs/user/connectors/sources/s3#seeded-runs)
+    /// does not fail, and can end without these records.
     pub max_attempts: u32,
 }
 
@@ -302,22 +315,19 @@ impl RetrySection {
 #[serde(deny_unknown_fields, default)]
 #[non_exhaustive]
 pub struct BreakerSection {
-    /// Consecutive failures that open the breaker, quarantining that endpoint.
-    ///
-    /// Must be at least 1; [`validate`](Self::validate) rejects `0`.
+    /// How many writes to a replica must fail in sequence before the sink stops
+    /// using the replica. Increase it if short faults stop a replica that
+    /// works. The minimum is 1.
     pub failure_threshold: u32,
-    /// How long an open breaker rejects a replica before probing again.
-    ///
-    /// Also bounds how long a batch parked behind a fully-probing shard waits
-    /// before re-checking of its own accord (clamped to `[100ms, 30s]`).
-    /// At most [`MAX_OPEN_FOR`](Self::MAX_OPEN_FOR);
-    /// [`validate`](Self::validate) rejects more.
+    /// How long the sink does not use a replica that failed. After this time,
+    /// it tries the replica again. Increase it if a replica needs more time to
+    /// recover. It must be more than `0s`.
     #[serde(with = "humantime_serde")]
     pub open_for: Duration,
-    /// Concurrent probe writes allowed while half-open.
-    ///
-    /// Must be at least 1; [`validate`](Self::validate) rejects `0`, which
-    /// taken literally would mean the replica never recovers.
+    /// How many writes the sink can send at the same time to a replica that it
+    /// tries again. The sink uses the replica normally after one of them
+    /// succeeds. Keep `1`, unless one slow write delays the recovery. The
+    /// minimum is 1.
     pub half_open_probes: u32,
 }
 

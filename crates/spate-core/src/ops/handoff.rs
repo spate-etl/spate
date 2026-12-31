@@ -14,6 +14,7 @@ use super::Collector;
 use super::chain::{FatalSlot, OpMeterSlot, StageLifecycle};
 use crate::backpressure::InflightBudget;
 use crate::checkpoint::{AckSet, BatchId};
+use crate::config::chunk::ChunkSection;
 use crate::deser::RecFamily;
 use crate::error::{ErrorClass, ErrorPolicy, FatalError};
 use crate::record::{Flow, NO_EVENT_TIME_MS, Record};
@@ -52,9 +53,10 @@ pub struct ChunkConfig {
 
 impl Default for ChunkConfig {
     fn default() -> Self {
+        let section = ChunkSection::default();
         ChunkConfig {
-            target_bytes: 64 * 1024,
-            encode_policy: ErrorPolicy::Skip,
+            target_bytes: section.target_bytes.as_u64() as usize,
+            encode_policy: section.encode_policy.into(),
         }
     }
 }

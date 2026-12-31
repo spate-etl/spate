@@ -652,7 +652,8 @@ impl<W: ShardWriter> ShardWorker<W> {
     /// Spawn the write task for a sealed batch and record its task id, so a
     /// panic (whose `JoinError` carries only the id) abandons exactly this
     /// batch. The `permit` is held for the task's lifetime and releases on
-    /// completion or abort.
+    /// completion or abort. The waits between attempts are included, so an
+    /// outage stops the source instead of filling memory.
     #[allow(clippy::too_many_arguments)]
     fn spawn_write(
         &self,

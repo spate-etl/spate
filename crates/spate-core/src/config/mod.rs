@@ -84,7 +84,7 @@
 //! assert_eq!(cfg.source.component_type(), "memory");
 //! ```
 
-mod chunk;
+pub(crate) mod chunk;
 mod component;
 mod duration;
 mod error;
@@ -127,11 +127,6 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
-
-/// Accept `64KiB`-style sizes on the wire into a private `u64` field.
-pub(crate) fn de_byte_size<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
-    ByteSize::deserialize(d).map(|b| b.as_u64())
-}
 
 /// Write a `ByteSize` as its byte count. Its own `Serialize` rounds to one
 /// decimal place, and the sink overlay round-trips each pool block through
@@ -338,8 +333,10 @@ pub struct CheckpointSection {
     #[serde(with = "humantime_serde")]
     pub drain_timeout: Duration,
     /// How long a partition can wait behind a failed batch before the pipeline
-    /// fails. After a restart, the source sends the records again. Decrease it
-    /// to restart sooner after such a failure. It must be more than `0s`. See
+    /// fails. After a restart, the source sends the records again. A [seeded S3
+    /// run](https://spate.kainth.dev/docs/user/connectors/sources/s3#seeded-runs)
+    /// does not fail, and can end without these records. Decrease it to restart
+    /// sooner after such a failure. It must be more than `0s`. See
     /// [Checkpointing](https://spate.kainth.dev/docs/user/deployment/tuning#checkpointing-checkpoint).
     #[serde(with = "humantime_serde")]
     pub stalled_fail_after: Duration,

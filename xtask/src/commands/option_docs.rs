@@ -299,6 +299,8 @@ fn row(
             ("skip", None) => return Ok(None),
             ("default", value) => default = Some(value),
             ("with" | "deserialize_with", Some(value)) => with = Some(value),
+            // How a value is written has no effect on what a config file holds.
+            ("serialize_with", Some(_)) => {}
             _ => return Err(unread(&format!("`#[serde({arg})]`"))),
         }
     }
@@ -530,12 +532,29 @@ fn literal(expr: &Expr, ty: &Type, source: &Source<'_>) -> Result<String, String
                 ([.., of, variant], Some((item, items))) if item.ident == of => {
                     variant_word(variant, &item, &items)?
                 }
+                ([root, path @ .., name], None) if root == "crate" && !path.is_empty() => {
+                    return constant(name, &path.join("::"), ty, source);
+                }
                 _ => None,
             }
         }
         _ => None,
     };
     word.ok_or_else(|| unread("the value in the `impl Default` of the struct"))
+}
+
+/// The value of the constant `name` in the module `path` of the crate.
+fn constant(name: &str, path: &str, ty: &Type, source: &Source<'_>) -> Result<String, String> {
+    let what = format!("the constant `crate::{path}::{name}`");
+    let (file, items) = module_items(path, &what, source)?;
+    let value = items
+        .iter()
+        .find_map(|item| match item {
+            Item::Const(c) if c.ident == name => Some(&c.expr),
+            _ => None,
+        })
+        .ok_or_else(|| format!("{what} is not in {}", file.display()))?;
+    literal(value, ty, source)
 }
 
 /// A variant of an enum, and the word a config file writes for it.
@@ -735,6 +754,19 @@ fn module<'a>(
     all.iter().find(|(file, _)| files.contains(file))
 }
 
+/// The file of the module `path` and the items in it. `what` is the item that
+/// the caller looks for, as an error names it.
+fn module_items<'a>(
+    path: &str,
+    what: &str,
+    source: &Source<'a>,
+) -> Result<(&'a Path, Vec<Item>), String> {
+    let (file, text) =
+        module(path, source.path, source.all).ok_or_else(|| format!("no file holds {what}"))?;
+    let parsed = syn::parse_file(text).map_err(|e| format!("{}: {e}", file.display()))?;
+    Ok((file, parsed.items))
+}
+
 /// What the default function `name` returns, as a config file writes it.
 /// `name` is a function in the same file, or a `crate::` path.
 fn default_value(name: &str, source: &Source<'_>) -> Result<String, String> {
@@ -745,14 +777,9 @@ fn default_value(name: &str, source: &Source<'_>) -> Result<String, String> {
             let path = path
                 .strip_prefix("crate::")
                 .ok_or_else(|| unread(&format!("the path of the default function `{name}`")))?;
-            let (file, text) = module(path, source.path, source.all)
-                .ok_or_else(|| format!("no file holds the default function `{name}`"))?;
-            parsed = syn::parse_file(text).map_err(|e| format!("{}: {e}", file.display()))?;
-            (
-                parsed.items.as_slice(),
-                ident,
-                format!("in {}", file.display()),
-            )
+            let file;
+            (file, parsed) = module_items(path, &format!("the default function `{name}`"), source)?;
+            (parsed.as_slice(), ident, format!("in {}", file.display()))
         }
     };
     let function = items
@@ -1791,6 +1818,90 @@ mod tests {
         );
     }
 
+    /// A constant is read by its full path, from the struct's own crate. The
+    /// module holds another constant first.
+    #[test]
+    fn a_struct_default_renders_a_constant_of_the_same_crate() {
+        let render = |value: &str, module: &str| {
+            let demo = format!(
+                "#[derive(Deserialize)]\n#[serde(default)]\nstruct Demo {{\n/// A.\na: f64,\n}}\n\
+                 impl Default for Demo {{ fn default() -> Self {{ Demo {{ a: {value} }} }} }}"
+            );
+            let sources = [
+                (
+                    "crates/a/src/wait.rs",
+                    "const JITTER: f64 = 0.1;".to_owned(),
+                ),
+                ("crates/b/src/sink/config.rs", demo),
+                (
+                    module,
+                    "const OTHER: f64 = 0.3; const JITTER: f64 = 0.2; const COUNT: u32 = 2;"
+                        .to_owned(),
+                ),
+            ]
+            .map(|(path, text)| (PathBuf::from(path), text));
+            find("Demo", &sources).expect("declares Demo once").1
+        };
+        let row = Ok(
+            "| Key | Type | Default | Description |\n|---|---|---|---|\n\
+             | `a` | float | `0.2` | A. |\n"
+                .to_owned(),
+        );
+        assert_eq!(render("crate::wait::JITTER", "crates/b/src/wait.rs"), row);
+        assert_eq!(
+            render("crate::wait::JITTER", "crates/b/src/wait/mod.rs"),
+            row
+        );
+        assert_eq!(
+            render("crate::x::wait::JITTER", "crates/b/src/x/wait.rs"),
+            row
+        );
+        assert_eq!(
+            render("crate::wait::JITTER", "crates/b/src/other.rs"),
+            Err("Demo::a: no file holds the constant `crate::wait::JITTER`".to_owned())
+        );
+        assert_eq!(
+            render("crate::wait::SPREAD", "crates/b/src/wait.rs"),
+            Err(
+                "Demo::a: the constant `crate::wait::SPREAD` is not in crates/b/src/wait.rs"
+                    .to_owned()
+            )
+        );
+        for value in [
+            "JITTER",
+            "crate::JITTER",
+            "wait::x::JITTER",
+            "crate::wait::COUNT",
+        ] {
+            assert_eq!(
+                render(value, "crates/b/src/wait.rs"),
+                Err(
+                    "Demo::a: the value in the `impl Default` of the struct is not read; extend \
+                     xtask/src/commands/option_docs.rs"
+                        .to_owned()
+                ),
+                "{value}"
+            );
+        }
+    }
+
+    /// How serde writes a value does not change the row.
+    #[test]
+    fn a_field_with_its_own_serializer_renders() {
+        assert_eq!(
+            declared(
+                "#[derive(Deserialize, Serialize)]\nstruct Demo {\n/// A.\n\
+                 #[serde(serialize_with = \"exact\")]\na: ByteSize,\n}",
+                "",
+            ),
+            Ok(
+                "| Key | Type | Default | Description |\n|---|---|---|---|\n\
+                 | `a` | bytes | `required` | A. |\n"
+                    .to_owned()
+            )
+        );
+    }
+
     /// A missing `Option` reads as `None`, and `with` turns that off.
     #[test]
     fn an_option_is_unset_unless_serde_requires_the_key() {
@@ -2236,12 +2347,16 @@ mod tests {
             "AdminSection",
             "AvroFormatConfig",
             "BackpressureSection",
+            "BatchSection",
+            "BreakerSection",
             "CheckpointSection",
+            "ChunkSection",
             "ClickHouseDistributedSection",
             "ClickHouseSinkConfig",
             "ClickHouseStoreConfig",
             "CsvFormatConfig",
             "DatagenSourceConfig",
+            "InflightSection",
             "JsonFormatConfig",
             "KafkaFeedConfig",
             "KafkaSinkConfig",
@@ -2250,6 +2365,8 @@ mod tests {
             "MetricsSection",
             "ObjectSourceConfig",
             "PipelineSection",
+            "QueueSection",
+            "RetrySection",
             "S3StoreConfig",
             "SchemaRegistryStoreConfig",
             "SqsFeedConfig",

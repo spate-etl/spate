@@ -11,6 +11,7 @@ use spate_core::feed::{Confirmation, Unit};
 use spate_core::metrics::render_local;
 use spate_core::source::SourceLane as _;
 use spate_test::{FeedScript, ScriptedFeed, metric_value, scripted_feed, unique_name};
+use std::cell::Cell;
 use std::sync::Mutex;
 
 mod end_of_job;
@@ -196,6 +197,42 @@ impl Feed for RefusingFeed {
     fn close(&self, within: Duration) -> Option<Confirmation> {
         self.inner.close(within)
     }
+}
+
+thread_local! {
+    /// The GETs [`failing_get`] answered on this thread.
+    static FAILED_GETS: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Fails every GET, and counts it in [`FAILED_GETS`].
+fn failing_get(
+    _: &object_store::path::Path,
+) -> Option<object_store::Result<object_store::GetResult>> {
+    FAILED_GETS.set(FAILED_GETS.get() + 1);
+    Some(Err(object_store::Error::Generic {
+        store: "test",
+        source: "injected get failure".into(),
+    }))
+}
+
+/// Give `reader` a store that fails every GET, with a first backoff of up
+/// to a second. Its fetchers run on the paused runtime returned. A test that
+/// drives that runtime on its own thread reads their GETs in
+/// [`FAILED_GETS`], counted from 0.
+fn fail_every_get(reader: &mut UnitReader) -> tokio::runtime::Runtime {
+    FAILED_GETS.set(0);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .start_paused(true)
+        .build()
+        .unwrap();
+    reader.parts.store = Arc::new(testutil::HookStore {
+        get: Some(failing_get),
+        ..testutil::HookStore::default()
+    });
+    reader.parts.handle = rt.handle().clone();
+    reader.parts.retry_base = Duration::from_secs(1);
+    rt
 }
 
 /// Give `reader` the end check of a solo run whose lister has finished:

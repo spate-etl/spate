@@ -6,53 +6,32 @@ const GET_RETRIES: &str = "spate_s3_source_get_retries_total";
 /// the first, also when a lane drops during its fetcher's backoff.
 #[test]
 fn a_lane_dropped_during_backoff_counts_no_retry() {
-    use std::sync::atomic::{AtomicU32, Ordering};
-    static GETS: AtomicU32 = AtomicU32::new(0);
-    fn failing_get(
-        _: &object_store::path::Path,
-    ) -> Option<object_store::Result<object_store::GetResult>> {
-        GETS.fetch_add(1, Ordering::SeqCst);
-        Some(Err(object_store::Error::Generic {
-            store: "test",
-            source: "injected get failure".into(),
-        }))
-    }
-    let gets = || GETS.load(Ordering::SeqCst);
-
     let pipeline = unique_name("retries");
     let rendered = render_local(|| {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_time()
-            .start_paused(true)
-            .build()
-            .unwrap();
         let (mut reader, script, _idle_rt) = reader();
         reader.parts.metrics = Some(source_metrics(pipeline.clone(), "src"));
-        reader.parts.store = Arc::new(testutil::HookStore {
-            get: Some(failing_get),
-            ..testutil::HookStore::default()
-        });
-        reader.parts.handle = rt.handle().clone();
-        reader.parts.retry_base = Duration::from_secs(1);
+        let rt = fail_every_get(&mut reader);
         script.deliver(descriptor_unit(0));
         start(&mut reader);
         let lanes = lanes_added(poll(&mut reader));
         assert_eq!(lanes.len(), 1);
         rt.block_on(async {
-            spate_test::yield_until(spate_test::HANG, "the fetcher's first GET", || gets() > 0)
-                .await;
+            spate_test::yield_until(spate_test::HANG, "the fetcher's first GET", || {
+                FAILED_GETS.get() > 0
+            })
+            .await;
             // Into the backoff that follows the failed GET.
             tokio::time::sleep(Duration::from_millis(1)).await;
             drop(lanes);
             tokio::time::sleep(Duration::from_secs(30)).await;
         });
     });
-    assert_eq!(gets(), 1, "one GET was made");
+    assert_eq!(FAILED_GETS.get(), 1, "one GET was made");
     let retries = metric_value(&rendered, GET_RETRIES, &[("pipeline", pipeline.as_str())])
         .expect("the counter is registered");
     assert_eq!(
         retries,
-        f64::from(gets() - 1),
+        f64::from(FAILED_GETS.get() - 1),
         "get_retries_total against the GET attempts beyond the first"
     );
 }

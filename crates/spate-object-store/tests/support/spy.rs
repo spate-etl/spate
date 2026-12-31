@@ -22,9 +22,9 @@ use std::time::Duration;
 use tokio::sync::watch;
 
 /// The shape of a `GetOptions::range`, mirroring the `RangeKind` the fetcher's
-/// own tests use (`src/fetch.rs`): the ETag-pinned read path issues `Bounded`
-/// windows, the streaming fallback a single un-ranged (`Full`) or `Offset`
-/// resume GET.
+/// own tests use (`src/source/fetch/tests/stores.rs`): the ETag-pinned read
+/// path issues `Bounded` windows, the streaming fallback a single un-ranged
+/// (`Full`) or `Offset` resume GET.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RangeKind {
     Full,

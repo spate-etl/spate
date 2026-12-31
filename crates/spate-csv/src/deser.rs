@@ -12,7 +12,7 @@
 use crate::config::{CsvFraming, Dialect};
 use crate::de::{DeError, RowDe};
 use crate::field::{self, HeaderFault};
-use crate::metrics::{CsvDeserMetrics, REASON_HEADER, REASON_MALFORMED};
+use crate::metrics::{CsvDeserMetrics, DropReason};
 use crate::row::CsvRow;
 use crate::scan::{self, RecordSpan, Span};
 use serde::de::DeserializeOwned;
@@ -22,6 +22,7 @@ use spate_core::config::ConfigError;
 use spate_core::deser::{DeserMetricsCtx, Deserializer, EmitRecord, Owned, emit_all_or_none};
 use spate_core::error::{DeserError, ErrorPolicy};
 use spate_core::framing::FramingContract;
+use spate_core::metrics::MetricLabel;
 use spate_core::record::{RawPayload, Record, RecordMeta};
 use spate_core::telemetry::RateLimit;
 use std::fmt;
@@ -39,7 +40,7 @@ pub(crate) fn warn_skipped(
     limiter: &RateLimit,
     now: Instant,
     component: &str,
-    reason: &str,
+    reason: DropReason,
     meta: &RecordMeta,
     record: usize,
     error: &dyn fmt::Display,
@@ -47,7 +48,7 @@ pub(crate) fn warn_skipped(
     spate_core::rate_limited_warn!(
         limiter,
         at: now,
-        reason,
+        reason = &*reason.value(),
         partition = meta.partition.0,
         offset = meta.offset,
         record,
@@ -207,7 +208,7 @@ impl DecoderCore {
                                 &SKIP_WARN,
                                 SystemClock.now(),
                                 dialect.component,
-                                REASON_MALFORMED,
+                                DropReason::Malformed,
                                 &meta,
                                 i,
                                 &e,
@@ -218,7 +219,7 @@ impl DecoderCore {
             }
             _ => emit_all_or_none(
                 rows.iter().enumerate().map(|(i, &r)| {
-                    decode(r, scratch).map_err(|e| failed(*framing, REASON_MALFORMED, i, &e))
+                    decode(r, scratch).map_err(|e| failed(*framing, DropReason::Malformed, i, &e))
                 }),
                 meta,
                 ack,
@@ -231,7 +232,13 @@ impl DecoderCore {
 
 /// The error for a payload failed under any policy but `on_error: skip`. A
 /// `Document` payload's error names the record.
-fn failed(framing: CsvFraming, reason: &str, record: usize, e: &dyn fmt::Display) -> DeserError {
+fn failed(
+    framing: CsvFraming,
+    reason: DropReason,
+    record: usize,
+    e: &dyn fmt::Display,
+) -> DeserError {
+    let reason = reason.value();
     match framing {
         CsvFraming::Single => DeserError::malformed(format!("{reason}: {e}")),
         _ => DeserError::malformed(format!("{reason}: record {record}, {e}")),
@@ -248,7 +255,8 @@ fn header_fault(
     fault: &HeaderFault,
 ) -> Result<(), DeserError> {
     if dialect.on_error != ErrorPolicy::Skip {
-        return Err(DeserError::malformed(format!("{REASON_HEADER}: {fault}")));
+        let reason = DropReason::Header.value();
+        return Err(DeserError::malformed(format!("{reason}: {fault}")));
     }
     if let Some(m) = metrics {
         m.dropped_header();
@@ -257,7 +265,7 @@ fn header_fault(
         &SKIP_WARN,
         SystemClock.now(),
         dialect.component,
-        REASON_HEADER,
+        DropReason::Header,
         meta,
         0,
         fault,
@@ -390,7 +398,8 @@ mod tests {
     }
 
     /// The rendered count of `reason` drops for `component_type` in `pipeline`.
-    fn dropped(rendered: &str, component_type: &str, pipeline: &str, reason: &str) -> u64 {
+    fn dropped(rendered: &str, component_type: &str, pipeline: &str, reason: DropReason) -> u64 {
+        let reason = reason.value();
         let series = format!(
             r#"spate_{component_type}{DROPPED}{{pipeline="{pipeline}",component="main.deserializer",component_type="{component_type}",reason="{reason}"}} "#
         );
@@ -443,8 +452,8 @@ mod tests {
                 }
             }
         });
-        assert_eq!(dropped(&rendered, CSV, PIPELINE, REASON_MALFORMED), 0);
-        assert_eq!(dropped(&rendered, CSV, PIPELINE, REASON_HEADER), 0);
+        assert_eq!(dropped(&rendered, CSV, PIPELINE, DropReason::Malformed), 0);
+        assert_eq!(dropped(&rendered, CSV, PIPELINE, DropReason::Header), 0);
     }
 
     /// A `Single` payload may end in one line feed or CRLF. A line feed
@@ -464,7 +473,7 @@ mod tests {
             result.unwrap();
             assert!(got.is_empty());
         });
-        assert_eq!(dropped(&rendered, CSV, PIPELINE, REASON_MALFORMED), 1);
+        assert_eq!(dropped(&rendered, CSV, PIPELINE, DropReason::Malformed), 1);
         let mut d = csv(ErrorPolicyWire::Fail, |_| ()).serde_deserializer::<(u32, String)>();
         let err = run(&mut d, b"1,a\n2,b").0.unwrap_err();
         assert_eq!(
@@ -491,7 +500,7 @@ mod tests {
             result.unwrap();
             assert_eq!(got, vec![(1, "a".to_owned()), (3, "c".to_owned())]);
         });
-        assert_eq!(dropped(&rendered, CSV, PIPELINE, REASON_MALFORMED), 1);
+        assert_eq!(dropped(&rendered, CSV, PIPELINE, DropReason::Malformed), 1);
         let mut d = csv(ErrorPolicyWire::Fail, |_| ())
             .with_framing(CsvFraming::Document)
             .serde_deserializer::<(u32, String)>();
@@ -532,8 +541,8 @@ mod tests {
                 }]
             );
         });
-        assert_eq!(dropped(&rendered, CSV, PIPELINE, REASON_HEADER), 1);
-        assert_eq!(dropped(&rendered, CSV, PIPELINE, REASON_MALFORMED), 0);
+        assert_eq!(dropped(&rendered, CSV, PIPELINE, DropReason::Header), 1);
+        assert_eq!(dropped(&rendered, CSV, PIPELINE, DropReason::Malformed), 0);
         let mut d = csv(ErrorPolicyWire::Fail, columns)
             .with_framing(CsvFraming::Document)
             .serde_deserializer::<Ev>();
@@ -563,8 +572,8 @@ mod tests {
                 assert!(got.is_empty());
             }
         });
-        assert_eq!(dropped(&rendered, CSV, PIPELINE, REASON_HEADER), 2);
-        assert_eq!(dropped(&rendered, CSV, PIPELINE, REASON_MALFORMED), 0);
+        assert_eq!(dropped(&rendered, CSV, PIPELINE, DropReason::Header), 2);
+        assert_eq!(dropped(&rendered, CSV, PIPELINE, DropReason::Malformed), 0);
         let mut d = csv(ErrorPolicyWire::Fail, header)
             .with_framing(CsvFraming::Document)
             .row_deserializer();
@@ -706,7 +715,31 @@ mod tests {
             d.attach_metrics(metrics(TSV, PIPELINE));
             run(&mut d, b"a\\x4\tb").0.unwrap();
         });
-        assert_eq!(dropped(&rendered, TSV, PIPELINE, REASON_MALFORMED), 1);
+        assert_eq!(dropped(&rendered, TSV, PIPELINE, DropReason::Malformed), 1);
+    }
+
+    /// Pins that `/metrics` describes the metric under each prefix.
+    #[test]
+    fn each_drop_counter_has_a_description() {
+        let rendered = render_metrics(|| {
+            let mut d = csv(ErrorPolicyWire::Skip, |_| ()).row_deserializer();
+            d.attach_metrics(metrics(CSV, "described-drops"));
+            let mut d = TsvFormat::new(TsvFormatConfig::default())
+                .unwrap()
+                .row_deserializer();
+            d.attach_metrics(metrics(TSV, "described-drops"));
+        });
+        let mut help: Vec<&str> = rendered
+            .lines()
+            .filter(|l| l.starts_with("# HELP"))
+            .collect();
+        help.sort_unstable();
+        let text = "Records that `on_error: skip` dropped. With the reason `header`, one count \
+                    is a whole `Document` payload with a bad header.";
+        assert_eq!(
+            help,
+            [CSV, TSV].map(|ty| format!("# HELP spate_{ty}{DROPPED} {text}"))
+        );
     }
 
     /// The skip warning allows five lines in a burst, then one carrying the
@@ -723,7 +756,7 @@ mod tests {
                     &limiter,
                     at,
                     CSV,
-                    REASON_MALFORMED,
+                    DropReason::Malformed,
                     &meta,
                     i,
                     &"column 0: x",
@@ -736,7 +769,7 @@ mod tests {
                 &limiter,
                 at + Duration::from_secs(10),
                 CSV,
-                REASON_MALFORMED,
+                DropReason::Malformed,
                 &meta,
                 0,
                 &"column 0: x",

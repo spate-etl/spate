@@ -96,18 +96,24 @@ fn the_skip_line_locates_the_record_and_omits_its_content() {
         b"1,hunt\"er2",
     );
     run::<Typed, _>(
-        "csv-ragged",
-        csv.serde_deserializer::<Typed>(),
-        b"1,a",
-        b"1,a,hunter2",
-    );
-    run::<Typed, _>(
-        "csv-document",
+        "csv-document-ragged",
         csv.clone()
             .with_framing(CsvFraming::Document)
             .serde_deserializer::<Typed>(),
         b"1,a\n",
-        b"2,b\nhunter2,c\n",
+        b"2,b\n3,c,hunter2\n",
+    );
+    let mut named = CsvFormatConfig::default();
+    named.header = true;
+    named.columns = Some(vec!["n".into(), "name".into()]);
+    run::<Typed, _>(
+        "csv-bad-header",
+        CsvFormat::new(named)
+            .expect("csv")
+            .with_framing(CsvFraming::Document)
+            .serde_deserializer::<Typed>(),
+        b"n,name\n1,a\n",
+        b"n,hunter2\n2,b\n",
     );
     run::<CsvRow, _>(
         "tsv-bad-hex",
@@ -126,14 +132,15 @@ fn the_skip_line_locates_the_record_and_omits_its_content() {
         5,
         "one skip line per case, within the limiter's five: {lines:#?}"
     );
-    for line in &skipped {
+    let reasons = ["malformed", "malformed", "malformed", "header", "malformed"];
+    for (line, reason) in skipped.iter().zip(reasons) {
         assert!(
             line.contains("partition=3 offset=1"),
             "the skip line does not locate the payload: {line}"
         );
-        assert!(line.contains("reason=\"malformed\""), "{line}");
+        assert!(line.contains(&format!("reason=\"{reason}\"")), "{line}");
     }
-    assert!(skipped[3].contains("record=1"), "{}", skipped[3]);
+    assert!(skipped[2].contains("record=1"), "{}", skipped[2]);
     assert!(skipped[4].contains("tsv record skipped"), "{}", skipped[4]);
     let quoted: Vec<&String> = lines.iter().filter(|l| l.contains("hunter2")).collect();
     assert!(

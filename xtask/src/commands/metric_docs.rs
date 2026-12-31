@@ -1118,6 +1118,7 @@ mod tests {
             [
                 "backpressure",
                 "checkpoint",
+                "csv_deser",
                 "deser",
                 "e2e",
                 "feed",
@@ -1126,7 +1127,8 @@ mod tests {
                 "pipeline",
                 "queue",
                 "sink",
-                "source"
+                "source",
+                "tsv_deser"
             ]
         );
     }

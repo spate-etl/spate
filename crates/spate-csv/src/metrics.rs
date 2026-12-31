@@ -10,12 +10,26 @@
 //! [`Meter`](spate_core::metrics::Meter) the chain hands the deserializer;
 //! the per-record path only touches the resolved `Counter`.
 
+use crate::config::{CSV, TSV};
 use spate_core::metrics::names::L_REASON;
 use spate_core::metrics::{Counter, Meter};
+use spate_core::{metric, metric_label};
 
-const RECORDS_DROPPED_TOTAL: &str = "records_dropped_total";
-pub(crate) const REASON_MALFORMED: &str = "malformed";
-pub(crate) const REASON_HEADER: &str = "header";
+metric_label! {
+    /// Why a record was dropped.
+    pub(crate) enum DropReason: L_REASON {
+        Malformed = "malformed",
+        Header = "header",
+    }
+}
+
+metric! {
+    in CSV.deser, TSV.deser;
+
+    /// Records that `on_error: skip` dropped. With the reason `header`, one
+    /// count is a whole `Document` payload with a bad header.
+    RECORDS_DROPPED_TOTAL: CounterFamily<DropReason> = "records_dropped_total";
+}
 
 /// The drop counters, one per reason.
 #[derive(Clone, Debug)]
@@ -28,11 +42,8 @@ impl CsvDeserMetrics {
     /// Resolve the drop counters from `meter`. Build-time only.
     pub(crate) fn new(meter: &Meter) -> Self {
         CsvDeserMetrics {
-            malformed: meter.counter_named(
-                RECORDS_DROPPED_TOTAL,
-                &[(L_REASON, REASON_MALFORMED.into())],
-            ),
-            header: meter.counter_named(RECORDS_DROPPED_TOTAL, &[(L_REASON, REASON_HEADER.into())]),
+            malformed: meter.counter(&RECORDS_DROPPED_TOTAL, DropReason::Malformed),
+            header: meter.counter(&RECORDS_DROPPED_TOTAL, DropReason::Header),
         }
     }
 

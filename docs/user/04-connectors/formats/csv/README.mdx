@@ -6,6 +6,8 @@ description: "The CSV and TSV formats decode delimited text into records, and wr
 
 import CsvOptions from '../../../../_options/CsvFormatConfig.mdx';
 import TsvOptions from '../../../../_options/TsvFormatConfig.mdx';
+import CsvMetrics from '../../../../_metrics/csv_deser.mdx';
+import TsvMetrics from '../../../../_metrics/tsv_deser.mdx';
 import BadRecords from '../../_shared/formats/bad-records.mdx';
 
 The CSV format decodes text with a delimiter and quotes. The TSV format decodes
@@ -234,10 +236,9 @@ writing.
 
 ## Metrics
 
-| Metric | Type | Extra labels | Description |
-|---|---|---|---|
-| `spate_csv_deser_records_dropped_total` | counter | `reason` (`malformed`\|`header`) | CSV records that `on_error: skip` dropped. `header` is a `Document` with a bad header, and counts one time. |
-| `spate_tsv_deser_records_dropped_total` | counter | `reason` (`malformed`\|`header`) | The same for TSV. |
+<CsvMetrics />
+
+<TsvMetrics />
 
 The [metrics of the framework](../../../07-reference/metrics.md) count the
 payloads that the policy of the chain drops, in

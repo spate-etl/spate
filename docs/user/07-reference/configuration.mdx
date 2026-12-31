@@ -9,6 +9,12 @@ import CheckpointOptions from '../../_options/CheckpointSection.mdx';
 import BackpressureOptions from '../../_options/BackpressureSection.mdx';
 import AdminOptions from '../../_options/AdminSection.mdx';
 import MetricsOptions from '../../_options/MetricsSection.mdx';
+import BatchOptions from '../../_options/BatchSection.mdx';
+import InflightOptions from '../../_options/InflightSection.mdx';
+import RetryOptions from '../../_options/RetrySection.mdx';
+import BreakerOptions from '../../_options/BreakerSection.mdx';
+import ChunkOptions from '../../_options/ChunkSection.mdx';
+import QueueOptions from '../../_options/QueueSection.mdx';
 
 This is the appendix of every configuration key: its type, default, and
 meaning. It is a lookup, not a walkthrough. For how the file is loaded and
@@ -201,37 +207,40 @@ sinks:
 The four pool blocks configure the framework's `SinkPoolConfig`
 ([`spate-core/src/sink/config.rs`](repo:crates/spate-core/src/sink/config.rs)).
 The keys and defaults are **framework-owned and identical across sinks**, and
-this list is their single source of truth; each connector page shows only the
-keys it adds on top. See [Tuning](../05-deployment/tuning.mdx) for how to size
-them.
+these tables are their single source of truth; each connector page shows only
+the keys it adds on top. See [Tuning](../05-deployment/tuning.mdx) for how to
+size them.
 
 A connector supplies the base pool, which is these defaults unless its page
 says otherwise. A block in the file overlays that base field by field, so
 `batch: { linger: 2s }` changes the linger and keeps the base's row and byte
 limits. A block set in code with `SinkOptions` replaces the base block whole.
 
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `batch.max_rows` | integer | `500000` | Row count that seals a batch. Must be at least 1. |
-| `batch.max_bytes` | bytes | `128MiB` | Encoded (uncompressed) byte size that seals a batch. Must be greater than zero. |
-| `batch.linger` | duration | `1s` | Max time an unsealed batch waits before flushing — bounds latency at low throughput. Must be at most one year. |
-| `inflight.max_per_shard` | integer | `2` | In-flight batches allowed per shard worker before backpressure. Must be at least 1 and at most tokio's `Semaphore::MAX_PERMITS` (`usize::MAX >> 3`). |
-| `retry.initial` | duration | `100ms` | First retry backoff after a retryable batch failure. Must be greater than zero and no larger than `retry.max`. |
-| `retry.max` | duration | `10s` | Backoff ceiling. Must be greater than zero. Once the delay reaches it, it stays there for the rest of that batch's retries. |
-| `retry.multiplier` | float | `2.0` | Exponential backoff growth factor. Must be finite and within `[1.0, 1e9]`. Below `1.0` it would ask for a shrinking delay, which the backoff holds at `retry.max` from the second retry on. |
-| `retry.jitter` | float | `0.2` | Fraction of each delay randomized away. Must be finite and within `[0.0, 1.0]`, both ends allowed. Jitter only ever **shortens**: the sleep lands in `[(1 - jitter) × delay, delay]`, never above it and never at zero. |
-| `retry.max_attempts` | integer | `0` | Attempt cap; `0` = unbounded (retry until the drain deadline — the at-least-once default). |
-| `breaker.failure_threshold` | integer | `3` | Consecutive failures before a shard/replica endpoint is quarantined. Must be at least 1. |
-| `breaker.open_for` | duration | `5s` | Quarantine duration before a half-open probe. Also caps how long a batch parked behind a fully-probing shard waits before re-checking of its own accord, clamped to `[100ms, 30s]` — a backstop against a signal that never arrives, never the thing recovery depends on. Must be from 1ns to one year. |
-| `breaker.half_open_probes` | integer | `1` | Concurrent probe writes allowed while half-open, per probe episode. Must be at least 1 — `0` fails startup, because taken literally it would mean the replica never recovers: the first probe is admitted regardless and nothing could ever re-admit the slot afterwards. |
+### `batch`
 
-These bounds are enforced by `SinkPoolConfig::validate`, which checks the
-`batch` and `inflight` keys and runs `RetrySection::validate` and
+<BatchOptions />
+
+### `inflight`
+
+<InflightOptions />
+
+### `retry`
+
+<RetryOptions />
+
+### `breaker`
+
+<BreakerOptions />
+
+### Limits and long waits
+
+`SinkPoolConfig::validate` enforces the limits of the four blocks. It checks
+the `batch` and `inflight` keys and runs `RetrySection::validate` and
 `BreakerSection::validate`. The pipeline builder runs it on the resolved pool
 when it installs any sink, so a bad value fails startup before the write loop
 runs, naming the sink and the key. A bound that compares two fields, such as
-`retry.initial` against `retry.max`, can only be checked there, because a
-file block alone does not hold the base's other fields.
+`retry.initial` against `retry.max`, can only be checked there, because a file
+block alone does not hold the base's other fields.
 They rule out the nonsensical, not the aggressive; `initial: 1ns` passes.
 
 There is **no upper bound on `retry.max`**, because a sink fronting an
@@ -276,10 +285,7 @@ sink:
   clickhouse: { ... }
 ```
 
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `target_bytes` | bytes | `64KiB` | Seal and send a chunk once its frame reaches this size. Workers merge chunks into full batches, so this does **not** bound insert sizes — it governs handoff rate. Must be `> 0` (rejected at load, naming `chunk.target_bytes`). |
-| `encode_policy` | `skip` \| `fail` | `skip` | Policy for record-level encoder failures ([Error handling](../02-concepts/04-error-handling.mdx)). `skip` drops the record (metrics-counted); `fail` stops the pipeline. A fatal encoder error stops the pipeline regardless. |
+<ChunkOptions />
 
 Each `sinks.<name>.chunk` is independent, so a split tunes every destination
 separately.
@@ -300,9 +306,9 @@ sink:
   clickhouse: { ... }
 ```
 
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `max_bytes` | bytes | `none` | The size of each shard's queue. The pipeline converts it to a number of chunk slots once, at startup: `max_bytes` divided by the sink's [`chunk.target_bytes`](#chunk), rounded up. Unset, each queue holds 8 chunks whatever the chunk size. Must be greater than zero, and refused when it makes more slots than tokio's `Semaphore::MAX_PERMITS` (`usize::MAX >> 3`). |
+<QueueOptions />
+
+Without the `queue` block, each queue holds 8 chunks.
 
 The queue holds a number of chunks, so the bytes it holds can differ from
 `max_bytes`. A partial chunk sealed on the commit tick takes a whole slot, so a

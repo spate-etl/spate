@@ -3,7 +3,8 @@
 //! [`ChunkConfig`] lives in [`crate::ops`] as a plain runtime tuning struct
 //! read on the terminal stage's hot path. This module is its config-layer
 //! mirror, keeping serde and the `bytesize` wire form off that runtime type's
-//! semver surface. The hot-path `ChunkConfig` and
+//! semver surface. It also holds the defaults, which `ChunkConfig::default()`
+//! reads. The hot-path `ChunkConfig` and
 //! [`ErrorPolicy`](crate::error::ErrorPolicy) pair must not grow a serde
 //! surface; the only convention it shares with
 //! [`crate::sink::config`] is the `bytesize` field syntax.
@@ -13,8 +14,9 @@
 //! at assembly time, so connectors never see it and need no `chunk` field of
 //! their own.
 
-use super::{ConfigError, ErrorPolicyWire, SectionPath, de_byte_size};
+use super::{ConfigError, ErrorPolicyWire, SectionPath};
 use crate::ops::ChunkConfig;
+use bytesize::ByteSize;
 use serde::Deserialize;
 
 /// The `chunk:` block beside a sink's backend key:
@@ -23,25 +25,27 @@ use serde::Deserialize;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub(crate) struct ChunkSection {
-    /// Chunk seal size; accepts `64KiB`-style strings or a plain byte count.
-    #[serde(deserialize_with = "de_byte_size")]
-    target_bytes: u64,
-    /// Record-level encoder-failure policy (`skip` | `fail`).
-    encode_policy: ErrorPolicyWire,
+    /// How large a chunk becomes before it goes to the queue of its shard. A
+    /// chunk is a group of encoded records. Increase it if the queue operations
+    /// use too much CPU time. Larger chunks can make each record wait longer.
+    /// This does not set the size of the writes, which `batch` sets. It must be
+    /// more than 0. See [Chunk
+    /// sizing](https://spate.kainth.dev/docs/user/deployment/tuning#chunk-sizing).
+    pub(crate) target_bytes: ByteSize,
+    /// What occurs when the sink cannot encode a record. `skip` drops the
+    /// record and counts it. `fail` stops the pipeline. An error that is not
+    /// about one record always stops the pipeline. See [Error
+    /// handling](https://spate.kainth.dev/docs/user/concepts/error-handling).
+    pub(crate) encode_policy: ErrorPolicyWire,
 }
 
 impl Default for ChunkSection {
     fn default() -> Self {
-        // Delegate to the runtime default so 64 KiB / Skip live in one place.
-        // `ErrorPolicy::default()` is `Fail`, but the chunk encode default is
-        // `Skip`. This must not become a field-wise derive.
-        let ChunkConfig {
-            target_bytes,
-            encode_policy,
-        } = ChunkConfig::default();
+        // `ChunkConfig::default()` reads these. `ErrorPolicy::default()` is
+        // `Fail`, so a derive would give the wrong policy.
         ChunkSection {
-            target_bytes: target_bytes as u64,
-            encode_policy: encode_policy.into(),
+            target_bytes: ByteSize::kib(64),
+            encode_policy: ErrorPolicyWire::Skip,
         }
     }
 }
@@ -52,17 +56,15 @@ impl ChunkSection {
     /// `assert!` in `SinkHandoff::new`).
     /// `at` is the path of the sink section holding the block, such as `sinks.eu`.
     pub(crate) fn resolve(&self, at: &SectionPath) -> Result<ChunkConfig, ConfigError> {
-        if self.target_bytes == 0 {
+        let target_bytes = self.target_bytes.as_u64();
+        if target_bytes == 0 {
             return Err(at.invalid("chunk.target_bytes", "must be greater than zero"));
         }
         // `usize` on a 32-bit target is narrower than the `u64` wire value.
-        let target_bytes = usize::try_from(self.target_bytes).map_err(|_| {
+        let target_bytes = usize::try_from(target_bytes).map_err(|_| {
             at.invalid(
                 "chunk.target_bytes",
-                format!(
-                    "({}) exceeds the addressable range on this platform",
-                    self.target_bytes
-                ),
+                format!("({target_bytes}) exceeds the addressable range on this platform"),
             )
         })?;
         Ok(ChunkConfig {
@@ -92,6 +94,22 @@ mod tests {
         let cfg = parse("{}").unwrap().resolve(&at()).unwrap();
         assert_eq!(cfg.target_bytes, 64 * 1024);
         assert_eq!(cfg.encode_policy, ErrorPolicy::Skip);
+    }
+
+    #[test]
+    fn the_runtime_default_is_64_kib_and_skip() {
+        let cfg = ChunkConfig::default();
+        assert_eq!(cfg.target_bytes, 64 * 1024);
+        assert_eq!(cfg.encode_policy, ErrorPolicy::Skip);
+    }
+
+    #[test]
+    fn a_size_that_does_not_parse_names_the_key() {
+        assert_eq!(
+            parse("target_bytes: abc").unwrap_err().to_string(),
+            "target_bytes: invalid value: string \"abc\", expected a byte size string such as \
+             \"1 MiB\" at line 1 column 15"
+        );
     }
 
     #[test]

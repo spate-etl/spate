@@ -121,7 +121,8 @@ attempts **park** until the earliest of these:
 
 1. the next half-open probe window,
 2. an in-flight probe reporting its result,
-3. a re-check heartbeat, clamped to `[100ms, 30s]`.
+3. a re-check heartbeat, which is `breaker.open_for` clamped to
+   `[100ms, 30s]`.
 
 The second exists because a shard whose every replica is *already* probing has
 no next window to wait for. Without it, such a shard would wait out the

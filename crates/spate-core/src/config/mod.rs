@@ -84,7 +84,7 @@
 //! assert_eq!(cfg.source.component_type(), "memory");
 //! ```
 
-mod chunk;
+pub(crate) mod chunk;
 mod component;
 mod duration;
 mod error;
@@ -127,11 +127,6 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
-
-/// Accept `64KiB`-style sizes on the wire into a private `u64` field.
-pub(crate) fn de_byte_size<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
-    ByteSize::deserialize(d).map(|b| b.as_u64())
-}
 
 /// Write a `ByteSize` as its byte count. Its own `Serialize` rounds to one
 /// decimal place, and the sink overlay round-trips each pool block through

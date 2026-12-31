@@ -132,7 +132,7 @@ It never goes to a config struct.
 
 ### Keep the configuration appendix flat
 
-[The configuration appendix](../user/07-reference/configuration.mdx) is one flat, exhaustive table of every configuration key.
+[The configuration appendix](../user/07-reference/configuration.mdx) is a set of flat, exhaustive tables of every configuration key.
 It is reference only.
 A walkthrough goes in `03-guides/configuring-pipelines.mdx`.
 
@@ -140,6 +140,7 @@ A walkthrough goes in `03-guides/configuring-pipelines.mdx`.
   Keys are in backticks, and defaults use [the three forms](#write-a-default-in-one-of-three-forms).
 - **Tables are grouped by config section** (`pipeline:`, `checkpoint:`, the sink pool and so on).
   Each group has one flat table under an `##` anchor.
+  A group of several blocks, such as the sink pool, has one table for each block under a `###` heading.
 - **Framework-owned keys live here and nowhere else.**
   These are the `pipeline`, `admin`, `checkpoint`, `backpressure` and `metrics` tables, and the `SinkPoolConfig` tables (`batch`, `inflight`, `retry`, `breaker`).
   A connector page links to `#sink-pool` and does not restate those defaults.

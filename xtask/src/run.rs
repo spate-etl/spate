@@ -420,6 +420,18 @@ pub(crate) fn require(root: &Path, explain: bool, probe: &Step<'_>, install: &st
     quiet(root, false, probe).map_err(|_| Error::msg(format!("needs {install}")))
 }
 
+/// Fails with the install command when the rustup toolchain `channel` is
+/// missing. A rustup that installs toolchains by itself installs it here. Under
+/// `explain` it prints the probe instead.
+pub(crate) fn require_toolchain(root: &Path, explain: bool, channel: &str) -> Outcome {
+    require(
+        root,
+        explain,
+        &Step::new("cargo", [&format!("+{channel}"), "--version"]),
+        &format!("the {channel} toolchain (rustup toolchain install {channel})"),
+    )
+}
+
 /// The outcome of a run over `attempted` items, of which `failed` failed. A
 /// run that attempted nothing fails with `empty`, because it checked nothing.
 pub(crate) fn tally(attempted: usize, failed: usize, unit: &str, empty: &str) -> Outcome {

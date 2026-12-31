@@ -152,17 +152,6 @@ pub(crate) fn pinned(root: &Path) -> Result<String, String> {
     channel(&text)
 }
 
-/// Fails with the install command when the `pin` toolchain is missing. Under
-/// `explain` it prints the probe instead.
-pub(crate) fn require_pinned(root: &Path, explain: bool, pin: &str) -> Outcome {
-    run::require(
-        root,
-        explain,
-        &Step::new("cargo", [&format!("+{pin}"), "--version"]),
-        &format!("the {pin} toolchain (rustup toolchain install {pin})"),
-    )
-}
-
 /// Files under any `benches/alloc/` that no invocation writes on a gated
 /// architecture, as repository-relative paths.
 pub(crate) fn orphans(root: &Path, invocations: &[Invocation]) -> Vec<String> {

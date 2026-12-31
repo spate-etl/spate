@@ -452,7 +452,7 @@ pub(crate) fn registry(root: &Path, explain: bool, packages: Option<&str>) -> Ou
     let mut checked = 0usize;
     let mut breaking: Vec<String> = Vec::new();
     if !(plain.is_empty() && pinned.is_empty()) {
-        alloc_snapshot::require_pinned(root, false, &toolchain)?;
+        run::require_toolchain(root, false, &toolchain)?;
     }
     check_group(root, &toolchain, None, &plain, &mut checked, &mut breaking)?;
     check_group(
@@ -538,7 +538,7 @@ pub(crate) fn print_cache_key(root: &Path, explain: bool) -> Outcome {
             "no vX.Y.Z tag, so there is no published baseline to key on",
         ));
     }
-    alloc_snapshot::require_pinned(root, false, &toolchain)?;
+    run::require_toolchain(root, false, &toolchain)?;
     let on_pin = format!("+{toolchain}");
     let uname = run::capture(root, &Step::new("uname", ["-s"]))?;
     let rustc = run::capture(root, &Step::new("rustc", [&on_pin, "-V"]))?;

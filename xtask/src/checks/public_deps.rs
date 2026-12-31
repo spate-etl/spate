@@ -41,7 +41,7 @@ pub(crate) fn run(root: &Path, explain: bool) -> Outcome {
     let crates = libraries(root)?;
     let target = target_dir(std::env::var("CARGO_TARGET_DIR").ok().as_deref());
 
-    alloc_snapshot::require_pinned(root, explain, &pin)?;
+    run::require_toolchain(root, explain, &pin)?;
     let step = doc_step(&pin, &target, &crates);
     if explain {
         println!("{}", step.display());

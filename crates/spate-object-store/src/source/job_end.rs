@@ -321,7 +321,7 @@ pub(crate) fn no_depth(feed: &dyn Feed) -> SourceError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::source::testutil;
+    use crate::source::testutil::{END_MARKER, marker_end};
     use spate_core::clock::tokio::TestClock;
     use spate_core::feed::wake_channel;
     use spate_test_support::one_worker_runtime;
@@ -445,19 +445,7 @@ mod tests {
     /// its poll timeout.
     #[test]
     fn a_finished_marker_read_wakes_the_reader() {
-        let rt = one_worker_runtime();
-        let store: Arc<dyn ObjectStore> = Arc::new(object_store::memory::InMemory::new());
-        let location = Location::parse("s3://ops/jobs/a/", "s3://data/events/").unwrap();
-        let mut end = JobEnd::new(
-            Finish::Marker {
-                store,
-                location,
-                window: Duration::from_secs(60),
-            },
-            TestClock::frozen(),
-            rt.handle().clone(),
-            StopSignal::default(),
-        );
+        let (mut end, _clock, _io) = marker_end(None, None);
         let (waker, park) = wake_channel();
         end.set_waker(waker);
         let (feed, _script) = spate_test::scripted_feed();
@@ -473,25 +461,7 @@ mod tests {
     /// than the check's next read until it holds work.
     #[test]
     fn the_poll_a_marker_read_wakes_reads_its_answer() {
-        use object_store::ObjectStoreExt as _;
-        let rt = one_worker_runtime();
-        let store: Arc<dyn ObjectStore> = Arc::new(object_store::memory::InMemory::new());
-        let location = Location::parse("s3://ops/jobs/a/", "s3://data/events/").unwrap();
-        rt.block_on(store.put(
-            &location.end(),
-            b"run=0123456789abcdef0123456789abcdef\n".to_vec().into(),
-        ))
-        .unwrap();
-        let mut end = JobEnd::new(
-            Finish::Marker {
-                store,
-                location,
-                window: Duration::from_secs(60),
-            },
-            TestClock::frozen(),
-            rt.handle().clone(),
-            StopSignal::default(),
-        );
+        let (mut end, _clock, _io) = marker_end(Some(END_MARKER), None);
         let (waker, park) = wake_channel();
         end.set_waker(waker);
         let (feed, script) = spate_test::scripted_feed();
@@ -518,22 +488,7 @@ mod tests {
     /// again.
     #[test]
     fn a_fatal_marker_read_fails_the_run() {
-        use object_store::ObjectStoreExt as _;
-        let rt = one_worker_runtime();
-        let store: Arc<dyn ObjectStore> = Arc::new(object_store::memory::InMemory::new());
-        let location = Location::parse("s3://ops/jobs/a/", "s3://data/events/").unwrap();
-        rt.block_on(store.put(&location.end(), b"not a marker".to_vec().into()))
-            .unwrap();
-        let mut end = JobEnd::new(
-            Finish::Marker {
-                store,
-                location,
-                window: Duration::from_secs(60),
-            },
-            TestClock::frozen(),
-            rt.handle().clone(),
-            StopSignal::default(),
-        );
+        let (mut end, _clock, _io) = marker_end(Some(b"not a marker"), None);
         let (waker, park) = wake_channel();
         end.set_waker(waker);
         let (feed, _script) = spate_test::scripted_feed();
@@ -582,22 +537,7 @@ mod tests {
                 extensions: Default::default(),
             }))
         }
-        let rt = one_worker_runtime();
-        let store: Arc<dyn ObjectStore> = Arc::new(testutil::HookStore {
-            get: Some(hanging_get),
-            ..testutil::HookStore::default()
-        });
-        let location = Location::parse("s3://ops/jobs/a/", "s3://data/events/").unwrap();
-        let mut end = JobEnd::new(
-            Finish::Marker {
-                store,
-                location,
-                window: Duration::from_secs(60),
-            },
-            TestClock::frozen(),
-            rt.handle().clone(),
-            StopSignal::default(),
-        );
+        let (mut end, _clock, _io) = marker_end(None, Some(hanging_get));
         let (feed, _script) = spate_test::scripted_feed();
         assert!(!end.idle(&feed, || Ok(Some(0))).unwrap());
         spate_test::wait_until(spate_test::HANG, "the marker read starts", || {

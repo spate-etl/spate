@@ -1256,7 +1256,7 @@ mod tests {
     /// Pins that `pause` and `resume` reach the lanes the source holds.
     #[test]
     fn pause_and_resume_reach_the_held_lanes() {
-        use crate::source::split::{DescriptorObject, SplitDescriptor};
+        use crate::source::split::SplitDescriptor;
         use spate_core::feed::Unit;
         use spate_core::feed::memory::MemoryFeed;
         use spate_core::source::SourceLane as _;
@@ -1270,14 +1270,9 @@ mod tests {
             .to_string_lossy()
             .trim_start_matches('/')
             .to_owned();
-        let body = SplitDescriptor::new(vec![DescriptorObject {
-            key,
-            size: 9,
-            etag: None,
-            last_modified_ms: 1,
-        }])
-        .encode()
-        .unwrap();
+        let body = SplitDescriptor::new(vec![testutil::member(&key, 9, None)])
+            .encode()
+            .unwrap();
         drop(feed.publish(Unit::new("a", body)));
         let mut source = S3Source::from_component_config(
             &spate_test::component_config(

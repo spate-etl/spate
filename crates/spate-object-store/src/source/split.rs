@@ -529,6 +529,7 @@ pub(crate) fn tile(size: u64, target: u64, delimiter: u8) -> impl Iterator<Item 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::source::testutil::member;
     use proptest::prelude::*;
 
     fn entry(key: &str, size: u64) -> ObjectEntry {
@@ -698,10 +699,8 @@ mod tests {
 
     fn ranged_object(size: u64, etag: Option<&str>) -> DescriptorObject {
         DescriptorObject {
-            key: "big.ndjson".to_string(),
-            size,
-            etag: etag.map(str::to_owned),
             last_modified_ms: 7,
+            ..member("big.ndjson", size, etag)
         }
     }
 

@@ -297,12 +297,7 @@ fn hold_one(
 
 /// A descriptor's entry for `data/{key}`.
 fn object(key: &str, size: u64, etag: Option<&str>) -> DescriptorObject {
-    DescriptorObject {
-        key: format!("data/{key}"),
-        size,
-        etag: etag.map(Into::into),
-        last_modified_ms: 1,
-    }
+    testutil::member(&format!("data/{key}"), size, etag)
 }
 
 /// A unit whose body is a descriptor naming `objects`, each read whole.

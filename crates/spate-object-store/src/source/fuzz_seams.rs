@@ -274,21 +274,16 @@ pub fn addressable(key: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::source::split::{DescriptorObject, SplitDescriptor};
+    use crate::source::split::SplitDescriptor;
+    use crate::source::testutil::member;
 
     /// Pins that every member of a descriptor naming several reaches the
     /// fuzz targets as its own part, in order.
     #[test]
     fn decode_unit_yields_every_member_of_a_descriptor() {
-        let member = |key: &str, etag: &str| DescriptorObject {
-            key: key.into(),
-            size: 10,
-            etag: Some(etag.into()),
-            last_modified_ms: 1,
-        };
         let body = SplitDescriptor::new(vec![
-            member("data/a.ndjson", "\"a\""),
-            member("data/b.ndjson", "\"b\""),
+            member("data/a.ndjson", 10, Some("\"a\"")),
+            member("data/b.ndjson", 10, Some("\"b\"")),
         ])
         .encode()
         .unwrap();

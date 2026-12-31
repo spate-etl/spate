@@ -998,7 +998,6 @@ mod tests {
         assert!(!parse("memory:\n").unwrap().has_body_key("chunk"));
     }
 
-    /// The key list in a split error reads as prose for one, two and more keys.
     #[test]
     fn field_names_reads_the_yaml_names_in_declaration_order() {
         #[derive(Deserialize)]
@@ -1013,6 +1012,7 @@ mod tests {
         assert_eq!(field_names::<Keys>(), ["zone", "type", "after"]);
     }
 
+    /// The key list in a split error reads as prose for one, two and more keys.
     #[test]
     fn a_key_list_joins_the_last_with_and() {
         assert_eq!(key_list(&["a"]), "`a`");

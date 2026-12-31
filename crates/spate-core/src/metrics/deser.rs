@@ -1,9 +1,34 @@
 //! Deserializer-stage handles (`spate_deser_*`).
 
-use super::labels::ComponentLabels;
-use super::names;
-use metrics::{Counter, Histogram};
+use super::family::MetricLabel;
+use super::labels::{ComponentLabels, Outcome};
+use super::names::{self, families};
+use metrics::{Counter, Histogram, SharedString};
 use std::time::Duration;
+
+/// Why the deserializer dropped a payload, the `reason` label of
+/// `spate_deser_records_dropped_total`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DeserDropReason {
+    /// The `Skip` error policy dropped it.
+    SkipPolicy,
+}
+
+impl DeserDropReason {
+    fn label(self) -> &'static str {
+        match self {
+            DeserDropReason::SkipPolicy => "skip_policy",
+        }
+    }
+}
+
+impl MetricLabel for DeserDropReason {
+    const KEY: &'static str = names::L_REASON;
+
+    fn value(&self) -> SharedString {
+        self.label().into()
+    }
+}
 
 /// Deserializer-stage handles (`spate_deser_*`).
 #[derive(Debug)]
@@ -18,16 +43,16 @@ pub struct DeserMetrics {
 impl DeserMetrics {
     /// Resolve all deserializer handles.
     pub fn new(labels: &ComponentLabels) -> Self {
+        let records = |outcome: Outcome| labels.counter(&families::DESER_RECORDS_TOTAL, outcome);
         DeserMetrics {
-            ok: labels.counter1(names::DESER_RECORDS_TOTAL, names::L_OUTCOME, "ok"),
-            errors: labels.counter1(names::DESER_RECORDS_TOTAL, names::L_OUTCOME, "error"),
-            dropped_skip: labels.counter1(
-                names::DESER_RECORDS_DROPPED_TOTAL,
-                names::L_REASON,
-                "skip_policy",
+            ok: records(Outcome::Ok),
+            errors: records(Outcome::Error),
+            dropped_skip: labels.counter(
+                &families::DESER_RECORDS_DROPPED_TOTAL,
+                DeserDropReason::SkipPolicy,
             ),
-            not_ready: labels.counter(names::DESER_NOT_READY_REPLAYS_TOTAL),
-            batch_duration: labels.histogram(names::DESER_BATCH_DURATION_SECONDS),
+            not_ready: labels.counter(&families::DESER_NOT_READY_REPLAYS_TOTAL, ()),
+            batch_duration: labels.histogram(&families::DESER_BATCH_DURATION_SECONDS, ()),
         }
     }
 

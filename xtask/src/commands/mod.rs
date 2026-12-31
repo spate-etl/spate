@@ -3,12 +3,14 @@
 
 mod bench;
 mod deny;
+mod doc_tables;
 mod docs;
 mod example_image;
 mod fuzz;
 mod hooks;
 mod issue_form;
 mod lint;
+mod metric_docs;
 mod miri;
 mod mutants;
 mod option_docs;
@@ -185,6 +187,9 @@ pub(crate) enum Command {
 
     /// Write the option tables the site imports, from the config structs
     OptionDocs,
+
+    /// Write the metric tables the site imports, from the metric declarations
+    MetricDocs,
 
     /// The documentation site
     Docs {
@@ -385,6 +390,7 @@ pub(crate) fn dispatch(root: &Path, explain: bool, cmd: Command) -> Outcome {
         ),
         Command::SiteCheck => site_check::check(root, explain),
         Command::OptionDocs => option_docs::run(root, explain),
+        Command::MetricDocs => metric_docs::run(root, explain),
         Command::Docs { serve } => docs::dispatch(root, explain, serve),
         Command::Release { cmd } => crate::release::dispatch(root, explain, cmd),
         Command::CiChanges { classify_paths } => {

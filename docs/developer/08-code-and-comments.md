@@ -34,7 +34,12 @@ Write the rustdoc of such a field for the person who sets the key:
 
 Put the reason for a limit or a default in an inline comment, beside the code that applies it.
 
-**Why:** the field then holds the only copy of the text, and a developer and a user read the same sentence.
+The rustdoc of a framework metric in [`names.rs`](repo:crates/spate-core/src/metrics/names.rs) follows the same rules, with two differences:
+
+- Write one or two sentences, because `/metrics` carries the text on one line.
+- Leave out links, because `/metrics` shows the text as it is written.
+
+**Why:** the field or the metric then holds the only copy of the text, and a developer and a user read the same sentence.
 
 ## An inline comment states why
 

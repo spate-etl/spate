@@ -1,10 +1,11 @@
 //! Pipeline-level handles (`spate_pipeline_*`).
 
 use super::MetricsError;
+use super::family::{MetricLabel, Version};
 use super::labels::{ComponentLabels, OwnedGauge};
-use super::names;
+use super::names::{self, families};
 use super::ownership::{SeriesClaim, series_key};
-use metrics::Gauge;
+use metrics::{Gauge, SharedString};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
@@ -19,6 +20,25 @@ pub enum PipelineState {
     Draining,
     /// Failed; the process will exit non-zero.
     Failed,
+}
+
+impl PipelineState {
+    fn label(self) -> &'static str {
+        match self {
+            PipelineState::Starting => "starting",
+            PipelineState::Running => "running",
+            PipelineState::Draining => "draining",
+            PipelineState::Failed => "failed",
+        }
+    }
+}
+
+impl MetricLabel for PipelineState {
+    const KEY: &'static str = names::L_STATE;
+
+    fn value(&self) -> SharedString {
+        self.label().into()
+    }
 }
 
 /// Pipeline-level handles (`spate_pipeline_*`).
@@ -61,22 +81,19 @@ impl PipelineMetrics {
     fn build(labels: &ComponentLabels, version: &str, claim: Option<SeriesClaim>) -> Self {
         let owned = claim.is_some();
         OwnedGauge::new(
-            labels.gauge1(names::PIPELINE_INFO, names::L_VERSION, version.to_owned()),
+            labels.gauge(&families::PIPELINE_INFO, Version::new(version.to_owned())),
             owned,
         )
         .set(1.0);
-        let state = |s: &'static str| {
-            OwnedGauge::new(
-                labels.gauge1(names::PIPELINE_STATE, names::L_STATE, s),
-                owned,
-            )
+        let state = |state: PipelineState| {
+            OwnedGauge::new(labels.gauge(&families::PIPELINE_STATE, state), owned)
         };
         let m = PipelineMetrics {
-            starting: state("starting"),
-            running: state("running"),
-            draining: state("draining"),
-            failed: state("failed"),
-            threads: OwnedGauge::new(labels.gauge(names::PIPELINE_THREADS), owned),
+            starting: state(PipelineState::Starting),
+            running: state(PipelineState::Running),
+            draining: state(PipelineState::Draining),
+            failed: state(PipelineState::Failed),
+            threads: OwnedGauge::new(labels.gauge(&families::PIPELINE_THREADS, ()), owned),
             _claim: claim,
         };
         m.set_state(PipelineState::Starting);
@@ -134,7 +151,7 @@ impl IoRuntimeMetrics {
         // The `io` segment keeps this key distinct from the `PipelineMetrics`
         // claim on the same labels.
         let claim = SeriesClaim::try_claim(series_key("pipeline", labels, "io"))?;
-        let busy_ratio = labels.gauge(names::PIPELINE_IO_BUSY_RATIO);
+        let busy_ratio = labels.gauge(&families::PIPELINE_IO_BUSY_RATIO, ());
         busy_ratio.set(0.0);
         Ok(IoRuntimeMetrics {
             busy_ratio,

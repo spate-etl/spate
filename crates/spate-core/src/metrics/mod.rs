@@ -53,6 +53,7 @@
 mod backpressure;
 mod checkpoint;
 mod deser;
+mod family;
 // Follows `crate::feed` out of loom model builds.
 #[cfg(not(loom))]
 mod feed;
@@ -80,6 +81,8 @@ pub(crate) use feed::FeedMetrics;
 #[cfg(not(loom))]
 pub use feed::FeedOp;
 pub use labels::ComponentLabels;
+// The sink worker labels each write attempt with it.
+pub(crate) use labels::Outcome;
 pub use meter::{ClaimedGauge, Meter};
 // Role is derived by the runtime/builder from wiring position, never named by
 // connectors. Crate-internal except under `testing`, where a connector's test
@@ -96,9 +99,6 @@ pub use pipeline::{PipelineMetrics, PipelineState};
 pub(crate) use pipeline::{IoBusySampler, IoRuntimeMetrics, busy_reading as io_busy_reading};
 pub use queue::QueueMetrics;
 pub(crate) use sink::{FlushReason, SinkCheckMetrics, SinkProbeMetrics, SinkShardMetrics};
-// Labels a family the sink worker alone observes; no connector can produce a
-// write attempt of its own, so this stays crate-internal.
-pub(crate) use sink::AttemptOutcome;
 pub use source::SourceMetrics;
 pub(crate) use source::SourceOp;
 

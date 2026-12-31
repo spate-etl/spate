@@ -9,14 +9,13 @@
 //! [the metrics reference]: https://spate.kainth.dev/docs/user/reference/metrics
 
 use super::MetricsError;
+use super::family::{MetricLabel, Partition};
 use super::labels::{ComponentLabels, ErrorClassCounters, OwnedGauge, PartitionGauges};
-use super::names;
+use super::names::{self, families};
 use super::ownership::{SeriesClaim, series_key};
 use crate::error::ErrorClass;
-use crate::hash::FastMap;
 use crate::record::PartitionId;
-use metrics::{Counter, Histogram};
-use std::sync::Mutex;
+use metrics::{Counter, Histogram, SharedString};
 use std::time::Duration;
 
 /// The source call an error came from, the `op` label of
@@ -38,6 +37,41 @@ impl SourceOp {
     }
 }
 
+impl MetricLabel for SourceOp {
+    const KEY: &'static str = names::L_OP;
+
+    fn value(&self) -> SharedString {
+        self.label().into()
+    }
+}
+
+/// A change of the lane set, the `event` label of
+/// `spate_source_rebalances_total`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RebalanceEvent {
+    /// A new set of lanes replaced the previous one.
+    Assign,
+    /// The source asked for a drain of live lanes.
+    Revoke,
+}
+
+impl RebalanceEvent {
+    fn label(self) -> &'static str {
+        match self {
+            RebalanceEvent::Assign => "assign",
+            RebalanceEvent::Revoke => "revoke",
+        }
+    }
+}
+
+impl MetricLabel for RebalanceEvent {
+    const KEY: &'static str = names::L_EVENT;
+
+    fn value(&self) -> SharedString {
+        self.label().into()
+    }
+}
+
 /// Source-stage handles (`spate_source_*`).
 #[derive(Debug)]
 pub struct SourceMetrics {
@@ -50,7 +84,7 @@ pub struct SourceMetrics {
     poll_events_errors: ErrorClassCounters,
     revocation_timeouts: Counter,
     active_lanes: OwnedGauge,
-    partition_lag: PartitionGauges,
+    partition_lag: PartitionGauges<Partition>,
     _claim: Option<SeriesClaim>,
 }
 
@@ -111,38 +145,25 @@ impl SourceMetrics {
 
     fn build(labels: &ComponentLabels, claim: Option<SeriesClaim>) -> Self {
         let owned = claim.is_some();
-        let errors = |op: SourceOp| {
-            ErrorClassCounters::new(
-                labels,
-                names::SOURCE_ERRORS_TOTAL,
-                names::L_OP,
-                op.label().into(),
-            )
-        };
+        let rebalances =
+            |event: RebalanceEvent| labels.counter(&families::SOURCE_REBALANCES_TOTAL, event);
+        let errors =
+            |op: SourceOp| ErrorClassCounters::new(labels, &families::SOURCE_ERRORS_TOTAL, op);
         SourceMetrics {
-            records: labels.counter(names::SOURCE_RECORDS_TOTAL),
-            bytes: labels.counter(names::SOURCE_BYTES_TOTAL),
-            poll_duration: labels.histogram(names::SOURCE_POLL_DURATION_SECONDS),
-            rebalance_assign: labels.counter1(
-                names::SOURCE_REBALANCES_TOTAL,
-                names::L_EVENT,
-                "assign",
-            ),
-            rebalance_revoke: labels.counter1(
-                names::SOURCE_REBALANCES_TOTAL,
-                names::L_EVENT,
-                "revoke",
-            ),
+            records: labels.counter(&families::SOURCE_RECORDS_TOTAL, ()),
+            bytes: labels.counter(&families::SOURCE_BYTES_TOTAL, ()),
+            poll_duration: labels.histogram(&families::SOURCE_POLL_DURATION_SECONDS, ()),
+            rebalance_assign: rebalances(RebalanceEvent::Assign),
+            rebalance_revoke: rebalances(RebalanceEvent::Revoke),
             poll_errors: errors(SourceOp::Poll),
             poll_events_errors: errors(SourceOp::PollEvents),
-            revocation_timeouts: labels.counter(names::SOURCE_REVOCATION_TIMEOUTS_TOTAL),
-            active_lanes: OwnedGauge::new(labels.gauge(names::SOURCE_ACTIVE_LANES), owned),
-            partition_lag: PartitionGauges {
-                name: names::SOURCE_LAG_RECORDS,
-                labels: labels.clone(),
-                gauges: Mutex::new(FastMap::default()),
+            revocation_timeouts: labels.counter(&families::SOURCE_REVOCATION_TIMEOUTS_TOTAL, ()),
+            active_lanes: OwnedGauge::new(labels.gauge(&families::SOURCE_ACTIVE_LANES, ()), owned),
+            partition_lag: PartitionGauges::new(
+                &families::SOURCE_LAG_RECORDS,
+                labels.clone(),
                 owned,
-            },
+            ),
             _claim: claim,
         }
     }

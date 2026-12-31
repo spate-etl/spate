@@ -1,16 +1,72 @@
 //! Operator-stage handles (`spate_operator_*`).
 
+use super::family::MetricLabel;
 use super::labels::ComponentLabels;
-use super::names;
-use crate::error::ErrorClass;
-use metrics::{Counter, Histogram};
+use super::names::{self, families};
+use metrics::{Counter, Histogram, SharedString};
 use std::time::Duration;
 
-/// Operator-stage handles (`spate_operator_*`).
+/// Why an operator removed a record, the `reason` label of
+/// `spate_operator_records_dropped_total`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OperatorDropReason {
+    /// A predicate removed it.
+    Filtered,
+    /// The `Skip` error policy dropped it.
+    SkipPolicy,
+    /// It matched no split branch, and the `unmatched` policy is `Skip`.
+    Unrouted,
+}
+
+impl OperatorDropReason {
+    fn label(self) -> &'static str {
+        match self {
+            OperatorDropReason::Filtered => "filtered",
+            OperatorDropReason::SkipPolicy => "skip_policy",
+            OperatorDropReason::Unrouted => "unrouted",
+        }
+    }
+}
+
+impl MetricLabel for OperatorDropReason {
+    const KEY: &'static str = names::L_REASON;
+
+    fn value(&self) -> SharedString {
+        self.label().into()
+    }
+}
+
+/// What a stage did with an error, the `error_type` label of
+/// `spate_operator_errors_total`.
 ///
-/// `error_type` names what the stage did with an error. A stage carries no
-/// error class of its own, so the retryable class is counted in the sink's
-/// `spate_sink_errors_total`.
+/// A stage carries no error class of its own, so the retryable class is counted
+/// in the sink's `spate_sink_errors_total`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OperatorErrorType {
+    /// The `Skip` error policy dropped the record.
+    RecordLevel,
+    /// The failure stopped the pipeline.
+    Fatal,
+}
+
+impl OperatorErrorType {
+    fn label(self) -> &'static str {
+        match self {
+            OperatorErrorType::RecordLevel => "record_level",
+            OperatorErrorType::Fatal => "fatal",
+        }
+    }
+}
+
+impl MetricLabel for OperatorErrorType {
+    const KEY: &'static str = names::L_ERROR_TYPE;
+
+    fn value(&self) -> SharedString {
+        self.label().into()
+    }
+}
+
+/// Operator-stage handles (`spate_operator_*`).
 #[derive(Debug)]
 pub struct OperatorMetrics {
     records_in: Counter,
@@ -26,35 +82,21 @@ pub struct OperatorMetrics {
 impl OperatorMetrics {
     /// Resolve all operator handles.
     pub fn new(labels: &ComponentLabels) -> Self {
+        let dropped = |reason: OperatorDropReason| {
+            labels.counter(&families::OPERATOR_RECORDS_DROPPED_TOTAL, reason)
+        };
+        let errors = |error_type: OperatorErrorType| {
+            labels.counter(&families::OPERATOR_ERRORS_TOTAL, error_type)
+        };
         OperatorMetrics {
-            records_in: labels.counter(names::OPERATOR_RECORDS_IN_TOTAL),
-            records_out: labels.counter(names::OPERATOR_RECORDS_OUT_TOTAL),
-            dropped_filtered: labels.counter1(
-                names::OPERATOR_RECORDS_DROPPED_TOTAL,
-                names::L_REASON,
-                "filtered",
-            ),
-            dropped_skip: labels.counter1(
-                names::OPERATOR_RECORDS_DROPPED_TOTAL,
-                names::L_REASON,
-                "skip_policy",
-            ),
-            dropped_unrouted: labels.counter1(
-                names::OPERATOR_RECORDS_DROPPED_TOTAL,
-                names::L_REASON,
-                "unrouted",
-            ),
-            err_record: labels.counter1(
-                names::OPERATOR_ERRORS_TOTAL,
-                names::L_ERROR_TYPE,
-                ErrorClass::RecordLevel.label(),
-            ),
-            err_fatal: labels.counter1(
-                names::OPERATOR_ERRORS_TOTAL,
-                names::L_ERROR_TYPE,
-                ErrorClass::Fatal.label(),
-            ),
-            batch_duration: labels.histogram(names::OPERATOR_BATCH_DURATION_SECONDS),
+            records_in: labels.counter(&families::OPERATOR_RECORDS_IN_TOTAL, ()),
+            records_out: labels.counter(&families::OPERATOR_RECORDS_OUT_TOTAL, ()),
+            dropped_filtered: dropped(OperatorDropReason::Filtered),
+            dropped_skip: dropped(OperatorDropReason::SkipPolicy),
+            dropped_unrouted: dropped(OperatorDropReason::Unrouted),
+            err_record: errors(OperatorErrorType::RecordLevel),
+            err_fatal: errors(OperatorErrorType::Fatal),
+            batch_duration: labels.histogram(&families::OPERATOR_BATCH_DURATION_SECONDS, ()),
         }
     }
 

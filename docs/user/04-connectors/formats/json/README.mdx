@@ -131,7 +131,8 @@ record types before you use it.
 ## Tuning
 
 **The pipeline threads are busy, and most of their time goes to JSON.**
-`spate_deser_batch_duration_seconds` is high.
+`spate_deser_batch_duration_seconds` is high. It records the time of the whole
+chain, so profile the process to confirm that the time goes to JSON.
 
 1. Try the `simd-json` parser. Enable the feature `json-simd`, and call
    `with_simd_json` on the format. It is faster for documents with long strings

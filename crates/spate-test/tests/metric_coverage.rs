@@ -48,6 +48,8 @@ struct Coverage {
     /// The same writes as `while_running`, keyed by name and labels.
     while_running_series: BTreeSet<String>,
     witness: Witness,
+    /// The text exposition after the run.
+    exposition: String,
 }
 
 /// Run a scripted pipeline to a clean drain and report what it wrote.
@@ -55,7 +57,9 @@ fn run_scenario(config: &str) -> Coverage {
     // Installed before anything builds. `spate-core`'s own `install` then finds
     // the global slot taken, warns, and runs against this recorder with a
     // detached render handle.
-    let recorder = WitnessRecorder::new(PrometheusBuilder::new().build_recorder());
+    let prometheus = PrometheusBuilder::new().build_recorder();
+    let exposition = prometheus.handle();
+    let recorder = WitnessRecorder::new(prometheus);
     let witness = recorder.witness();
     metrics::set_global_recorder(recorder).expect("the witness owns the global recorder");
 
@@ -106,6 +110,7 @@ fn run_scenario(config: &str) -> Coverage {
         while_running: witness.written(),
         while_running_series: witness.written_series(),
         witness,
+        exposition: exposition.render(),
     }
 }
 
@@ -230,6 +235,33 @@ fn the_happy_path_writes_every_series_it_covers() {
             "`{name}` is listed here but the pipeline never registered it"
         );
     }
+}
+
+/// Every framework family that the pipeline registers has a `HELP` line, so no
+/// stage registers a series without its description.
+#[test]
+fn every_registered_framework_family_is_described() {
+    let coverage = run_scenario(CONFIG);
+    let described: BTreeSet<&str> = coverage
+        .exposition
+        .lines()
+        .filter_map(|line| line.strip_prefix("# HELP ")?.split(' ').next())
+        .collect();
+    let registered = coverage.witness.registered();
+    let framework: BTreeSet<&str> = [names::COUNTERS, names::GAUGES, names::HISTOGRAMS]
+        .concat()
+        .into_iter()
+        .filter(|name| registered.contains(*name))
+        .collect();
+    assert!(
+        framework.contains(names::SINK_RECORDS_TOTAL),
+        "the pipeline registered no sink, so the check is vacuous"
+    );
+    let undescribed: Vec<_> = framework.difference(&described).collect();
+    assert!(
+        undescribed.is_empty(),
+        "registered without a description: {undescribed:?}"
+    );
 }
 
 /// The `spate_checkpoint_pending_batches` series carrying a `partition` label.

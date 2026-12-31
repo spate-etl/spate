@@ -411,12 +411,38 @@ If an enum has its own parser, the Type column lists only the words that the par
 State any other form that it accepts in the rustdoc of the field, as `compression` does for `zstd:N` in [`config.rs`](repo:crates/spate-clickhouse/src/config.rs).
 
 The command fails on a type, a default or an attribute that it does not read.
-Add that form and its test to [`option_docs.rs`](repo:xtask/src/commands/option_docs.rs).
+Add that form and its test to the file that the error names.
 
 Write a table by hand only when it does not list the fields of a config struct, as the table of the `${VAR}` forms does.
 Never mix the two forms for one struct.
 
 **Why:** a table written by hand repeats the struct, and one of the two copies goes stale.
+
+### Render the framework metric tables from their declarations
+
+`metric_families!` in [`names.rs`](repo:crates/spate-core/src/metrics/names.rs) declares each framework metric once, with its name, labels and description.
+The rustdoc of the name, the `HELP` text on `/metrics` and the row on [the metrics reference](../user/07-reference/metrics.md) come from that declaration.
+
+The reference imports one table for each root, such as `sink` for the `spate_sink_*` metrics:
+
+```markdown
+import SinkMetrics from '../../_metrics/sink.mdx';
+
+<SinkMetrics />
+```
+
+The command `cargo xtask metric-docs` writes the files, which git ignores.
+The site build runs the command first.
+The command fails if no page imports a root that `names.rs` declares.
+
+- To change a description, edit the doc comment in `names.rs`, by [the rules for its rustdoc](08-code-and-comments.md#write-the-rustdoc-of-a-rendered-config-field-for-the-user).
+- To change the values of a label, edit the `label` method of its type.
+- To explain a metric in more than two sentences, write prose under its table.
+
+The metrics of a connector are not declared this way.
+Write their table by hand on the page of the connector.
+
+**Why:** the description of a metric was written in the rustdoc and in the table, and the two disagreed.
 
 ## Add a code example
 

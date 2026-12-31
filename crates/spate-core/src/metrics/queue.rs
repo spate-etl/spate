@@ -1,10 +1,11 @@
 //! Queue-edge handles (`spate_queue_*`).
 
 use super::MetricsError;
+use super::family::Queue;
 use super::labels::{ComponentLabels, OwnedGauge};
-use super::names;
+use super::names::families;
 use super::ownership::{SeriesClaim, series_key};
-use metrics::{Counter, SharedString};
+use metrics::Counter;
 
 /// Queue-edge handles (`spate_queue_*`).
 #[derive(Debug)]
@@ -52,18 +53,15 @@ impl QueueMetrics {
         claim: Option<SeriesClaim>,
     ) -> Self {
         let owned = claim.is_some();
-        let queue: SharedString = queue.to_owned().into();
+        let queue = Queue::new(queue.to_owned());
         OwnedGauge::new(
-            labels.gauge1(names::QUEUE_CAPACITY, names::L_QUEUE, queue.clone()),
+            labels.gauge(&families::QUEUE_CAPACITY, queue.clone()),
             owned,
         )
         .set(capacity as f64);
         QueueMetrics {
-            depth: OwnedGauge::new(
-                labels.gauge1(names::QUEUE_DEPTH, names::L_QUEUE, queue.clone()),
-                owned,
-            ),
-            full_events: labels.counter1(names::QUEUE_FULL_EVENTS_TOTAL, names::L_QUEUE, queue),
+            depth: OwnedGauge::new(labels.gauge(&families::QUEUE_DEPTH, queue.clone()), owned),
+            full_events: labels.counter(&families::QUEUE_FULL_EVENTS_TOTAL, queue),
             _claim: claim,
         }
     }

@@ -11,18 +11,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use pulldown_cmark::{Event, LinkType, Parser, Tag};
-use syn::{Attribute, Expr, Field, Fields, Item, ItemEnum, ItemStruct, Lit, Meta, Type};
+use syn::{Attribute, Expr, Field, Fields, Item, ItemEnum, ItemStruct, Lit, Type};
 
+use super::doc_tables::{self, at, description, entries, files, generic, ident, imports, write};
 use crate::checks::read;
 use crate::run::{Error, Outcome};
 
 /// The generated directory, outside `docs/user/` because its tables name
 /// vendors. The site renders no page from a directory that starts with `_`.
 const OUT: &str = "docs/_options";
-
-/// The site's docs root, as a doc comment links it.
-const SITE_DOCS: &str = "https://spate.kainth.dev/docs/";
 
 /// Writes the option table of every struct that a page imports, and removes
 /// each file that no page imports.
@@ -44,7 +41,9 @@ fn tables(root: &Path) -> Result<BTreeMap<String, String>, Error> {
         if page.starts_with(root.join(OUT)) {
             continue;
         }
-        names.extend(imports(&read(&page)?).map_err(|why| at(root, &page, &why))?);
+        names.extend(
+            imports(&read(&page)?, "_options", "Struct").map_err(|why| at(root, &page, &why))?,
+        );
     }
 
     let mut sources = Vec::new();
@@ -70,71 +69,6 @@ fn tables(root: &Path) -> Result<BTreeMap<String, String>, Error> {
         out.insert(name, text);
     }
     Ok(out)
-}
-
-/// Writes `tables` under `dir`, then removes every other file there.
-fn write(dir: &Path, tables: &BTreeMap<String, String>) -> Outcome {
-    let io = |path: &Path, e: std::io::Error| Error::msg(format!("{}: {e}", path.display()));
-    std::fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
-    let mut kept = BTreeSet::new();
-    for (name, text) in tables {
-        let path = dir.join(format!("{name}.mdx"));
-        std::fs::write(&path, text).map_err(|e| io(&path, e))?;
-        kept.insert(path);
-    }
-    for path in entries(dir)? {
-        if !kept.contains(&path) {
-            std::fs::remove_file(&path).map_err(|e| io(&path, e))?;
-        }
-    }
-    Ok(())
-}
-
-fn at(root: &Path, file: &Path, why: &str) -> Error {
-    let file = file.strip_prefix(root).unwrap_or(file);
-    Error::msg(format!("{}: {why}", file.display()))
-}
-
-/// The paths directly under `dir`, sorted.
-fn entries(dir: &Path) -> Result<Vec<PathBuf>, Error> {
-    let io = |e: std::io::Error| Error::msg(format!("{}: {e}", dir.display()));
-    let mut out = std::fs::read_dir(dir)
-        .map_err(io)?
-        .map(|entry| entry.map(|e| e.path()))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(io)?;
-    out.sort();
-    Ok(out)
-}
-
-/// Every file under `dir` with the extension `ext`, sorted within a directory.
-fn files(dir: &Path, ext: &str) -> Result<Vec<PathBuf>, Error> {
-    let mut out = Vec::new();
-    for path in entries(dir)? {
-        if path.is_dir() {
-            out.extend(files(&path, ext)?);
-        } else if path.extension().is_some_and(|e| e == ext) {
-            out.push(path);
-        }
-    }
-    Ok(out)
-}
-
-/// The struct names that the `import` lines of one page name. The name becomes
-/// a file name, so it has to be a Rust identifier.
-fn imports(page: &str) -> Result<Vec<String>, String> {
-    page.lines()
-        .filter(|line| line.starts_with("import "))
-        .filter_map(|line| line.split_once("/_options/"))
-        .map(|(_, rest)| {
-            let target = rest.split(['\'', '"']).next().unwrap_or(rest);
-            target
-                .strip_suffix(".mdx")
-                .filter(|name| syn::parse_str::<syn::Ident>(name).is_ok())
-                .map(str::to_owned)
-                .ok_or_else(|| format!("imports `_options/{target}`, which is not `<Struct>.mdx`"))
-        })
-        .collect()
 }
 
 /// The file that declares the struct `name`, and the struct's table.
@@ -347,9 +281,8 @@ fn row(
     )))
 }
 
-/// The error for a form that no imported struct has used.
 fn unread(what: &str) -> String {
-    format!("{what} is not read; extend xtask/src/commands/option_docs.rs")
+    doc_tables::unread(what, "xtask/src/commands/option_docs.rs")
 }
 
 /// The text of the Type column: a word, or the values of an enum.
@@ -719,32 +652,6 @@ fn snake(variant: &str) -> String {
     out
 }
 
-/// The last segment of a type's path.
-fn ident(ty: &Type) -> Option<String> {
-    match ty {
-        Type::Path(path) => path.path.segments.last().map(|s| s.ident.to_string()),
-        _ => None,
-    }
-}
-
-/// The type arguments of `ty` when it is the generic type `name`.
-fn generic(ty: &Type, name: &str) -> Option<Vec<Type>> {
-    let Type::Path(path) = ty else { return None };
-    let last = path.path.segments.last().filter(|s| s.ident == name)?;
-    let syn::PathArguments::AngleBracketed(args) = &last.arguments else {
-        return None;
-    };
-    Some(
-        args.args
-            .iter()
-            .filter_map(|arg| match arg {
-                syn::GenericArgument::Type(ty) => Some(ty.clone()),
-                _ => None,
-            })
-            .collect(),
-    )
-}
-
 /// The file of the module `path` in the crate that holds `from`. `path` is
 /// what stands between `crate::` and the item, such as `config`.
 fn module<'a>(
@@ -898,84 +805,11 @@ fn serde_args(attrs: &[Attribute]) -> Result<Vec<(String, Option<String>)>, Stri
     Ok(out)
 }
 
-/// A field's doc comment as one table cell.
-fn description(attrs: &[Attribute]) -> Result<String, String> {
-    let mut lines = Vec::new();
-    for attr in attrs.iter().filter(|a| a.path().is_ident("doc")) {
-        let Meta::NameValue(meta) = &attr.meta else {
-            return Err(unread("`#[doc(…)]`"));
-        };
-        let Expr::Lit(syn::ExprLit {
-            lit: Lit::Str(line),
-            ..
-        }) = &meta.value
-        else {
-            return Err(unread("a `#[doc]` that is not text"));
-        };
-        lines.push(line.value().trim().to_owned());
-    }
-    let text = lines.join("\n");
-    if text.trim().is_empty() {
-        return Err("has no doc comment, which the site shows as its description".to_owned());
-    }
-
-    let mut paragraphs = 0;
-    for event in Parser::new(&text) {
-        match event {
-            Event::Start(Tag::Paragraph) => paragraphs += 1,
-            Event::Start(Tag::Link {
-                link_type: LinkType::Autolink | LinkType::Email,
-                dest_url,
-                ..
-            }) => {
-                return Err(format!(
-                    "links `<{dest_url}>`; write `[text](url)`, because MDX reads a `<` as code"
-                ));
-            }
-            Event::Start(Tag::Link { dest_url, .. }) if !dest_url.starts_with("https://") => {
-                return Err(format!(
-                    "links `{dest_url}`; write a full URL, because the site cannot resolve \
-                     a rustdoc link"
-                ));
-            }
-            Event::Start(Tag::Link { .. } | Tag::Emphasis | Tag::Strong)
-            | Event::End(_)
-            | Event::Code(_)
-            | Event::SoftBreak => {}
-            Event::Text(part) => {
-                if part.contains(['{', '<']) {
-                    return Err(
-                        "holds a `{` or a `<` outside a code span, which MDX reads as code"
-                            .to_owned(),
-                    );
-                }
-                // A link in brackets alone, such as [`Type`], reads as text.
-                if part.contains('[') {
-                    return Err("holds a `[` that starts no link with a full URL".to_owned());
-                }
-            }
-            _ => {
-                return Err(
-                    "holds more than plain text, code spans and links; write one paragraph"
-                        .to_owned(),
-                );
-            }
-        }
-    }
-    if paragraphs != 1 {
-        return Err("has more than one paragraph; the site shows one".to_owned());
-    }
-    Ok(text
-        .replace('\n', " ")
-        .replace(&format!("]({SITE_DOCS}"), "](/docs/")
-        .replace('|', "\\|"))
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::{OUT, files, find, imports, run, tables};
+    use super::{OUT, files, find, run, tables};
     use crate::checks::scratch::Scratch;
 
     /// The table of `Demo`, declared by `fields` beside `rest`.
@@ -2285,29 +2119,6 @@ a: {ty},"
         );
     }
 
-    /// The name becomes a file name under the generated directory, so a path
-    /// is refused.
-    #[test]
-    fn only_an_import_of_a_struct_name_is_read() {
-        let page = "import A from '../../_options/Demo.mdx';\n\
-                    import B from \"../../_options/Other.mdx\"\n\
-                    import C from '../_shared/auth.mdx';\n\
-                    \x20 import D from '../_options/Indented.mdx';\n\
-                    See /_options/Prose.mdx.";
-        assert_eq!(
-            imports(page),
-            Ok(vec!["Demo".to_owned(), "Other".to_owned()])
-        );
-        for target in ["../x.mdx", "a/B.mdx", "Demo.md", ".mdx"] {
-            assert_eq!(
-                imports(&format!("import A from '../_options/{target}';")),
-                Err(format!(
-                    "imports `_options/{target}`, which is not `<Struct>.mdx`"
-                ))
-            );
-        }
-    }
-
     fn put(root: &Path, path: &str, text: &str) {
         let path = root.join(path);
         std::fs::create_dir_all(path.parent().expect("has a parent")).expect("creates");
@@ -2443,7 +2254,7 @@ a: {ty},"
                 package["scripts"][script],
                 format!(
                     "node scripts/sync-benchmark-docs.mjs && cargo xtask option-docs && \
-                     docusaurus {script}"
+                     cargo xtask metric-docs && docusaurus {script}"
                 )
             );
         }

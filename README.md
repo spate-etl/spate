@@ -133,8 +133,8 @@ Spate is a good fit if:
 
 Check these limits before you start:
 
-- Spate has no SQL, materialized views or time windows. It also keeps no state
-  for each key. Your destination might provide these.
+- Spate has no SQL, materialized views or time windows. It also has no built-in
+  state for each key. Your destination might provide these.
 - Delivery is at-least-once. No setting makes it exactly-once.
 - Each pipeline is Rust code that you build, deploy and maintain.
 

@@ -159,7 +159,8 @@ impl Default for InflightSection {
 #[serde(deny_unknown_fields, default)]
 #[non_exhaustive]
 pub struct RetrySection {
-    /// How long the sink waits after a write fails before it tries again.
+    /// How long the sink waits after the first failure of a batch before it
+    /// tries again. Later waits grow from this one, as `multiplier` sets.
     /// Increase it to put less load on a system that recovers from a failure.
     /// It must be more than `0s`, and it cannot be more than `max`.
     #[serde(with = "humantime_serde")]
@@ -181,10 +182,12 @@ pub struct RetrySection {
     pub jitter: f64,
     /// How many times the sink tries to write a batch. With `0`, it tries until
     /// the write succeeds or the pipeline stops. With a limit, the sink
-    /// abandons the batch after the last attempt, and the pipeline fails after
-    /// `checkpoint.stalled_fail_after`. The source sends the records again
-    /// after a restart. If an error is not temporary, the sink abandons the
-    /// batch at once.
+    /// abandons the batch after the last attempt. If an error is not temporary,
+    /// the sink abandons the batch at once. The pipeline then fails after
+    /// `checkpoint.stalled_fail_after`, and the source sends the records again
+    /// after a restart. A [seeded S3
+    /// run](https://spate.kainth.dev/docs/user/connectors/sources/s3#seeded-runs)
+    /// does not fail, and can end without these records.
     pub max_attempts: u32,
 }
 

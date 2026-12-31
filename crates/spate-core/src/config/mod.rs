@@ -333,8 +333,10 @@ pub struct CheckpointSection {
     #[serde(with = "humantime_serde")]
     pub drain_timeout: Duration,
     /// How long a partition can wait behind a failed batch before the pipeline
-    /// fails. After a restart, the source sends the records again. Decrease it
-    /// to restart sooner after such a failure. It must be more than `0s`. See
+    /// fails. After a restart, the source sends the records again. A [seeded S3
+    /// run](https://spate.kainth.dev/docs/user/connectors/sources/s3#seeded-runs)
+    /// does not fail, and can end without these records. Decrease it to restart
+    /// sooner after such a failure. It must be more than `0s`. See
     /// [Checkpointing](https://spate.kainth.dev/docs/user/deployment/tuning#checkpointing-checkpoint).
     #[serde(with = "humantime_serde")]
     pub stalled_fail_after: Duration,

@@ -207,9 +207,8 @@ sinks:
 The four pool blocks configure the framework's `SinkPoolConfig`
 ([`spate-core/src/sink/config.rs`](repo:crates/spate-core/src/sink/config.rs)).
 The keys and defaults are **framework-owned and identical across sinks**, and
-these tables are their single source of truth; each connector page shows only
-the keys it adds on top. See [Tuning](../05-deployment/tuning.mdx) for how to
-size them.
+are listed only here; each connector page shows only the keys it adds on top.
+See [Tuning](../05-deployment/tuning.mdx) for how to size them.
 
 A connector supplies the base pool, which is these defaults unless its page
 says otherwise. A block in the file overlays that base field by field, so

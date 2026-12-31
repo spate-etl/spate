@@ -545,22 +545,15 @@ fn literal(expr: &Expr, ty: &Type, source: &Source<'_>) -> Result<String, String
 
 /// The value of the constant `name` in the module `path` of the crate.
 fn constant(name: &str, path: &str, ty: &Type, source: &Source<'_>) -> Result<String, String> {
-    let (file, text) = module(path, source.path, source.all)
-        .ok_or_else(|| format!("no file holds the constant `crate::{path}::{name}`"))?;
-    let parsed = syn::parse_file(text).map_err(|e| format!("{}: {e}", file.display()))?;
-    let value = parsed
-        .items
+    let what = format!("the constant `crate::{path}::{name}`");
+    let (file, items) = module_items(path, &what, source)?;
+    let value = items
         .iter()
         .find_map(|item| match item {
             Item::Const(c) if c.ident == name => Some(&c.expr),
             _ => None,
         })
-        .ok_or_else(|| {
-            format!(
-                "the constant `crate::{path}::{name}` is not in {}",
-                file.display()
-            )
-        })?;
+        .ok_or_else(|| format!("{what} is not in {}", file.display()))?;
     literal(value, ty, source)
 }
 
@@ -761,6 +754,19 @@ fn module<'a>(
     all.iter().find(|(file, _)| files.contains(file))
 }
 
+/// The file of the module `path` and the items in it. `what` is the item that
+/// the caller looks for, as an error names it.
+fn module_items<'a>(
+    path: &str,
+    what: &str,
+    source: &Source<'a>,
+) -> Result<(&'a Path, Vec<Item>), String> {
+    let (file, text) =
+        module(path, source.path, source.all).ok_or_else(|| format!("no file holds {what}"))?;
+    let parsed = syn::parse_file(text).map_err(|e| format!("{}: {e}", file.display()))?;
+    Ok((file, parsed.items))
+}
+
 /// What the default function `name` returns, as a config file writes it.
 /// `name` is a function in the same file, or a `crate::` path.
 fn default_value(name: &str, source: &Source<'_>) -> Result<String, String> {
@@ -771,14 +777,9 @@ fn default_value(name: &str, source: &Source<'_>) -> Result<String, String> {
             let path = path
                 .strip_prefix("crate::")
                 .ok_or_else(|| unread(&format!("the path of the default function `{name}`")))?;
-            let (file, text) = module(path, source.path, source.all)
-                .ok_or_else(|| format!("no file holds the default function `{name}`"))?;
-            parsed = syn::parse_file(text).map_err(|e| format!("{}: {e}", file.display()))?;
-            (
-                parsed.items.as_slice(),
-                ident,
-                format!("in {}", file.display()),
-            )
+            let file;
+            (file, parsed) = module_items(path, &format!("the default function `{name}`"), source)?;
+            (parsed.as_slice(), ident, format!("in {}", file.display()))
         }
     };
     let function = items

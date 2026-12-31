@@ -220,6 +220,40 @@ impl MockKafka {
         assert_eq!(err, RDKafkaRespErr::RD_KAFKA_RESP_ERR_NO_ERROR);
     }
 
+    /// Delete `partition`'s records below `before`, which moves its log start
+    /// there.
+    ///
+    /// # Panics
+    ///
+    /// When the cluster refuses the deletion.
+    pub(crate) fn delete_records_below(&self, topic: &str, partition: i32, before: i64) {
+        let topic = std::ffi::CString::new(topic).expect("a topic name with no NUL");
+        // SAFETY: both pointers are valid for the call, which copies the name.
+        let err = unsafe {
+            rdkafka::bindings::rd_kafka_mock_partition_delete_records(
+                self.native(),
+                topic.as_ptr(),
+                partition,
+                before,
+            )
+        };
+        assert_eq!(err, RDKafkaRespErr::RD_KAFKA_RESP_ERR_NO_ERROR);
+    }
+
+    /// Delete `topic`. To add partitions to a topic, delete it and create it
+    /// again, because the mock has no call that adds one.
+    ///
+    /// # Panics
+    ///
+    /// When the cluster refuses the deletion.
+    pub(crate) fn delete_topic(&self, topic: &str) {
+        let topic = std::ffi::CString::new(topic).expect("a topic name with no NUL");
+        // SAFETY: both pointers are valid for the call, which copies the name.
+        let err =
+            unsafe { rdkafka::bindings::rd_kafka_mock_topic_delete(self.native(), topic.as_ptr()) };
+        assert_eq!(err, RDKafkaRespErr::RD_KAFKA_RESP_ERR_NO_ERROR);
+    }
+
     /// The cluster's native handle, for the mock calls rdkafka does not wrap. It
     /// is valid while `self` lives.
     pub(crate) fn native(&self) -> *mut RDKafkaMockCluster {

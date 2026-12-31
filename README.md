@@ -12,6 +12,8 @@
 
 **At-least-once streaming ETL for Rust.**
 
+Built for a production workload at tens of millions of events a second.
+
 [![crates.io](https://img.shields.io/crates/v/spate.svg)](https://crates.io/crates/spate)
 [![CI](https://img.shields.io/github/actions/workflow/status/spate-etl/spate/ci.yml?branch=main&label=CI)](https://github.com/spate-etl/spate/actions/workflows/ci.yml?query=branch%3Amain)
 [![coverage](https://img.shields.io/codecov/c/github/spate-etl/spate?branch=main)](https://app.codecov.io/gh/spate-etl/spate)
@@ -29,66 +31,56 @@
 
 ---
 
+Spate is for teams that load millions of events a second into an analytical
+store and must keep compute costs low. A pipeline is one Rust binary, and you do
+not operate a cluster. If your volume is low, or you prefer to write pipelines
+in SQL or configuration, another tool is probably a better choice.
+
 ## Why Spate
 
-Moving a stream into a warehouse usually means choosing between two shapes.
-Take a general-purpose stream processor and you inherit its delivery
-guarantees and its operational maturity, but your transformations are written
-in whatever language that runtime accepts, and the runtime is not yours to
-profile. Write the consumer loop yourself and you get the opposite trade: your
-language, your allocator, your profile, and every guarantee is now your
-problem, including the ones you find out about in production.
+- **It uses little compute for each record.** The Rust compiler turns your
+  operators into one loop. The operator chain allocates no memory per record,
+  although a source or a deserializer can. The
+  [benchmarks](https://spate.kainth.dev/benchmarks) show the results and the method.
+- **You do not write the delivery code.** Spate saves the position of a source
+  only after the sink writes the records, or after your pipeline drops them on
+  purpose.
+- **A slow destination does not break the source.** When the sink cannot keep
+  up, Spate pauses reading but continues to poll. A Kafka consumer therefore
+  stays in its group.
+- **Your transform is ordinary Rust.** You use your own types, your own tests
+  and your usual profiler.
 
-Spate is the third shape. Transformations are ordinary Rust functions,
-monomorphized into the pipeline rather than interpreted by it. Delivery,
-backpressure, checkpointing, rebalancing and drain-on-shutdown belong to the
-framework, and the properties they hold to are written down, numbered, and
-tested.
+[Why I built Spate](https://spate.kainth.dev/blog/why-i-built-spate) tells the
+story behind the project.
 
-## How it works
+## Try it
 
-One process runs one pipeline, in four stages. The property each stage holds
-to is stated and numbered in [docs/developer/11-invariants.md](docs/developer/11-invariants.md).
+The first example runs a whole pipeline in memory. It needs Rust and no other
+service:
 
-**Extract** — one consumer per process by default. Partitions fan out across pipeline
-threads as lanes. A Kafka lane hands each record to the chain straight from the
-client's buffer, with no copy. A thread that cannot keep up has its lanes paused
-while the controller keeps polling the source; it never blocks on a channel
-send, because a blocked poll loop is how a consumer gets evicted from its group.
+```sh
+git clone https://github.com/spate-etl/spate
+cd spate
+cargo run -p spate --example memory_pipeline
+```
 
-**Transform** — operators are stateful closures or `Stage` types chained in
-Rust. A chain
-compiles to a single loop over borrowed records with no per-record
-allocation. Record-level failure is `Skip` or `Fail`, never a silent drop:
-both are surfaced through metrics.
+The [quickstart](https://spate.kainth.dev/docs/user/getting-started/quickstart)
+explains this example step by step.
 
-**Load** — sinks are sharded and replicated, running asynchronously on a
-shared I/O runtime. The chain routes rows into bounded per-shard queues;
-workers merge chunks, seal batches, rotate replicas and retry. The queue
-bound is the backpressure signal that reaches all the way back to Extract.
-
-**Observe** — a source watermark advances only behind data the sink has
-acknowledged as durable, so commits trail delivery rather than leading it.
-Instrumentation is built on the [`metrics`](https://crates.io/crates/metrics)
-facade, so any recorder in that ecosystem works; a Prometheus scrape endpoint
-and health probes ship on the admin server.
-
-## Install
+To use Spate in your own project, add the crate and the connectors you need:
 
 ```toml
 [dependencies]
 spate = { version = "0.6", features = ["kafka", "clickhouse", "avro"] }
 ```
 
-Nothing is enabled by default. A pipeline that only writes to ClickHouse never
-compiles the Kafka tree and never resolves `rdkafka` into its lockfile.
+No connector is on by default, so you compile only the ones you choose.
 
-## A taste
+## A pipeline
 
-Operators are stateful closures or `Stage` types composed into one
-monomorphized loop; YAML
-carries the tuning and connector configuration. This is a whole program,
-against in-memory mocks, so it needs no infrastructure to build or run:
+You write the transform in Rust. A YAML file configures the connectors and the
+tuning. This complete program uses a test source and a test sink:
 
 ```rust,no_run
 use spate::prelude::*;
@@ -122,128 +114,125 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Swap `scripted_source()` for `KafkaSource::from_component_config` and the
-capture sink for a ClickHouse one, and the chain in the middle does not
-change. `run` installs signal handling and blocks until the pipeline has
-drained; tests use `into_runtime` instead, which hands back a shutdown handle
-so they can drive it. A version that scripts records through and asserts on
-what the sink captured runs from the repository:
+To connect real systems, replace the test source, the test sink and their
+formats. The operators between them do not change.
 
-```sh
-cargo run -p spate --example memory_pipeline
-```
+`run` blocks until the pipeline stops. When the process receives a stop signal,
+Spate stops reading and writes the records it already holds, within a time limit
+that you set.
 
-Start at the [examples index](crates/spate/examples/README.md), which lists
-every example by what it shows, in five tiers, with what each one needs in
-order to run. `kafka_avro_to_clickhouse` is the fully-commented production
-assembly, `custom_source_sink` is the connector-author tutorial, and
-`s3_backfill` runs a bounded object-storage backfill that ends on its own.
-[`examples/docker`](examples/docker) covers containers and Kubernetes:
-probes, drain timeouts, sizing. [`examples/lambda-s3`](examples/lambda-s3) is
-an AWS Lambda function that reads one SQS batch of S3 notifications per
-invocation.
+The [examples](crates/spate/examples/README.md) include complete production
+pipelines, backfills and custom connectors.
 
-## Delivery semantics
+## Is Spate a good fit?
 
-At-least-once. A batch's offsets commit only after every record derived
-from it is durably written (or intentionally dropped by `filter`/`Skip`
-policies). That holds across rebalances, shutdown, and failure, where the
-watermark stalls rather than ever committing past unacknowledged data.
-[Delivery guarantees](docs/user/02-concepts/02-delivery-guarantees.mdx) links
-the cases where a source or a feed can lose a record.
-Duplicates remain possible: in-session retries are idempotent where sinks
-support it (ClickHouse deduplication tokens), but **crash replay re-batches
-with new boundaries and will land rows twice**. Design target tables to
-tolerate that (`ReplacingMergeTree` with a version column is the sanctioned
-ClickHouse pattern).
+Spate is a good fit if:
+
+- you move a large volume of data, and compute is a real part of the cost
+- your transform belongs in compiled code
+- your team can build and operate a Rust service
+
+Choose another tool if:
+
+- you need to aggregate over time windows, or to keep state for each key
+- you need exactly-once delivery
+- you want to build pipelines without writing code
+
+## Delivery guarantees
+
+Delivery is at-least-once. This holds when partitions move between consumers,
+when a pipeline stops and when it crashes.
+
+**Some records can arrive twice.** After a crash, Spate reads again from the last
+saved position. Some of those records can already be in the destination, so design
+your tables to accept duplicates.
+
+[Delivery guarantees](https://spate.kainth.dev/docs/user/concepts/delivery-guarantees)
+explains how this works. It also links to the cases where a source or a feed can
+lose a record.
+
+## How it works
+
+One process runs one pipeline:
+
+1. **Extract.** Pipeline threads share the partitions of the source. Each thread
+   reads its own partitions.
+2. **Transform.** The same thread decodes each record and runs your operators.
+   If a record fails, Spate skips it or stops the pipeline, as you choose.
+   Metrics count both.
+3. **Load.** The thread puts the encoded records into a queue for each shard of
+   the destination. Workers write them in batches and retry a failed write.
+4. **Commit.** When the destination confirms a batch, Spate can move the saved
+   position of the source forward.
+
+Each shard queue has a size limit. If the destination is slow, the queue fills
+and Spate pauses the source, so waiting records do not fill the memory.
+
+[Architecture](https://spate.kainth.dev/docs/user/concepts/architecture) has the
+details. The [invariants](docs/developer/11-invariants.md) state the properties
+that the engine must keep.
 
 ## Connectors
 
-| Crate | Feature | Role |
-|---|---|---|
-| [`spate-kafka`](https://crates.io/crates/spate-kafka) | `kafka` | Kafka source, sink and work feed on `rdkafka`: one consumer per process by default, partitions fanned across pipeline threads as zero-copy lanes; the feed commits a unit's offset once every record is written. |
-| [`spate-clickhouse`](https://crates.io/crates/spate-clickhouse) | `clickhouse` | ClickHouse sink: Native or RowBinary encoded on pipeline threads, one deduplication-tokened `INSERT` per batch, replica rotation. |
-| [`spate-object-store`](https://crates.io/crates/spate-object-store) | `s3` | Object-storage source: workers read objects and byte ranges as units from a work feed. |
-| [`spate-sqs`](https://crates.io/crates/spate-sqs) | `sqs` | Amazon SQS work feed: units in a standard queue, renewed while a worker reads them and deleted once every record is written. |
-| [`spate-avro`](https://crates.io/crates/spate-avro) | `avro` | Avro deserialization: Confluent wire format, async schema-registry fetching that never blocks a pipeline thread. |
-| [`spate-csv`](https://crates.io/crates/spate-csv) | `csv` | CSV and TSV: quote- and escape-aware stream framers, deserializers into serde types or untyped rows, and a payload encoder. |
-| [`spate-json`](https://crates.io/crates/spate-json) | `json` | JSON deserialization: single, NDJSON and array framings, and a payload encoder, with an optional SIMD backend. |
-| [`spate-datagen`](https://crates.io/crates/spate-datagen) | `datagen` | Synthetic storefront-event source: referentially consistent orders, payments and refunds, with no broker or bucket to stand up first. A demo and test source; it keeps no durable progress. |
+- **Sources** include Kafka and S3.
+- **Sinks** include ClickHouse and Kafka.
+- **Formats** include Avro, JSON and CSV.
+- **Feeds** include Amazon SQS and Kafka. A feed tells a source which objects to
+  read.
 
-And the framework itself:
+The [connectors page](https://spate.kainth.dev/connectors) lists every connector,
+with the planned ones. If yours is not there, you can
+[write it](https://spate.kainth.dev/docs/user/extending) against the same public
+traits.
 
-| Crate | Role |
-|---|---|
-| [`spate`](https://crates.io/crates/spate) | The facade: the only crate applications depend on. |
-| [`spate-core`](https://crates.io/crates/spate-core) | The engine: operator chains, source and sink abstractions, checkpointing, backpressure, config, metrics, the runtime. |
-| [`spate-test`](https://crates.io/crates/spate-test) | In-memory sources and sinks with scripting handles; test your pipelines without infrastructure. |
+## Running it in production
 
-Each connector feature turns on one crate. Finer knobs are separate features,
-listed with what they pull in on [docs.rs](https://docs.rs/spate). Writing your
-own connector is a supported path, not a fork: see
-[`custom_source_sink`](crates/spate/examples/custom_source_sink.rs).
-
-## Performance
-
-Single-node throughput is measured, and the
-[benchmarks](https://spate.kainth.dev/benchmarks) page publishes the results
-with the method behind them. A change that reaches Rust runs allocation and
-request-shape assertions, which count what a run does and give the same result
-on any machine.
-[Performance](docs/developer/07-performance.md)
-describes the benches, and
-[How CI picks what to run](docs/developer/03-commands.md#how-ci-picks-what-to-run)
-says which of them a change runs.
-
-## Testing
-
-proptest covers the checkpoint tracker and the codecs. loom models the
-tracker's concurrency directly; that module stays synchronous and free of async
-runtime types. Kafka runs against librdkafka's `MockCluster` on every pull
-request; brokers, ClickHouse and object stores run against real containers
-whenever a change reaches them, and on a schedule regardless.
-
-## Documentation
-
-The user guide is published at **<https://spate.kainth.dev/>** (source in
-[`website/`](website), content in [`docs/`](docs)). The API reference is on
-[docs.rs](https://docs.rs/spate).
-
-- [docs/developer/11-invariants.md](docs/developer/11-invariants.md) — the numbered properties the
-  engine is arranged around.
-- [docs/adr/](docs/adr/README.mdx) — one record per architectural decision,
-  with the alternatives that were rejected and why.
-- [docs/user/07-reference/metrics.md](docs/user/07-reference/metrics.md) — every metric, its labels, and
-  alerting starting points.
-- [examples/docker](examples/docker) — containers and Kubernetes.
-- [examples/lambda-s3](examples/lambda-s3) — AWS Lambda, one SQS batch of S3
-  notifications per invocation.
+- **Deploy** one binary and one YAML file. The
+  [deployment guide](https://spate.kainth.dev/docs/user/deployment) covers containers,
+  Kubernetes and tuning.
+- **Scale out** with more replicas of the same binary. Kafka divides the
+  partitions between them. To divide S3 objects between replicas, you also need a
+  feed, such as an Amazon SQS queue.
+  [Scaling out](https://spate.kainth.dev/docs/user/deployment/scaling-out) explains
+  both.
+- **Monitor** with Prometheus metrics and with health and readiness probes.
+  [Monitoring](https://spate.kainth.dev/docs/user/deployment/monitoring) suggests the
+  first alerts to set.
 
 ## Status
 
-Under active initial development; APIs are not yet stable (0.x). Breaking
-changes ship in a minor bump and are called out in
-[CHANGELOG.md](CHANGELOG.md). The newest `0.x` minor is the supported one.
+Spate is in active development, and its version is 0.x. A minor release can
+contain breaking changes, and the [changelog](CHANGELOG.md) marks each one. Only
+the newest minor release is supported.
+
+## Documentation
+
+- [User guide](https://spate.kainth.dev/docs/user) — concepts, guides, connectors and
+  deployment.
+- [API reference](https://docs.rs/spate) — every public type.
+- [Decision records](docs/adr/README.mdx) — why Spate is designed this way, and
+  which alternatives were rejected.
+- [Developer guide](docs/developer/README.md) — how to build, test and measure
+  Spate.
 
 ## Contributing
 
-[CONTRIBUTING.md](CONTRIBUTING.md) has what is worth contributing, how to build
-and test it, and how changes land. The [Code of Conduct](CODE_OF_CONDUCT.md)
-applies throughout. [AI_POLICY.md](AI_POLICY.md) covers what a contribution has
-to withstand, whatever wrote it.
+[CONTRIBUTING.md](CONTRIBUTING.md) says what to work on and how a change lands.
+[AI_POLICY.md](AI_POLICY.md) applies to every contribution. The
+[Code of Conduct](CODE_OF_CONDUCT.md) applies everywhere in the project.
 
-Vulnerabilities go through
-[GitHub's private advisory flow](https://github.com/spate-etl/spate/security/advisories/new),
-never a public issue; see [SECURITY.md](SECURITY.md).
+If you find a vulnerability, report it through a
+[private advisory](https://github.com/spate-etl/spate/security/advisories/new)
+and never in a public issue. [SECURITY.md](SECURITY.md) has the details.
 
 ## License
 
 Copyright 2026 Marcus Kainth.
 
-Licensed under the Apache License, Version 2.0; see [LICENSE](LICENSE).
+Spate has the Apache License, Version 2.0. See [LICENSE](LICENSE).
 
-Dependency licenses are inventoried in [THIRD-PARTY.md](THIRD-PARTY.md). Most
-crates ship their own notice in their published source.
+[THIRD-PARTY.md](THIRD-PARTY.md) lists the licenses of the dependencies. Most
+crates include their own notice in their published source.
 
-Contributions are accepted under the same terms, per Apache-2.0 §5. There is no
-CLA to sign.
+You contribute under the same license, as Apache-2.0 §5 says. There is no CLA to
+sign.

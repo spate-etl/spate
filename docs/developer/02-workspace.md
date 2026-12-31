@@ -8,11 +8,11 @@ The workspace's members are listed in the root `Cargo.toml`, and every one of th
 
 ## The published crates
 
-The Connectors section of the root [`README.md`](repo:README.md) lists the published crates in two tables.
-The first holds the connectors, each turned on by a feature of the `spate` crate.
-The second holds the framework: `spate`, `spate-core` and `spate-test`.
+The framework crates are `spate`, `spate-core` and `spate-test`.
+Each connector has a crate of its own, and a feature of the `spate` crate turns it on.
+The table under "Connectors by role" in [`crates/spate/README.md`](repo:crates/spate/README.md) lists each connector with its feature and its crate.
 
-One more crate is published and appears in neither table: `spate-clickhouse-derive`, the proc macro behind `#[derive(ClickHouseRow)]` in `spate-clickhouse`.
+One more crate is published and is not in that table: `spate-clickhouse-derive`, the proc macro behind `#[derive(ClickHouseRow)]` in `spate-clickhouse`.
 
 Each published crate lives under `crates/<name>/`.
 An application depends on `spate` alone, and turns a connector on by its feature.

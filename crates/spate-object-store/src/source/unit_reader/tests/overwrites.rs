@@ -149,15 +149,7 @@ fn a_poison_on_another_part_fails_an_overwritten_unit_back() {
     );
     report_overwrite(&reader, lanes[0], "a.ndjson", 20);
     poll(&mut reader);
-    reader
-        .poison_tx
-        .send(PoisonReport {
-            partition: PartitionId(lanes[1].0),
-            kind: PoisonKind::NotFound,
-            reason: "gone".into(),
-            overwrite: None,
-        })
-        .unwrap();
+    report_poison(&reader, lanes[1], PoisonKind::NotFound);
     poll(&mut reader);
     assert_eq!(script.failed().len(), 1);
     assert_eq!(script.failed()[0].0, receipt);
@@ -387,15 +379,7 @@ fn an_overwrite_on_a_failing_unit_is_counted_and_not_re_enqueued() {
             &[("a.ndjson", 10), ("b.ndjson", 10)],
             0,
         );
-        reader
-            .poison_tx
-            .send(PoisonReport {
-                partition: PartitionId(lanes[1].0),
-                kind: PoisonKind::NotFound,
-                reason: "gone".into(),
-                overwrite: None,
-            })
-            .unwrap();
+        report_poison(&reader, lanes[1], PoisonKind::NotFound);
         report_overwrite(&reader, lanes[0], "a.ndjson", 20);
         poll(&mut reader);
         assert!(script.published().is_empty());
@@ -412,50 +396,6 @@ fn an_overwrite_on_a_failing_unit_is_counted_and_not_re_enqueued() {
     );
 }
 
-/// A [`Feed`] over a scripted feed that runs a hook inside its next
-/// `fail`, placing what a lane thread does at that point of the sweep.
-struct FailHookFeed {
-    inner: ScriptedFeed,
-    hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
-}
-
-impl Feed for FailHookFeed {
-    fn component_type(&self) -> &str {
-        self.inner.component_type()
-    }
-
-    fn set_waker(&self, waker: FeedWaker) {
-        self.inner.set_waker(waker);
-    }
-
-    fn receive(&self, max: usize) -> Result<Vec<Delivery>, FeedError> {
-        self.inner.receive(max)
-    }
-
-    fn renew(&self, receipt: Receipt) -> Result<(), FeedError> {
-        self.inner.renew(receipt)
-    }
-
-    fn acknowledge(&self, receipt: Receipt) -> Result<(), FeedError> {
-        self.inner.acknowledge(receipt)
-    }
-
-    fn fail(&self, receipt: Receipt, reason: &str) -> Result<(), FeedError> {
-        if let Some(hook) = self.hook.lock().unwrap().take() {
-            hook();
-        }
-        self.inner.fail(receipt, reason)
-    }
-
-    fn publish(&self, unit: Unit) -> Confirmation {
-        self.inner.publish(unit)
-    }
-
-    fn read_depth(&self, of: spate_core::feed::DepthOf) -> Option<spate_core::feed::DepthReading> {
-        self.inner.read_depth(of)
-    }
-}
-
 /// Pins the sweep's second report read: a lane that reports an overwrite
 /// and decides end-of-input with nothing framed after the sweep's first
 /// read is not retired before its report is read, so its unit is
@@ -463,10 +403,7 @@ impl Feed for FailHookFeed {
 #[test]
 fn an_overwrite_reported_during_the_sweep_is_re_enqueued() {
     let (inner, script) = scripted_feed();
-    let feed = Arc::new(FailHookFeed {
-        inner,
-        hook: Mutex::new(None),
-    });
+    let feed = Arc::new(RefusingFeed::new(inner));
     let (mut reader, _rt) = reader_over(Arc::clone(&feed) as Arc<dyn Feed>, None, None);
     script.hold_publishes();
     let failing = script.deliver(Unit::new("x", pinned_notification(&[("x.ndjson", 10)], 0)));
@@ -476,20 +413,12 @@ fn an_overwrite_reported_during_the_sweep_is_re_enqueued() {
     assert_eq!(lanes.len(), 2);
     let (px, py) = (lanes[0], lanes[1]);
     assert_ne!(delivery_of(&reader, px), delivery_of(&reader, py));
-    reader
-        .poison_tx
-        .send(PoisonReport {
-            partition: PartitionId(px.0),
-            kind: PoisonKind::NotFound,
-            reason: "gone".into(),
-            overwrite: None,
-        })
-        .unwrap();
+    report_poison(&reader, px, PoisonKind::NotFound);
     // The lane on `py` sends its overwrite report and then decides
     // end-of-input with nothing framed, while the sweep fails `x` back.
     let tx = reader.poison_tx.clone();
     let tracker = Arc::clone(&reader.lanes[&py].tracker);
-    *feed.hook.lock().unwrap() = Some(Box::new(move || {
+    *feed.during_fail.lock().unwrap() = Some(Box::new(move || {
         tx.send(PoisonReport {
             partition: PartitionId(py.0),
             kind: PoisonKind::EtagDrift,

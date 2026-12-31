@@ -79,50 +79,18 @@ fn a_released_range_finishing_before_its_barrier_settles_the_gauge_once() {
             let put = rt
                 .block_on(store.put(&Path::from("data/a.ndjson"), PutPayload::from(body)))
                 .unwrap();
-            let parts = LaneParts {
-                store: Arc::new(store),
-                handle: rt.handle().clone(),
-                clock: Arc::new(SystemClock),
-                issuer: Checkpointer::new().handle(),
-                make_framer: Arc::new(testutil::ndjson_framer),
-                packing: Packing {
-                    target_bytes: TARGET,
-                    compression: ObjectCompression::Auto,
-                    delimiter: Some(b'\n'),
-                },
-                chunk_bytes: 1 << 16,
-                range_bytes: 1 << 16,
-                retry_base: Duration::from_millis(1),
-                metrics: Some(metrics),
-                re_enqueue_cap: DEFAULT_RE_ENQUEUE_CAP,
-            };
+            let parts = lane_parts(Arc::new(store), rt.handle(), Some(metrics));
             let (feed, script) = scripted_feed();
             let mut reader =
                 UnitReader::new(Arc::new(feed), parts, scope(), NonZeroUsize::new(4), None);
-            let object = DescriptorObject {
-                key: "data/a.ndjson".into(),
-                size,
-                etag: put.e_tag.clone(),
-                last_modified_ms: 1,
-            };
-            let receipt = script.deliver(Unit::new(
-                "a",
-                SplitDescriptor::new(vec![object]).encode().unwrap(),
-            ));
+            let object = object("a.ndjson", size, put.e_tag.as_deref());
+            let receipt = script.deliver(whole_unit("a", vec![object]));
             start(&mut reader);
             let mut lanes = lanes_added(poll(&mut reader));
             assert_eq!(lanes.len(), 2, "two ranges");
             let tracker = Arc::clone(&reader.lanes[&lanes[1].partition()].tracker);
             if poison_sibling {
-                reader
-                    .poison_tx
-                    .send(PoisonReport {
-                        partition: PartitionId(lanes[0].partition().0),
-                        kind: PoisonKind::NotFound,
-                        reason: "gone".into(),
-                        overwrite: None,
-                    })
-                    .unwrap();
+                report_poison(&reader, lanes[0].partition(), PoisonKind::NotFound);
             } else {
                 script.dead_letter(receipt);
             }

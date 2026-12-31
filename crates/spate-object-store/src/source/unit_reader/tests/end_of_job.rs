@@ -202,23 +202,11 @@ fn a_finished_marker_read_ends_the_readers_park() {
     let rt = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap();
-    let parts = LaneParts {
-        store: Arc::new(object_store::memory::InMemory::new()),
-        handle: rt.handle().clone(),
-        clock: Arc::new(SystemClock),
-        issuer: Checkpointer::new().handle(),
-        make_framer: Arc::new(testutil::ndjson_framer),
-        packing: Packing {
-            target_bytes: TARGET,
-            compression: ObjectCompression::Auto,
-            delimiter: Some(b'\n'),
-        },
-        chunk_bytes: 1 << 16,
-        range_bytes: 1 << 16,
-        retry_base: Duration::from_millis(1),
-        metrics: None,
-        re_enqueue_cap: DEFAULT_RE_ENQUEUE_CAP,
-    };
+    let parts = lane_parts(
+        Arc::new(object_store::memory::InMemory::new()),
+        rt.handle(),
+        None,
+    );
     let (feed, _script) = scripted_feed();
     let mut reader = UnitReader::new(Arc::new(feed), parts, scope(), None, Some(end));
     start(&mut reader);

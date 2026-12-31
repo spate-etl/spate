@@ -908,6 +908,7 @@ mod tests {
     use crate::source::config::ObjectCompression;
     use crate::source::split;
     use crate::source::split::MAX_SUBDIVIDABLE_BYTES;
+    use crate::source::testutil::scope;
     use proptest::prelude::*;
 
     const MIB: u64 = 1 << 20;
@@ -1012,14 +1013,6 @@ mod tests {
             .map(|part| part.range.expect("the object is cut").delimiter)
             .collect();
         assert_eq!(delimiters, [b'\r'; 3]);
-    }
-
-    /// The scope of a source over `s3://bucket/data/`.
-    fn scope() -> Scope {
-        Scope {
-            bucket: Some("bucket".into()),
-            prefix: Path::from("data"),
-        }
     }
 
     /// The scope of a source over the whole of `s3://bucket/`.

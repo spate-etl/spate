@@ -3,7 +3,7 @@ use crate::source::config::ObjectCompression;
 use crate::source::lane_ctx::PoisonKind;
 use crate::source::s3_source::DEFAULT_RE_ENQUEUE_CAP;
 use crate::source::split::{DescriptorObject, SplitDescriptor};
-use crate::source::testutil::source_metrics;
+use crate::source::testutil::{scope, source_metrics};
 use crate::source::{job_end, split, testutil};
 use spate_core::checkpoint::Checkpointer;
 use spate_core::clock::tokio::{SystemClock, TestClock};
@@ -44,9 +44,22 @@ fn reader_over(
     let rt = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap();
-    let parts = LaneParts {
-        store: Arc::new(object_store::memory::InMemory::new()),
-        handle: rt.handle().clone(),
+    let store = Arc::new(object_store::memory::InMemory::new());
+    let parts = lane_parts(store, rt.handle(), metrics);
+    let units_held = units_held.map(|n| NonZeroUsize::new(n).unwrap());
+    (UnitReader::new(feed, parts, scope(), units_held, None), rt)
+}
+
+/// The parts a reader opens its lanes with: `store`, a runtime for the fetchers,
+/// the system clock, and NDJSON objects read in ranges of [`TARGET`] bytes.
+fn lane_parts(
+    store: Arc<dyn object_store::ObjectStore>,
+    handle: &tokio::runtime::Handle,
+    metrics: Option<S3SourceMetrics>,
+) -> LaneParts {
+    LaneParts {
+        store,
+        handle: handle.clone(),
         clock: Arc::new(SystemClock),
         issuer: Checkpointer::new().handle(),
         make_framer: Arc::new(testutil::ndjson_framer),
@@ -60,16 +73,6 @@ fn reader_over(
         retry_base: Duration::from_millis(1),
         metrics,
         re_enqueue_cap: DEFAULT_RE_ENQUEUE_CAP,
-    };
-    let units_held = units_held.map(|n| NonZeroUsize::new(n).unwrap());
-    (UnitReader::new(feed, parts, scope(), units_held, None), rt)
-}
-
-/// The scope of a source over `s3://bucket/data/`.
-fn scope() -> Scope {
-    Scope {
-        bucket: Some("bucket".into()),
-        prefix: object_store::path::Path::from("data"),
     }
 }
 
@@ -99,7 +102,8 @@ fn stopping_reader() -> (UnitReader, FeedScript, tokio::runtime::Runtime) {
 /// A [`Feed`] over a scripted feed whose `receive`, `acknowledge` and
 /// `fail` answer the error kind set for them, without reaching the
 /// script, and whose `hand_back` answers the kind set for one receipt.
-/// It records the `max` of every `receive`.
+/// It records the `max` of every `receive`. Its `fail` can also run a hook,
+/// which places what a lane thread does at that point of the sweep.
 struct RefusingFeed {
     inner: ScriptedFeed,
     receives: Mutex<Vec<usize>>,
@@ -107,6 +111,8 @@ struct RefusingFeed {
     acknowledge: Mutex<Option<FeedErrorKind>>,
     fail: Mutex<Option<FeedErrorKind>>,
     hand_back: Mutex<Option<(Receipt, FeedErrorKind)>>,
+    /// Runs once, inside the next `fail`, before the feed answers it.
+    during_fail: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl RefusingFeed {
@@ -118,6 +124,7 @@ impl RefusingFeed {
             acknowledge: Mutex::new(None),
             fail: Mutex::new(None),
             hand_back: Mutex::new(None),
+            during_fail: Mutex::new(None),
         }
     }
 
@@ -154,6 +161,9 @@ impl Feed for RefusingFeed {
     }
 
     fn fail(&self, receipt: Receipt, reason: &str) -> Result<(), FeedError> {
+        if let Some(hook) = self.during_fail.lock().unwrap().take() {
+            hook();
+        }
         RefusingFeed::answer(&self.fail)?;
         self.inner.fail(receipt, reason)
     }
@@ -248,29 +258,35 @@ fn hold_one(
     (partition, receipt, tracker)
 }
 
+/// A descriptor's entry for `data/{key}`.
+fn object(key: &str, size: u64, etag: Option<&str>) -> DescriptorObject {
+    DescriptorObject {
+        key: format!("data/{key}"),
+        size,
+        etag: etag.map(Into::into),
+        last_modified_ms: 1,
+    }
+}
+
+/// A unit whose body is a descriptor naming `objects`, each read whole.
+fn whole_unit(id: impl Into<String>, objects: Vec<DescriptorObject>) -> Unit {
+    Unit::new(id, SplitDescriptor::new(objects).encode().unwrap())
+}
+
 /// A unit whose body is a descriptor naming one object, `data/object-{i}`.
 fn descriptor_unit(i: usize) -> Unit {
-    let object = DescriptorObject {
-        key: format!("data/object-{i}"),
-        size: 1,
-        etag: None,
-        last_modified_ms: 1,
-    };
-    let body = SplitDescriptor::new(vec![object]).encode().unwrap();
-    Unit::new(format!("unit-{i}"), body)
+    whole_unit(
+        format!("unit-{i}"),
+        vec![object(&format!("object-{i}"), 1, None)],
+    )
 }
 
 /// A whole-object unit over `data/{name}.ndjson`, which has an ETag and is
 /// read in `ranges` ranges.
 fn ranged_unit(name: &str, ranges: u64) -> Unit {
-    let object = DescriptorObject {
-        key: format!("data/{name}.ndjson"),
-        size: ranges * TARGET,
-        etag: Some(format!("\"etag-{name}\"")),
-        last_modified_ms: 1,
-    };
-    let body = SplitDescriptor::new(vec![object]).encode().unwrap();
-    Unit::new(name, body)
+    let etag = format!("\"etag-{name}\"");
+    let object = object(&format!("{name}.ndjson"), ranges * TARGET, Some(&etag));
+    whole_unit(name, vec![object])
 }
 
 fn poll(reader: &mut UnitReader) -> SourceEvent<ObjectLane> {
@@ -350,15 +366,9 @@ fn report_poison(reader: &UnitReader, partition: PartitionId, kind: PoisonKind) 
 /// A unit whose descriptor names `members` objects, `data/object-0` onwards.
 fn multi_member_unit(members: usize) -> Unit {
     let objects = (0..members)
-        .map(|i| DescriptorObject {
-            key: format!("data/object-{i}"),
-            size: 1,
-            etag: None,
-            last_modified_ms: 1,
-        })
+        .map(|i| object(&format!("object-{i}"), 1, None))
         .collect();
-    let body = SplitDescriptor::new(objects).encode().unwrap();
-    Unit::new("multi", body)
+    whole_unit("multi", objects)
 }
 
 /// A notification body naming each `(key, size)` under `data/`, pinned

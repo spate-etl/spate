@@ -3,12 +3,7 @@ use super::*;
 /// A unit naming the byte range `[0, TARGET)` of `data/{key}`, cut on
 /// `delimiter`.
 fn range_unit(key: &str, delimiter: u8) -> Unit {
-    let object = DescriptorObject {
-        key: format!("data/{key}"),
-        size: 2 * TARGET,
-        etag: Some("\"etag\"".into()),
-        last_modified_ms: 1,
-    };
+    let object = object(key, 2 * TARGET, Some("\"etag\""));
     let range = split::SplitRange::new(0, TARGET, delimiter);
     let body = SplitDescriptor::new_with_range(object, range)
         .encode()

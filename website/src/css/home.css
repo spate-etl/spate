@@ -641,6 +641,10 @@
   gap: 1.75rem;
 }
 
+.home-checks p {
+  text-wrap: balance;
+}
+
 .home-band .home-checks h3 {
   margin: 0 0 0.375rem;
   font-size: inherit;

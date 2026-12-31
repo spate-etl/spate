@@ -33,8 +33,7 @@ Built for a production workload at tens of millions of events a second.
 
 Spate is for teams that load millions of events a second into an analytical
 store and must keep compute costs low. A pipeline is one Rust binary, and you do
-not operate a cluster. If your volume is low, or you prefer to write pipelines
-in SQL or configuration, another tool is probably a better choice.
+not operate a cluster.
 
 ## Why Spate
 
@@ -132,11 +131,12 @@ Spate is a good fit if:
 - your transform belongs in compiled code
 - your team can build and operate a Rust service
 
-Choose another tool if:
+Check these limits before you start:
 
-- you need to aggregate over time windows, or to keep state for each key
-- you need exactly-once delivery
-- you want to build pipelines without writing code
+- Spate has no SQL, materialized views or time windows. It also keeps no state
+  for each key. Your destination might provide these.
+- Delivery is at-least-once. No setting makes it exactly-once.
+- Each pipeline is Rust code that you build, deploy and maintain.
 
 ## Delivery guarantees
 

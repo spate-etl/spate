@@ -16,6 +16,10 @@
 //! Pre-1.0 a breaking change ships in a minor bump, so the gate exists to force
 //! the announcement. A finding with nothing announcing a break fails.
 //!
+//! The tool reads rustdoc's JSON, a format that changes between Rust releases,
+//! and one version of the tool reads only some formats. The gate therefore
+//! builds on the pinned stable toolchain.
+//!
 //! A proc-macro crate is skipped with a notice, since the tool reads no API
 //! from one. A change is breaking, and needs a `**Breaking:**` fragment by
 //! review, when code using the macro stops compiling or an item it generates
@@ -25,8 +29,8 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::checks::changelog;
 use crate::checks::scratch::Scratch;
+use crate::checks::{alloc_snapshot, changelog};
 use crate::run::{self, Completed, Error, Outcome, Step, Streams};
 
 /// The prefix on every line this check writes for itself.
@@ -174,9 +178,10 @@ fn sanitize(raw: &str) -> String {
 }
 
 /// The invocation one group takes: every package it names, then the release
-/// type where the group pins one.
-fn group_step(release_type: Option<&str>, pkgs: &[String]) -> Step<'static> {
-    let mut step = Step::new("cargo", ["semver-checks"]);
+/// type where the group pins one. `toolchain` is the pinned stable, which the
+/// tool's own cargo and rustdoc calls inherit.
+fn group_step(toolchain: &str, release_type: Option<&str>, pkgs: &[String]) -> Step<'static> {
+    let mut step = Step::new("cargo", [&format!("+{toolchain}"), "semver-checks"]);
     for pkg in pkgs {
         step = step.args(["--package", pkg]);
     }
@@ -243,6 +248,7 @@ pub(crate) fn last_tag(root: &Path) -> Result<String, Error> {
 /// it fails to complete.
 fn check_group(
     root: &Path,
+    toolchain: &str,
     release_type: Option<&str>,
     pkgs: &[String],
     checked: &mut usize,
@@ -255,13 +261,18 @@ fn check_group(
         "{TOOL}: checking {} crate(s) against their published baseline",
         pkgs.len()
     );
-    let code = run::complete(root, &group_step(release_type, pkgs), Streams::Inherit)?.code;
+    let code = run::complete(
+        root,
+        &group_step(toolchain, release_type, pkgs),
+        Streams::Inherit,
+    )?
+    .code;
     match classify_exit(code) {
         Verdict::Clean => *checked += pkgs.len(),
         Verdict::Breaking => {
             *checked += pkgs.len();
             for pkg in pkgs {
-                attribute(root, release_type, pkg, breaking)?;
+                attribute(root, toolchain, release_type, pkg, breaking)?;
             }
         }
         Verdict::Error => {
@@ -277,12 +288,17 @@ fn check_group(
 /// Re-runs one crate of a broken batch and records its verdict.
 fn attribute(
     root: &Path,
+    toolchain: &str,
     release_type: Option<&str>,
     pkg: &str,
     breaking: &mut Vec<String>,
 ) -> Outcome {
     let alone = [pkg.to_owned()];
-    let run = run::complete(root, &group_step(release_type, &alone), Streams::Capture)?;
+    let run = run::complete(
+        root,
+        &group_step(toolchain, release_type, &alone),
+        Streams::Capture,
+    )?;
     match classify_exit(run.code) {
         Verdict::Breaking => breaking.push(pkg.to_owned()),
         Verdict::Clean => {}
@@ -368,9 +384,10 @@ pub(crate) fn registry(root: &Path, explain: bool, packages: Option<&str>) -> Ou
         }
         None => crates_now(root),
     };
+    let toolchain = alloc_snapshot::pinned(root)?;
     if explain {
         println!(
-            "(reads the sparse index for {} crate(s), then runs cargo semver-checks)",
+            "(reads the sparse index for {} crate(s), then runs cargo +{toolchain} semver-checks)",
             selected.len()
         );
         return Ok(());
@@ -434,8 +451,18 @@ pub(crate) fn registry(root: &Path, explain: bool, packages: Option<&str>) -> Ou
 
     let mut checked = 0usize;
     let mut breaking: Vec<String> = Vec::new();
-    check_group(root, None, &plain, &mut checked, &mut breaking)?;
-    check_group(root, Some("minor"), &pinned, &mut checked, &mut breaking)?;
+    if !(plain.is_empty() && pinned.is_empty()) {
+        run::require_toolchain(root, false, &toolchain)?;
+    }
+    check_group(root, &toolchain, None, &plain, &mut checked, &mut breaking)?;
+    check_group(
+        root,
+        &toolchain,
+        Some("minor"),
+        &pinned,
+        &mut checked,
+        &mut breaking,
+    )?;
 
     if checked + skipped == 0 {
         return Err(Error::msg(
@@ -498,8 +525,11 @@ fn verdict(root: &Path, breaking: &[String]) -> Outcome {
 
 /// Prints the baseline cache key, on `$GITHUB_OUTPUT` where a runner named one.
 pub(crate) fn print_cache_key(root: &Path, explain: bool) -> Outcome {
+    let toolchain = alloc_snapshot::pinned(root)?;
     if explain {
-        println!("(reads the newest release tag, and the rustc and cargo-semver-checks versions)");
+        println!(
+            "(reads the newest release tag, and the rustc {toolchain} and cargo-semver-checks versions)"
+        );
         return Ok(());
     }
     let tag = last_tag(root)?;
@@ -508,9 +538,14 @@ pub(crate) fn print_cache_key(root: &Path, explain: bool) -> Outcome {
             "no vX.Y.Z tag, so there is no published baseline to key on",
         ));
     }
+    run::require_toolchain(root, false, &toolchain)?;
+    let on_pin = format!("+{toolchain}");
     let uname = run::capture(root, &Step::new("uname", ["-s"]))?;
-    let rustc = run::capture(root, &Step::new("rustc", ["-V"]))?;
-    let tool = run::capture(root, &Step::new("cargo", ["semver-checks", "--version"]))?;
+    let rustc = run::capture(root, &Step::new("rustc", [&on_pin, "-V"]))?;
+    let tool = run::capture(
+        root,
+        &Step::new("cargo", [&on_pin, "semver-checks", "--version"]),
+    )?;
     let key = cache_key(uname.trim_end_matches('\n'), &tag, &rustc, &tool);
     eprintln!("{TOOL}: {key}");
     match crate::ci::output_file() {

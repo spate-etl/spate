@@ -38,6 +38,10 @@ jobs:
   # release note for that second break is what goes missing. This is the trade
   # the published baseline carries and it is taken deliberately.
   #
+  # The tool reads rustdoc's JSON, a format that changes between Rust releases,
+  # so both jobs install the pinned stable toolchain. A release the tool cannot
+  # read then fails on the pull request that moves the pin.
+  #
   # The set comes from the CI selector's reverse-dependency closure over the
   # changed crates, which is why a change confined to one connector no longer
   # rebuilds every crate's rustdoc.
@@ -57,11 +61,14 @@ jobs:
       - uses: ./.github/actions/free-disk
       - uses: ./.github/actions/setup-rust
         with:
+          toolchain-file: toolchains/stable/rust-toolchain.toml
           tools: cargo-semver-checks
-          # Reads the lint cache for the tree's side. The baselines come from
-          # the cache below instead, which rust-cache would not hold: it prunes
-          # target/ to what it recognizes.
-          shared-key: dev-allfeatures
+          # The `public-deps` job in tests.yml writes this entry, which holds a
+          # build of xtask. rust-cache keys on every toolchain installed, so a
+          # job on the pin cannot restore an entry the latest stable wrote. The
+          # baselines come from the cache below instead, which rust-cache would
+          # not hold: it prunes target/ to what it recognizes.
+          shared-key: public-deps
           cache-save: never
 
       - id: baseline-key
@@ -84,8 +91,8 @@ jobs:
         run: cargo xtask semver-checks --against-registry --packages "$SEMVER_PKGS"
 
   # Fills the baseline cache the pull-request gate restores. The key names the
-  # published release, so this runs once a release cycle and is a no-op on
-  # every other push.
+  # published release, the compiler and the tool, so this fills the cache when
+  # one of them moves and is a no-op on every other push.
   #
   # The verdict is not this job's business: a pull request is where a break is
   # judged, and failing here would report a break nobody can act on from a
@@ -103,8 +110,9 @@ jobs:
       - uses: ./.github/actions/free-disk
       - uses: ./.github/actions/setup-rust
         with:
+          toolchain-file: toolchains/stable/rust-toolchain.toml
           tools: cargo-semver-checks
-          shared-key: dev-allfeatures
+          shared-key: public-deps
           cache-save: never
 
       - id: baseline-key

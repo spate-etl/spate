@@ -22,7 +22,9 @@ CI's `Check (MSRV)` job type-checks the workspace on that version, so code you w
 The repository has no `rust-toolchain.toml` at its root.
 The pins under `toolchains/` are for commands that need one particular release.
 Install the release that `toolchains/stable/rust-toolchain.toml` names as well, because `cargo xtask ci` runs `cargo xtask public-deps` on it.
-If it is missing, that command stops and prints the `rustup` command that installs it.
+The semver check, `cargo xtask semver-checks`, runs on it too.
+If the release is missing, rustup installs it when the command starts.
+If you turned off rustup's automatic install, the command stops and prints the `rustup` command that installs it.
 
 ## Install the tools the gates call
 

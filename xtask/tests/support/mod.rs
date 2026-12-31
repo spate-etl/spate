@@ -87,3 +87,14 @@ pub(crate) fn path_with(dir: &Path) -> OsString {
     }
     std::env::join_paths(dirs).unwrap()
 }
+
+/// The channel the stable pin names, which Dependabot moves.
+pub(crate) fn pin() -> String {
+    let file = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../toolchains/stable/rust-toolchain.toml"
+    );
+    let text = std::fs::read_to_string(file).unwrap();
+    let (_, rest) = text.split_once("channel = \"").unwrap();
+    rest.split_once('"').unwrap().0.to_owned()
+}

@@ -146,6 +146,12 @@ pub(crate) fn channel(text: &str) -> Result<String, String> {
         .ok_or_else(|| format!("{PIN} names no `channel = \"…\"`"))
 }
 
+/// The channel [`PIN`] names in the tree at `root`.
+pub(crate) fn pinned(root: &Path) -> Result<String, String> {
+    let text = std::fs::read_to_string(root.join(PIN)).map_err(|e| format!("{PIN}: {e}"))?;
+    channel(&text)
+}
+
 /// Files under any `benches/alloc/` that no invocation writes on a gated
 /// architecture, as repository-relative paths.
 pub(crate) fn orphans(root: &Path, invocations: &[Invocation]) -> Vec<String> {
@@ -329,8 +335,7 @@ fn write(path: &Path, text: &str) -> Result<(), String> {
 /// The pinned channel and every invocation, after refusing a tree with no
 /// target or with a file no invocation writes.
 fn plan(root: &Path) -> Result<(String, Vec<Invocation>), String> {
-    let pin_text = std::fs::read_to_string(root.join(PIN)).map_err(|e| format!("{PIN}: {e}"))?;
-    let pin = channel(&pin_text)?;
+    let pin = pinned(root)?;
     let invs = invocations(&discover(root));
     if invs.is_empty() {
         return Err(format!(
@@ -407,7 +412,7 @@ fn compare(
 mod tests {
     use super::{
         Invocation, PIN, Snapshot, Target, channel, check_one, compare, differences, discover,
-        gated_arch, header, invocations, orphans, parse, plan,
+        gated_arch, header, invocations, orphans, parse, pinned, plan,
     };
     use crate::checks::scratch::Scratch;
     use crate::run::{Error, Step};
@@ -707,8 +712,7 @@ mod tests {
     /// change.
     #[test]
     fn the_pin_names_an_exact_stable() {
-        let text = std::fs::read_to_string(crate::repo_root().unwrap().join(PIN)).unwrap();
-        let pin = channel(&text).unwrap();
+        let pin = pinned(&crate::repo_root().unwrap()).unwrap();
         assert_eq!(pin.split('.').count(), 3, "{pin}");
         assert!(pin.split('.').all(|p| p.parse::<u32>().is_ok()), "{pin}");
         assert_eq!(

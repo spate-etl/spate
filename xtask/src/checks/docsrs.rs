@@ -32,17 +32,11 @@ pub(crate) struct Plan {
 
 pub(crate) fn run(root: &Path, explain: bool, nightly: &str) -> Outcome {
     let toolchain = format!("+{nightly}");
-    let probe = Step::new("cargo", [&toolchain]).arg("--version");
     let metadata_step = Step::new(
         "cargo",
         ["metadata", "--no-deps", "--format-version", "1", "--locked"],
     );
-    run::require(
-        root,
-        explain,
-        &probe,
-        &format!("the {nightly} toolchain (rustup toolchain install {nightly})"),
-    )?;
+    run::require_toolchain(root, explain, nightly)?;
     if explain {
         println!("{}", metadata_step.display());
         println!("(one `cargo doc` per publishable crate that metadata names)");

@@ -12,6 +12,8 @@ use std::process::Output;
 
 mod support;
 
+use support::pin;
+
 /// The version `Cargo.toml` declares, which a baseline is compared against.
 /// Read from the manifest: the binary under test reads the same file, and the
 /// release commit moves it.
@@ -138,10 +140,15 @@ else
 fi
 "#;
 
+/// Records the probe for the pinned toolchain under `probe`, and every other
+/// call under `cargo`.
 const CARGO: &str = r#"#!/bin/sh
-for a in "$@"; do printf '%s\0' "$a" >>"$SPATE_LOG.cargo"; done
-printf '\n' >>"$SPATE_LOG.cargo"
-if [ "$2" = "--version" ]; then echo "cargo-semver-checks 0.45.2"; exit 0; fi
+log=cargo
+[ "$2" = "--version" ] && log=probe
+for a in "$@"; do printf '%s\0' "$a" >>"$SPATE_LOG.$log"; done
+printf '\n' >>"$SPATE_LOG.$log"
+if [ "$log" = probe ]; then exit "${SPATE_PROBE_CODE:-0}"; fi
+if [ "$3" = "--version" ]; then echo "cargo-semver-checks 0.45.2"; exit 0; fi
 n=0
 if [ -f "$SPATE_LOG.n" ]; then n=$(cat "$SPATE_LOG.n"); fi
 n=$((n + 1))
@@ -182,7 +189,15 @@ esac
 exit 0
 "#;
 
-const RUSTC: &str = "#!/bin/sh\necho \"rustc 1.96.0 (1159e78c4 2026-09-14)\"\n";
+/// Answers another release when no toolchain is named.
+const RUSTC: &str = r#"#!/bin/sh
+for a in "$@"; do printf '%s\0' "$a" >>"$SPATE_LOG.rustc"; done
+printf '\n' >>"$SPATE_LOG.rustc"
+case "$1" in
++*) echo "rustc 1.96.0 (1159e78c4 2026-09-14)" ;;
+*) echo "rustc 1.90.0 (0000000000 2025-09-18)" ;;
+esac
+"#;
 
 const UNAME: &str = "#!/bin/sh\necho TestOS\n";
 
@@ -199,7 +214,8 @@ fn xtask(shim: &Shim, args: &[&str], env: &[(&str, &str)]) -> Output {
         .env_remove("GITHUB_ACTIONS")
         .env_remove("GITHUB_OUTPUT")
         .env_remove("SPATE_CARGO_CODES")
-        .env_remove("SPATE_CARGO_NOISE");
+        .env_remove("SPATE_CARGO_NOISE")
+        .env_remove("SPATE_PROBE_CODE");
     for (k, v) in env {
         command.env(k, v);
     }
@@ -943,6 +959,89 @@ fn an_invocation_naming_no_mode_reports_the_usage_line() {
     );
 }
 
+// ── The toolchain the tool runs on ──────────────────────────────────────
+
+/// The batch and each re-run that attributes a break name the pinned
+/// toolchain, after one probe for it.
+#[test]
+fn every_comparison_runs_on_the_pinned_toolchain() {
+    let shim = Shim::new("toolchain");
+    shim.announced();
+    for name in ["spate-core", "spate-json"] {
+        shim.published(name, &[(TREE, false)]);
+    }
+    let out = xtask(
+        &shim,
+        &["--against-registry", "--packages", "spate-core spate-json"],
+        &[("SPATE_CARGO_CODES", "100 100 0")],
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let on_pin = format!("+{}", pin());
+    let calls = shim.calls("cargo");
+    assert_eq!(calls.len(), 3, "{calls:?}");
+    for call in &calls {
+        assert_eq!(call[..2], [on_pin.as_str(), "semver-checks"], "{call:?}");
+    }
+    assert_eq!(shim.calls("probe"), [[on_pin.as_str(), "--version"]]);
+}
+
+/// A key read from the default toolchain would restore a baseline another
+/// compiler wrote.
+#[test]
+fn the_cache_key_names_the_pinned_toolchain() {
+    let shim = Shim::new("cache-key-toolchain");
+    let out = xtask(&shim, &["--cache-key"], &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let on_pin = format!("+{}", pin());
+    assert_eq!(shim.calls("rustc"), [[on_pin.as_str(), "-V"]]);
+    assert_eq!(
+        shim.calls("cargo"),
+        [[on_pin.as_str(), "semver-checks", "--version"]]
+    );
+}
+
+/// Each mode stops at a missing toolchain and says how to install it.
+#[test]
+fn a_missing_pinned_toolchain_names_its_install_command() {
+    for args in [
+        &["--against-registry", "--packages", "spate-core"][..],
+        &["--cache-key"],
+    ] {
+        let shim = Shim::new("no-toolchain");
+        shim.published("spate-core", &[(TREE, false)]);
+        let out = xtask(&shim, args, &[("SPATE_PROBE_CODE", "1")]);
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        assert_eq!(
+            stderr(&out),
+            format!(
+                "xtask: needs the {0} toolchain (rustup toolchain install {0})\n",
+                pin()
+            ),
+            "{args:?}"
+        );
+        assert_eq!(stdout(&out), "", "{args:?}");
+        assert!(shim.calls("cargo").is_empty(), "{args:?}");
+        assert!(shim.calls("rustc").is_empty(), "{args:?}");
+    }
+}
+
+/// A run that compares nothing needs no toolchain.
+#[test]
+fn a_run_that_compares_nothing_does_not_look_for_the_toolchain() {
+    let shim = Shim::new("no-toolchain-needed");
+    let out = xtask(
+        &shim,
+        &[
+            "--against-registry",
+            "--packages",
+            "spate-clickhouse-derive",
+        ],
+        &[("SPATE_PROBE_CODE", "1")],
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(shim.calls("probe").is_empty());
+}
+
 // ── The baseline cache key ─────────────────────────────────────────────
 
 /// The key the cache restores under is a step output, since the workflow reads
@@ -1063,15 +1162,22 @@ fn explain_names_what_each_mode_reads() {
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert_eq!(
         stdout(&out),
-        "(reads the sparse index for 2 crate(s), then runs cargo semver-checks)\n"
+        format!(
+            "(reads the sparse index for 2 crate(s), then runs cargo +{} semver-checks)\n",
+            pin()
+        )
     );
-    assert!(shim.calls("curl").is_empty());
-    assert!(shim.calls("cargo").is_empty());
 
     let out = xtask(&shim, &["--cache-key", "--explain"], &[]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert_eq!(
         stdout(&out),
-        "(reads the newest release tag, and the rustc and cargo-semver-checks versions)\n"
+        format!(
+            "(reads the newest release tag, and the rustc {} and cargo-semver-checks versions)\n",
+            pin()
+        )
     );
+    for program in ["curl", "cargo", "probe", "rustc"] {
+        assert!(shim.calls(program).is_empty(), "{program}");
+    }
 }

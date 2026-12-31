@@ -89,9 +89,9 @@ updates:
       prefix: "ci"
 
   # ----------------------------------------- Rust (the pinned stable) ------
-  # The exact stable the allocation snapshots and `cargo xtask public-deps`
-  # run on. A release that moves a count or changes the rustdoc JSON format
-  # then fails only on its own pull request, where the fix is committed.
+  # The exact stable the allocation snapshots, `cargo xtask public-deps` and
+  # `cargo xtask semver-checks` run on. A release that moves a count or changes
+  # the rustdoc JSON format then fails only on its own pull request.
   - package-ecosystem: rust-toolchain
     directory: "/toolchains/stable"
     schedule:

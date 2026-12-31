@@ -816,6 +816,17 @@ fn needs(job: &serde_yaml::Value) -> Vec<String> {
     }
 }
 
+/// The step of `job` that installs the Rust toolchain.
+#[track_caller]
+fn setup_rust<'a>(label: &str, job: &'a serde_yaml::Value) -> &'a serde_yaml::Value {
+    job["steps"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .find(|s| s["uses"].as_str() == Some("./.github/actions/setup-rust"))
+        .unwrap_or_else(|| panic!("the {label} job runs setup-rust"))
+}
+
 /// The docs.rs job builds on the latest nightly, as docs.rs does, so a nightly
 /// that breaks rustdoc fails CI before a release publishes against it.
 #[test]
@@ -826,10 +837,7 @@ fn the_docsrs_job_builds_on_the_latest_nightly() {
     assert!(docsrs["timeout-minutes"].as_u64().is_some());
     lets_no_failure_through("docsrs", docsrs, None);
     let steps = docsrs["steps"].as_sequence().unwrap();
-    let setup = steps
-        .iter()
-        .find(|s| s["uses"].as_str() == Some("./.github/actions/setup-rust"))
-        .expect("the docsrs job runs setup-rust");
+    let setup = setup_rust("docsrs", docsrs);
     assert_eq!(setup["with"]["toolchain"].as_str(), Some("nightly"));
     assert!(setup["with"].get("toolchain-file").is_none(), "{setup:?}");
     assert!(
@@ -850,10 +858,7 @@ fn the_public_deps_job_builds_on_the_pinned_stable() {
     assert!(job["timeout-minutes"].as_u64().is_some());
     lets_no_failure_through("public-deps", job, None);
     let steps = job["steps"].as_sequence().unwrap();
-    let setup = steps
-        .iter()
-        .find(|s| s["uses"].as_str() == Some("./.github/actions/setup-rust"))
-        .expect("the public-deps job runs setup-rust");
+    let setup = setup_rust("public-deps", job);
     assert_eq!(
         setup["with"]["toolchain-file"].as_str(),
         Some("toolchains/stable/rust-toolchain.toml")
@@ -864,6 +869,25 @@ fn the_public_deps_job_builds_on_the_pinned_stable() {
             .any(|s| s["run"].as_str() == Some("cargo xtask public-deps")),
         "{steps:?}"
     );
+}
+
+/// Both semver jobs install the toolchain `cargo xtask semver-checks` runs on.
+/// They read the build cache `public-deps` writes on that toolchain, and never
+/// write it. The baseline job runs on no pull request, so a mistake in it would
+/// first fail after the merge.
+#[test]
+fn the_semver_jobs_build_on_the_pinned_stable() {
+    let checks = yaml(&read_workflow("release-checks.yml"));
+    for name in ["semver", "semver-baseline"] {
+        let setup = setup_rust(name, &checks["jobs"][name]);
+        for (key, value) in [
+            ("toolchain-file", "toolchains/stable/rust-toolchain.toml"),
+            ("shared-key", "public-deps"),
+            ("cache-save", "never"),
+        ] {
+            assert_eq!(setup["with"][key].as_str(), Some(value), "{name}: {key}");
+        }
+    }
 }
 
 /// Each toolchain pin a workflow step names is a file in the repository.
@@ -2610,13 +2634,8 @@ fn the_powerset_legs_take_derived_shards_and_stop_inside_their_limit() {
 
     // The legs share one key and race to write it, and the planner has no cache
     // of its own to save.
-    for job in [plan, legs] {
-        let setup = job["steps"]
-            .as_sequence()
-            .unwrap()
-            .iter()
-            .find(|s| s["uses"].as_str() == Some("./.github/actions/setup-rust"))
-            .expect("a step sets up the toolchain");
+    for (name, job) in [("powerset-plan", plan), ("features-powerset", legs)] {
+        let setup = setup_rust(name, job);
         assert_eq!(setup["with"]["cache-save"].as_str(), Some("never"));
     }
 

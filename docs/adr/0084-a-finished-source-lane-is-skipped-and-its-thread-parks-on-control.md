@@ -75,7 +75,7 @@ The driver tests `a_thread_whose_lanes_are_all_finished_parks`,
 `a_finished_lane_beside_a_gated_one_parks`,
 `a_retire_between_skips_does_not_park_a_flowing_thread` and
 `a_lane_added_after_a_wake_is_read` in
-`crates/spate-core/src/pipeline/tests.rs`, and the lane tests
+`crates/spate-core/src/pipeline/tests/finished_lanes.rs`, and the lane tests
 `finished_waits_for_the_batch_that_empties_the_framer` and
 `terminal_watermark_is_recorded_on_the_poll_after_the_final_batch` in
 `crates/spate-object-store/src/source/lane.rs`. The trait shape it extends is

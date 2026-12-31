@@ -90,8 +90,9 @@ settling window of 5 minutes, an attempt cap of 10, and a visibility period of
 
 ### Confirmation
 
-`crates/spate-core/src/pipeline/tests.rs`: `the_feed_section_defaults` pins the
-defaults core owns. `a_source_without_a_feed_rejects_the_feed_section`,
+`crates/spate-core/src/pipeline/tests/feed_section.rs`:
+`the_feed_section_defaults` pins the defaults core owns.
+`a_source_without_a_feed_rejects_the_feed_section`,
 `a_memory_feed_with_a_location_is_refused` and
 `a_feed_refuses_a_drain_timeout_within_the_read_reserve` pin the refusals.
 

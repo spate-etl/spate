@@ -78,8 +78,9 @@ tells a seeded S3 feed under
 `a_pending_head_ages_the_watermark_gauge_until_the_watermark_moves`,
 `a_rebalance_keeps_the_watermark_gauge_aging_until_the_held_batches_resolve`
 and `a_pending_head_neither_turns_liveness_nor_counts_as_a_stall` in
-`crates/spate-core/src/pipeline/tests.rs`, with the head-stamp unit tests in
-`crates/spate-core/src/checkpoint/tracker.rs` and `checkpointer.rs`.
+`crates/spate-core/src/pipeline/tests/watermark_age.rs`, with the head-stamp
+unit tests in `crates/spate-core/src/checkpoint/tracker.rs` and
+`checkpointer.rs`.
 
 ## More information
 

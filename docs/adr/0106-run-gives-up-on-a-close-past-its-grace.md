@@ -95,7 +95,7 @@ open.
 
 ### Confirmation
 
-The tests in `crates/spate-core/src/pipeline/tests.rs`:
+The tests in `crates/spate-core/src/pipeline/tests/teardown.rs`:
 `run_gives_up_on_a_source_drop_at_the_drain_deadline_and_its_grace`,
 `the_grace_counts_from_a_final_commit_that_ends_after_the_drain_deadline`,
 `run_gives_up_on_a_feed_drop_at_the_same_bound`,

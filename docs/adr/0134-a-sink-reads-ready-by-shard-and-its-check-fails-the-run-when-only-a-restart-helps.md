@@ -397,7 +397,7 @@ the 30-second window and the wake. `crates/spate-core/src/sink/pool_tests.rs`:
 `crates/spate-kafka/tests/sink_mock_cluster.rs`:
 `a_three_shard_sinks_probe_covers_each_shard`.
 
-`crates/spate-core/src/pipeline/tests.rs`:
+`crates/spate-core/src/pipeline/tests/sink_checks.rs`:
 `the_sinks_are_ready_once_every_sink_is_covered`,
 `a_lost_shard_clears_readiness_at_once`,
 `a_covered_round_cut_off_at_its_bound_stays_ready`,
@@ -406,6 +406,12 @@ the 30-second window and the wake. `crates/spate-core/src/sink/pool_tests.rs`:
 `a_replica_a_round_does_not_reach_keeps_its_state`,
 `a_zone_of_answering_replicas_going_silent_costs_one_round`,
 `a_probe_that_panics_after_covering_is_not_ready`,
+`a_fatal_check_refuses_its_sink_for_the_rest_of_the_run`,
+`a_fatal_check_after_a_failing_round_leaves_its_gauge`,
+`a_check_that_cannot_tell_leaves_readiness_and_sets_its_gauge` and
+`a_check_that_never_answers_sets_its_gauge_and_not_the_probe`.
+
+`crates/spate-core/src/pipeline/tests/shard_readiness.rs`:
 `a_writing_shard_with_every_breaker_open_is_not_ready_while_its_probe_answers`,
 `a_batch_parked_on_open_breakers_after_an_idle_cover_reads_not_ready`,
 `a_hanging_half_open_write_after_an_idle_cover_reads_not_ready`,
@@ -421,12 +427,8 @@ the 30-second window and the wake. `crates/spate-core/src/sink/pool_tests.rs`:
 `a_shard_whose_writes_hang_reads_not_ready_once_its_replicas_stop_answering`,
 `a_verdict_for_an_unasked_shard_is_dropped`,
 `a_shard_not_ready_by_its_breakers_keeps_the_5_second_pace`,
-`a_breaker_edge_after_a_probe_panic_leaves_the_sinks_not_ready`,
-`a_sink_whose_writes_hang_shuts_down_by_its_deadline_with_readiness_running`,
-`a_fatal_check_refuses_its_sink_for_the_rest_of_the_run`,
-`a_fatal_check_after_a_failing_round_leaves_its_gauge`,
-`a_check_that_cannot_tell_leaves_readiness_and_sets_its_gauge` and
-`a_check_that_never_answers_sets_its_gauge_and_not_the_probe`.
+`a_breaker_edge_after_a_probe_panic_leaves_the_sinks_not_ready` and
+`a_sink_whose_writes_hang_shuts_down_by_its_deadline_with_readiness_running`.
 `crates/spate-core/src/metrics/mod.rs`:
 `a_sink_check_gauge_starts_at_zero_and_has_one_owner` (INV-10).
 `crates/spate-core/src/pipeline/builder.rs`:

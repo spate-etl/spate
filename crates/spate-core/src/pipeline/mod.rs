@@ -333,6 +333,8 @@ impl ExitReport {
 }
 
 #[cfg(all(test, not(loom)))]
+#[cfg(test)]
 pub(crate) mod fakes;
 #[cfg(all(test, not(loom)))]
+#[cfg(test)]
 mod tests;

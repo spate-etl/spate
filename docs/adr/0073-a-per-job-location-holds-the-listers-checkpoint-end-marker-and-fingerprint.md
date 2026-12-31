@@ -116,7 +116,7 @@ window, so a marker from an earlier run waits one window like any other.
 `crates/spate-object-store/src/source/location.rs`:
 `the_feed_fingerprint_changes_with_each_field` and
 `a_location_at_or_under_the_source_prefix_is_refused`.
-`crates/spate-core/src/pipeline/tests.rs`:
+`crates/spate-core/src/pipeline/tests/feed_section.rs`:
 `a_memory_feed_with_a_location_is_refused`. The one-lister rule has no check
 beyond the conditional create.
 `crates/spate-object-store/tests/lister.rs`'s

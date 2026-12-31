@@ -89,7 +89,7 @@ keeps the timing thread for the ClickHouse requests, which also run at startup.
 `crates/spate-core/src/sink/mod.rs`:
 `a_failed_replica_is_named`, `a_silent_replica_fails_the_probe_at_its_bound`
 and `probe_labels_of_another_shape_are_refused`.
-`crates/spate-core/src/pipeline/tests.rs`:
+`crates/spate-core/src/pipeline/tests/sink_checks.rs`:
 `the_probe_warning_names_a_silent_replica`.
 `crates/spate-clickhouse/tests/mock.rs`: `a_failed_probe_names_its_replica`.
 `crates/spate-kafka/tests/sink_mock_cluster.rs`:

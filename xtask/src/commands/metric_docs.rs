@@ -17,11 +17,11 @@ use pulldown_cmark::{Event, Parser, Tag};
 use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
 use syn::{
-    Attribute, Expr, ExprPath, GenericArgument, Ident, ImplItem, Item, ItemImpl, Lit, LitStr,
-    PathArguments, Stmt, Token, Type, Visibility,
+    Attribute, Expr, ExprPath, Ident, ImplItem, Item, ItemImpl, Lit, LitStr, Stmt, Token, Type,
+    Visibility,
 };
 
-use super::option_docs::{at, description, files, imports, write};
+use super::option_docs::{at, description, files, generic, ident, imports, write};
 use crate::checks::read;
 use crate::run::{Error, Outcome};
 
@@ -138,7 +138,7 @@ impl Labels {
     }
 
     fn implementation(&mut self, item: &ItemImpl) -> Result<(), String> {
-        let Some(name) = type_name(&item.self_ty) else {
+        let Some(name) = ident(&item.self_ty) else {
             return Ok(());
         };
         let is_label = item.trait_.as_ref().is_some_and(|(path, _)| {
@@ -240,25 +240,12 @@ fn row(metric: &Metric, kind: &str, labels: &Labels) -> Result<(String, String),
     ))
 }
 
-/// The last segment of a path type.
-fn type_name(ty: &Type) -> Option<String> {
-    let Type::Path(path) = ty else { return None };
-    Some(path.path.segments.last()?.ident.to_string())
-}
-
 /// The type of a label, inside its `Option` if it has one.
 fn label_name(ty: &Type) -> Option<String> {
-    let Type::Path(path) = ty else { return None };
-    let last = path.path.segments.last()?;
-    match &last.arguments {
-        PathArguments::None => Some(last.ident.to_string()),
-        PathArguments::AngleBracketed(args) if last.ident == "Option" => {
-            match args.args.first()? {
-                GenericArgument::Type(inner) => type_name(inner),
-                _ => None,
-            }
-        }
-        _ => None,
+    match generic(ty, "Option").as_deref() {
+        Some([inner]) => ident(inner),
+        Some(_) => None,
+        None => ident(ty),
     }
 }
 
@@ -479,7 +466,7 @@ mod tests {
             ),
             (
                 "/// One.\nA(Vec<Shard>) = \"spate_a_total\"",
-                format!("A: a label type of this form {extend}"),
+                format!("A: `Vec` implements no `MetricLabel` in {SOURCE}"),
             ),
             (
                 "/// One.\nA(Option<'a>) = \"spate_a_total\"",

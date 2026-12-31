@@ -719,7 +719,7 @@ fn snake(variant: &str) -> String {
 }
 
 /// The last segment of a type's path.
-fn ident(ty: &Type) -> Option<String> {
+pub(super) fn ident(ty: &Type) -> Option<String> {
     match ty {
         Type::Path(path) => path.path.segments.last().map(|s| s.ident.to_string()),
         _ => None,
@@ -727,7 +727,7 @@ fn ident(ty: &Type) -> Option<String> {
 }
 
 /// The type arguments of `ty` when it is the generic type `name`.
-fn generic(ty: &Type, name: &str) -> Option<Vec<Type>> {
+pub(super) fn generic(ty: &Type, name: &str) -> Option<Vec<Type>> {
     let Type::Path(path) = ty else { return None };
     let last = path.path.segments.last().filter(|s| s.ident == name)?;
     let syn::PathArguments::AngleBracketed(args) = &last.arguments else {

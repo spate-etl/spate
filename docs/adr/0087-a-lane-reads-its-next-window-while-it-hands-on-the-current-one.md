@@ -80,7 +80,7 @@ without fixing the boundary case.
 
 ### Confirmation
 
-`crates/spate-object-store/src/source/fetch.rs`:
+`crates/spate-object-store/src/source/fetch/tests/read_ahead.rs`:
 `a_blocked_lane_holds_two_windows_and_fetches_no_further`,
 `the_next_members_get_starts_while_the_last_window_is_queued`,
 `a_lane_holds_at_most_three_windows`,

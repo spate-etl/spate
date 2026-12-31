@@ -156,8 +156,8 @@ declare the metric under its local name and the scope supplies the prefix:
 ```rust file=crates/spate/examples/custom_metrics.rs region=namespace
 ```
 
-That counter renders with its description, and as one series that carries the
-scope's three standard labels before its own:
+`/metrics` shows the description of the counter, then one series. The series
+carries the three standard labels, then the label of the metric:
 
 ```text
 # HELP spate_storefront_orders_fetched_total Orders that the client fetched.
@@ -202,10 +202,13 @@ The compiler refuses a declaration in these cases:
   lowercase `[a-z0-9_]`.
 - The role of a scope does not exist.
 
-A wrong, a missing or a swapped label does not compile either. Two mistakes
-panic when the metric is registered: a label key that repeats or that is one of
-the standard labels, and a role segment inside a name on a `Meter` you build by
-hand.
+A call with a wrong, a missing or a swapped label does not compile either.
+
+The `Meter` finds the other mistakes when it registers the metric, and panics:
+
+- Two labels have the same key, or a label has the key of a standard label.
+- The name holds a role segment at any position, and you built the `Meter` by
+  hand.
 
 ### What the `Meter` adds
 
@@ -220,8 +223,8 @@ hand.
   with everything below it owned by the application.
 - **Standard labels are automatic.** You pass only the labels that the metric
   declares. The `struct` form of a label takes a `&'static str` or an owned
-  `String` from config. Put per-instance identity (a topic, a shard) in a label,
-  which keeps the name low-cardinality.
+  `String` from config. Put the identity of an instance, such as a topic or a
+  shard, in a label and never in the name.
 - **Store the handles** (`Counter` / `Gauge` / `Histogram`, re-exported from
   `spate_core::metrics`) in your own struct, with no direct `metrics`
   dependency.
@@ -431,9 +434,8 @@ or the prefix.
   `spate_deser_*` stage, so the two join. A deserializer that wraps another
   forwards both methods to the inner one, and `check_source_framing` too.
 
-The declaration and the source's two methods below are a shape rather than a
-program: the `impl Source for` header is left out, so this fence is written to
-be read rather than compiled.
+This example shows a declaration and two methods of a source. It leaves out the
+`impl Source for` header, so it does not compile as it is:
 
 ```rust
 metric! {
@@ -467,15 +469,14 @@ label but an illegal metric-name segment (a hyphen, say) is logged at `warn` and
 also yields `None`. The rule is the same for every role.
 
 A feed backend family counted per feed call declares
-[`FeedOp`](../07-reference/README.mdx) as its label. It has the `op` key and the
-values that the framework's `spate_feed_*` families use, so the two join on
-`op`. `FeedOp::ALL` lists every call, for resolving one handle per value in
+[`FeedOp`](../07-reference/README.mdx) as its label. `FeedOp` has the `op` key
+and the values that the framework's `spate_feed_*` families use, so the two join
+on `op`. `FeedOp::ALL` lists every call, for resolving one handle per value in
 `attach_metrics`.
 
 Worked reference:
-[`spate-json/src/metrics.rs`](repo:crates/spate-json/src/metrics.rs), whose
-family is documented on the
-[JSON](../04-connectors/formats/json/README.mdx#metrics) page. For a
-minimal template see [`spate-test`](repo:crates/spate-test)'s `ScriptedSource` /
-`CaptureWriter`, exercised end-to-end in
+[`spate-json/src/metrics.rs`](repo:crates/spate-json/src/metrics.rs). The
+[JSON](../04-connectors/formats/json/README.mdx#metrics) page shows its metric.
+For a minimal template see [`spate-test`](repo:crates/spate-test)'s
+`ScriptedSource` / `CaptureWriter`, exercised end-to-end in
 [`spate-test/tests/component_metrics.rs`](repo:crates/spate-test/tests/component_metrics.rs).

@@ -106,21 +106,23 @@ impl DatagenSourceMetrics {
         per_partition_detail: bool,
     ) -> DatagenSourceMetrics {
         let generated = |event: &'static str| {
-            meter.counter(EVENTS_GENERATED_TOTAL, &[(L_EVENT_TYPE, event.into())])
+            meter.counter_named(EVENTS_GENERATED_TOTAL, &[(L_EVENT_TYPE, event.into())])
         };
         DatagenSourceMetrics {
             counters: LaneCounters {
                 order_placed: generated("order_placed"),
                 payment_captured: generated("payment_captured"),
                 refund_issued: generated("refund_issued"),
-                ticks: meter.counter(TICKS_TOTAL, &[]),
-                tick_overruns: meter.counter(TICK_OVERRUNS_TOTAL, &[]),
+                ticks: meter.counter_named(TICKS_TOTAL, &[]),
+                tick_overruns: meter.counter_named(TICK_OVERRUNS_TOTAL, &[]),
             },
-            remaining_events: meter.gauge(REMAINING_EVENTS, &[]),
-            open_orders: meter.gauge(OPEN_ORDERS, &[]),
+            remaining_events: meter.gauge_named(REMAINING_EVENTS, &[]),
+            open_orders: meter.gauge_named(OPEN_ORDERS, &[]),
             committed_offset: if per_partition_detail {
                 (0..partitions)
-                    .map(|p| meter.gauge(COMMITTED_OFFSET, &[(L_PARTITION, p.to_string().into())]))
+                    .map(|p| {
+                        meter.gauge_named(COMMITTED_OFFSET, &[(L_PARTITION, p.to_string().into())])
+                    })
                     .collect()
             } else {
                 Vec::new()

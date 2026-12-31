@@ -292,6 +292,11 @@ impl SinkScript {
     }
 }
 
+spate_core::metric! {
+    /// How often the writer attached its metrics.
+    ATTACHES_TOTAL: CounterFamily<()> = "attaches_total";
+}
+
 /// A [`ShardWriter`] that records every attempt and resolves it according
 /// to the paired [`SinkScript`] (default: success). Unscripted writes
 /// succeed, so happy-path tests need no scripting.
@@ -307,7 +312,7 @@ impl ShardWriter for CaptureWriter {
         // Exercise the connector-metrics seam: a family under the sink's
         // `spate_<component_type>_sink_*` namespace (e.g. `spate_capture_sink_*`).
         if let Some(meter) = cx.meter {
-            meter.counter("attaches_total", &[]).increment(1);
+            meter.counter(&ATTACHES_TOTAL, ()).increment(1);
         }
     }
 

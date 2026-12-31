@@ -333,13 +333,18 @@ impl SourceMetricsCtx {
     /// use spate_core::metrics::{Meter, render_local};
     /// use spate_core::source::SourceMetricsCtx;
     ///
+    /// spate_core::metric! {
+    ///     /// Polls of the client.
+    ///     POLLS_TOTAL: CounterFamily<()> = "polls_total";
+    /// }
+    ///
     /// let meter = Meter::new("orders", "source", "probe").with_namespace("probe");
     /// let cx = SourceMetricsCtx::new(Some(meter)).with_partition_detail(true);
     /// assert!(cx.per_partition_detail);
     /// assert!(cx.stage_metrics.is_none());
     ///
     /// let meter = cx.meter.expect("a scoped Meter");
-    /// let text = render_local(|| meter.counter("polls_total", &[]).increment(1));
+    /// let text = render_local(|| meter.counter(&POLLS_TOTAL, ()).increment(1));
     /// assert!(text.lines().any(|l| {
     ///     l == r#"spate_probe_polls_total{pipeline="orders",component="source",component_type="probe"} 1"#
     /// }));

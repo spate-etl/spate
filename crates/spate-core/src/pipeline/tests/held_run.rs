@@ -66,7 +66,7 @@ impl Source for HookedSource {
     fn attach_metrics(&mut self, cx: crate::source::SourceMetricsCtx) {
         if self.claim_gauge {
             let meter = cx.meter.as_ref().expect("a hooked source gets a Meter");
-            self.claimed = Some(meter.claim_gauge_or_shadow("depth", &[]));
+            self.claimed = Some(meter.claim_gauge_or_shadow(&DEPTH, ()));
         }
     }
     fn open(&mut self, ctx: SourceCtx) -> Result<(), SourceError> {
@@ -156,7 +156,7 @@ impl crate::feed::Feed for HookedFeed {
         if self.claim_gauge {
             let meter = cx.meter.as_ref().expect("a hooked feed gets a Meter");
             *self.claimed.lock().expect("claimed lock") =
-                Some(meter.claim_gauge_or_shadow("depth", &[]));
+                Some(meter.claim_gauge_or_shadow(&DEPTH, ()));
         }
     }
     fn set_waker(&self, waker: crate::feed::FeedWaker) {

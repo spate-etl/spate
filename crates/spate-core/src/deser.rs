@@ -209,10 +209,15 @@ impl DeserMetricsCtx {
     /// use spate_core::deser::DeserMetricsCtx;
     /// use spate_core::metrics::{Meter, render_local};
     ///
+    /// spate_core::metric! {
+    ///     /// Records that were dropped.
+    ///     DROPS_TOTAL: CounterFamily<()> = "drops_total";
+    /// }
+    ///
     /// let meter = Meter::new("orders", "main.deserializer", "probe").with_namespace("probe");
     /// let cx = DeserMetricsCtx::new(Some(meter));
     /// let meter = cx.meter.expect("a scoped Meter");
-    /// let text = render_local(|| meter.counter("drops_total", &[]).increment(1));
+    /// let text = render_local(|| meter.counter(&DROPS_TOTAL, ()).increment(1));
     /// assert!(text.lines().any(|l| {
     ///     l == r#"spate_probe_drops_total{pipeline="orders",component="main.deserializer",component_type="probe"} 1"#
     /// }));

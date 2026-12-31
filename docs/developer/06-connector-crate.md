@@ -509,6 +509,7 @@ If the backend is faster for some data and slower for other data, let each compo
 A role's YAML section sits under a key.
 Declare that key once, as a `COMPONENT_TYPE` constant at the narrowest visibility its users need, such as `pub(crate) const COMPONENT_TYPE: &str = "s3";`.
 Return it from the role's `component_type` method, or pass it to `SinkParts::new` for a sink, and build `SectionPath` from it.
+Name it in the scope line of each `metric!` declaration.
 One crate that serves several roles under one key declares it once for all of them, as spate-kafka does.
 The key does not begin with a reserved metric root such as `queue` or `source`, or the role receives no `Meter`.
 
@@ -524,12 +525,18 @@ The runtime therefore gives that role no `Meter` and logs a warning.
 
 Name each metric family and label key the crate registers by [Instrumenting connectors § Contracts](../user/06-extending/instrumenting-connectors.mdx#contracts).
 The framework's own names follow the same rules.
+Declare each metric with `metric!` and each label with `metric_label!`.
+Start the declaration with its scopes, such as `in COMPONENT_TYPE.deser;`.
+The page of the connector [imports the table](09-documentation.md#render-a-metric-table-from-its-declarations) that comes from it.
 
 **Why:** a dashboard or alert written against one connector's families then reads the same way against another's.
+The declaration holds the only copy of the name, the labels and the description.
 
 **Follow:** [`crates/spate-json/src/metrics.rs`](repo:crates/spate-json/src/metrics.rs).
 
-**Checked by:** review.
+**Checked by:** the compiler for the characters of a name, a role at its start, the `_total` of a counter and a missing description.
+A test that builds its `Meter` with `Meter::runtime_scope` panics on a metric of another scope.
+Review checks the other naming rules.
 The test `names_follow_prometheus_conventions` in [`crates/spate-core/src/metrics/names.rs`](repo:crates/spate-core/src/metrics/names.rs) holds the framework's own names to the suffix rules, and reads no connector's names.
 
 ### Resolve metric handles in `attach_metrics`
@@ -547,7 +554,7 @@ The rustdoc of `Meter::try_claim_gauge` in [`crates/spate-core/src/metrics/meter
 
 Hold the handles each component registers in one struct, shaped like its peers:
 
-- Declare each metric name and each label key the crate adds as a constant in the struct's module.
+- Declare each metric and each label the crate adds in the struct's module.
 - Keep the handle fields private.
   Callers outside that module record through one function per event, such as `JsonDeserMetrics::dropped_malformed`.
 - When another task records into some of the handles, give it a struct of just those handles with the same shape, such as `LaneCounters` in spate-datagen.

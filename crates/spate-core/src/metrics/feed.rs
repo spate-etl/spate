@@ -18,17 +18,21 @@ use std::time::Duration;
 
 /// A feed call, as the `op` label of the `spate_feed_*` families names it.
 ///
-/// A feed backend labels its own per-call families with [`label`](FeedOp::label),
-/// so they join the framework's on `op`.
+/// A feed backend declares its own per-call metrics with this label, so they
+/// join the framework's on `op`.
 ///
 /// # Examples
 ///
 /// ```
-/// use spate_core::metrics::names::L_OP;
 /// use spate_core::metrics::{FeedOp, Meter};
 ///
+/// spate_core::metric! {
+///     /// Calls that the client tried again.
+///     RETRIES_TOTAL: CounterFamily<FeedOp> = "retries_total";
+/// }
+///
 /// let meter = Meter::new("orders", "feed", "probe").with_namespace("probe");
-/// let retries = FeedOp::ALL.map(|op| meter.counter("retries_total", &[(L_OP, op.label().into())]));
+/// let retries = FeedOp::ALL.map(|op| meter.counter(&RETRIES_TOTAL, op));
 /// retries[FeedOp::Publish as usize].increment(1);
 /// assert_eq!(FeedOp::HandBack.label(), "hand_back");
 /// ```

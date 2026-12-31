@@ -32,7 +32,20 @@
 )]
 
 use spate::metrics::{DeserMetrics, Meter, MetricsSettings, install};
+use spate::{metric, metric_label};
 use std::time::Duration;
+
+metric_label! {
+    /// The schema registry.
+    struct Registry: "registry";
+}
+
+metric! {
+    /// Schemas that the enricher fetched.
+    SCHEMA_FETCHES_TOTAL: CounterFamily<Registry> = "schema_fetches_total";
+    /// Time that one schema fetch took.
+    SCHEMA_FETCH_DURATION_SECONDS: HistogramFamily<()> = "schema_fetch_duration_seconds";
+}
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // In a real pipeline Pipeline::from_config installs this from the YAML
@@ -58,15 +71,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // A `Meter` is a scope bound to one component's pipeline/component/
     // component_type. Every handle it mints carries those three labels AND is
     // auto-prefixed `spate_<namespace>_`, so the family sits under the same
-    // `spate_` root as the framework's and joins cleanly in a query. You pass
-    // the LOCAL name and the Meter adds the prefix.
+    // `spate_` root as the framework's and joins cleanly in a query. You
+    // declare the LOCAL name, the labels and a description. The Meter adds the
+    // prefix, and `/metrics` shows the description as the family's `HELP` text.
     //
     // `Meter::new` is the PIPELINE AUTHOR's bucket: the `custom` namespace,
     // hence `spate_custom_*`. `ChainCtx::meter` scopes to it, so an operator
     // you instrument inside your own pipeline lands here.
     let meter = Meter::new("metrics-demo", "enricher", "map");
-    let schema_fetches = meter.counter("schema_fetches_total", &[("registry", "prod".into())]);
-    let fetch_seconds = meter.histogram("schema_fetch_duration_seconds", &[]);
+    let schema_fetches = meter.counter(&SCHEMA_FETCHES_TOTAL, Registry::new("prod"));
+    let fetch_seconds = meter.histogram(&SCHEMA_FETCH_DURATION_SECONDS, ());
     schema_fetches.increment(3);
     fetch_seconds.record(0.004);
 
@@ -85,9 +99,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // lives under one of those roots, so a namespace that constructs at all
     // cannot collide with the taxonomy, present or future.
     // ANCHOR: namespace
+    metric_label! {
+        /// The shop that the orders came from.
+        struct Shop: "shop";
+    }
+    metric! {
+        /// Orders that the client fetched.
+        ORDERS_FETCHED_TOTAL: CounterFamily<Shop> = "orders_fetched_total";
+    }
+
     let storefront =
         Meter::new("metrics-demo", "orders-in", "storefront").with_namespace("storefront");
-    let orders_fetched = storefront.counter("orders_fetched_total", &[("shop", "eu-west".into())]);
+    let orders_fetched = storefront.counter(&ORDERS_FETCHED_TOTAL, Shop::new("eu-west"));
     orders_fetched.increment(batch_size);
     // ANCHOR_END: namespace
 
@@ -123,6 +146,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert!(exposition.contains(
         r#"spate_storefront_orders_fetched_total{pipeline="metrics-demo",component="orders-in",component_type="storefront",shop="eu-west"}"#
     ));
+    // The description comes from the declaration.
+    assert!(
+        exposition.contains(
+            "# HELP spate_storefront_orders_fetched_total Orders that the client fetched."
+        )
+    );
     assert!(exposition.contains("spate_deser_records_total"));
     Ok(())
 }

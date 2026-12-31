@@ -369,8 +369,8 @@ impl WindowGauges {
     ) -> Self {
         let labels = with_extra(extra, &[(L_BROKER, broker.to_owned().into())]);
         WindowGauges {
-            avg: meter.gauge(avg_name, &labels),
-            p99: meter.gauge(p99_name, &labels),
+            avg: meter.gauge_named(avg_name, &labels),
+            p99: meter.gauge_named(p99_name, &labels),
         }
     }
 
@@ -389,8 +389,8 @@ impl BrokerHandles {
     fn new(meter: &Meter, extra: &[(&'static str, SharedString)], broker: &str) -> Self {
         let labels = with_extra(extra, &[(L_BROKER, broker.to_owned().into())]);
         BrokerHandles {
-            up: meter.gauge(BROKER_UP, &labels),
-            tx_errors: meter.counter(BROKER_TX_ERRORS_TOTAL, &labels),
+            up: meter.gauge_named(BROKER_UP, &labels),
+            tx_errors: meter.counter_named(BROKER_TX_ERRORS_TOTAL, &labels),
             rtt: None,
             throttle: None,
         }
@@ -429,9 +429,9 @@ impl PartitionHandles {
     fn new(meter: &Meter, labels: &[(&'static str, SharedString)], own_queue: bool) -> Self {
         PartitionHandles {
             fetch_queue_messages: own_queue
-                .then(|| meter.gauge(PARTITION_FETCH_QUEUE_MESSAGES, labels)),
+                .then(|| meter.gauge_named(PARTITION_FETCH_QUEUE_MESSAGES, labels)),
             lag_stored: None,
-            not_fetching: meter.gauge(PARTITION_NOT_FETCHING, labels),
+            not_fetching: meter.gauge_named(PARTITION_NOT_FETCHING, labels),
         }
     }
 }
@@ -500,22 +500,22 @@ impl KafkaConsumerStatsMetrics {
     ) -> Self {
         let e = extra.as_slice();
         KafkaConsumerStatsMetrics {
-            tx_requests: meter.counter(TX_REQUESTS_TOTAL, e),
-            tx_bytes: meter.counter(TX_BYTES_TOTAL, e),
-            rx_responses: meter.counter(RX_RESPONSES_TOTAL, e),
-            rx_bytes: meter.counter(RX_BYTES_TOTAL, e),
-            rx_messages: meter.counter(RX_MESSAGES_TOTAL, e),
-            rx_message_bytes: meter.counter(RX_MESSAGE_BYTES_TOTAL, e),
-            broker_tx_retries: meter.counter(BROKER_TX_RETRIES_TOTAL, e),
-            broker_req_timeouts: meter.counter(BROKER_REQ_TIMEOUTS_TOTAL, e),
-            broker_connects: meter.counter(BROKER_CONNECTS_TOTAL, e),
-            broker_disconnects: meter.counter(BROKER_DISCONNECTS_TOTAL, e),
-            fetch_queue_messages: meter.gauge(FETCH_QUEUE_MESSAGES, e),
-            fetch_queue_bytes: meter.gauge(FETCH_QUEUE_BYTES, e),
-            reply_queue_depth: meter.gauge(REPLY_QUEUE_DEPTH, e),
-            group_rebalances: meter.counter(GROUP_REBALANCES_TOTAL, e),
-            group_assignment_size: meter.gauge(GROUP_ASSIGNMENT_SIZE, e),
-            group_healthy: meter.gauge(GROUP_HEALTHY, e),
+            tx_requests: meter.counter_named(TX_REQUESTS_TOTAL, e),
+            tx_bytes: meter.counter_named(TX_BYTES_TOTAL, e),
+            rx_responses: meter.counter_named(RX_RESPONSES_TOTAL, e),
+            rx_bytes: meter.counter_named(RX_BYTES_TOTAL, e),
+            rx_messages: meter.counter_named(RX_MESSAGES_TOTAL, e),
+            rx_message_bytes: meter.counter_named(RX_MESSAGE_BYTES_TOTAL, e),
+            broker_tx_retries: meter.counter_named(BROKER_TX_RETRIES_TOTAL, e),
+            broker_req_timeouts: meter.counter_named(BROKER_REQ_TIMEOUTS_TOTAL, e),
+            broker_connects: meter.counter_named(BROKER_CONNECTS_TOTAL, e),
+            broker_disconnects: meter.counter_named(BROKER_DISCONNECTS_TOTAL, e),
+            fetch_queue_messages: meter.gauge_named(FETCH_QUEUE_MESSAGES, e),
+            fetch_queue_bytes: meter.gauge_named(FETCH_QUEUE_BYTES, e),
+            reply_queue_depth: meter.gauge_named(REPLY_QUEUE_DEPTH, e),
+            group_rebalances: meter.counter_named(GROUP_REBALANCES_TOTAL, e),
+            group_assignment_size: meter.gauge_named(GROUP_ASSIGNMENT_SIZE, e),
+            group_healthy: meter.gauge_named(GROUP_HEALTHY, e),
             brokers: FastMap::default(),
             growth: StatsGrowth::default(),
             partitions: FastMap::default(),
@@ -735,7 +735,7 @@ impl KafkaConsumerStatsMetrics {
                             handles
                                 .lag_stored
                                 .get_or_insert_with(|| {
-                                    meter.gauge(PARTITION_LAG_STORED_RECORDS, &labels)
+                                    meter.gauge_named(PARTITION_LAG_STORED_RECORDS, &labels)
                                 })
                                 .set(p.consumer_lag_stored as f64);
                         }

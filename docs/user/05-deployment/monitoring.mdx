@@ -14,7 +14,8 @@ registry to learn.
 [Metrics](../07-reference/metrics.md) is the **canonical metric taxonomy**,
 carrying every metric name, type, label and histogram bucket.
 `/metrics` carries the description of each framework metric too, as its `HELP`
-text.
+text. It does the same for each metric that is
+[declared with `metric!`](../06-extending/instrumenting-connectors.mdx#declare-a-metric).
 :::
 
 ## The exporter and the admin server

@@ -488,7 +488,7 @@ fn a_feed_backend_receives_a_meter_scoped_to_the_feed_role() {
                 *noted.lock().unwrap() = Some(source.lock().unwrap().feed.is_some());
                 cx.meter
                     .expect("`probe` can scope a family")
-                    .counter("attached_total", &[])
+                    .counter(&ATTACHED_TOTAL, ())
                     .increment(1);
             }))
         },

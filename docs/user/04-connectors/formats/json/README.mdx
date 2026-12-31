@@ -5,6 +5,7 @@ description: "The JSON format decodes documents, JSON Lines and arrays into reco
 # JSON format
 
 import FormatOptions from '../../../../_options/JsonFormatConfig.mdx';
+import JsonMetrics from '../../../../_metrics/json_deser.mdx';
 import BadRecords from '../../_shared/formats/bad-records.mdx';
 
 The JSON format decodes JSON payloads into records. It also writes each record
@@ -164,9 +165,7 @@ these fields:
 
 ## Metrics
 
-| Metric | Type | Extra labels | Description |
-|---|---|---|---|
-| `spate_json_deser_records_dropped_total` | counter | `reason` (`malformed`\|`duplicate_key`) | Records that `on_error: skip` dropped. `duplicate_key` occurs only with `reject_duplicate_keys`. |
+<JsonMetrics />
 
 The [metrics of the framework](../../../07-reference/metrics.md) count the
 payloads that the policy of the chain drops, in

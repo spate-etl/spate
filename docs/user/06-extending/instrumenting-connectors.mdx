@@ -151,19 +151,68 @@ pipeline's telemetry under one greppable `spate_` root.
 
 A connector claims a namespace segment of its own; a pipeline author reaches
 for `Meter::new` and the shared `spate_custom_` bucket instead. Either way you
-pass the local name and the scope supplies the prefix:
+declare the metric under its local name and the scope supplies the prefix:
 
 ```rust file=crates/spate/examples/custom_metrics.rs region=namespace
 ```
 
-That counter renders as one series, carrying the scope's three standard labels
-alongside the extra one it was minted with:
+`/metrics` shows the description of the counter, then one series. The series
+carries the three standard labels, then the label of the metric:
 
 ```text
+# HELP spate_storefront_orders_fetched_total Orders that the client fetched.
 spate_storefront_orders_fetched_total{pipeline="metrics-demo",component="orders-in",component_type="storefront",shop="eu-west"}
 ```
 
-The rules the `Meter` enforces for you:
+### Declare a metric
+
+`metric!` declares each metric once, and makes a constant that the methods of a
+`Meter` take. An item has these parts:
+
+- **A doc comment.** It is required, and `/metrics` shows it as the `HELP` text.
+  Write one or two sentences with no link.
+- **A type:** `CounterFamily`, `GaugeFamily` or `HistogramFamily`, with the
+  labels in angle brackets. Write `()` for no label and a tuple for two or
+  three. For more, nest the tuples: `((A, B), (C, D))`. A label in an `Option`
+  can be left out of a series.
+- **The local name**, by the [naming rules](#contracts).
+
+`metric_label!` declares a label. The `enum` form holds a fixed set of values.
+The `struct` form takes any text, so use it only for a value that has a bound.
+This example declares one label and four metrics:
+
+```rust file=crates/spate/examples/instrumented_operator.rs region=metrics
+```
+
+A connector also names the scopes that register its metrics. A scope is the
+constant that holds the `component_type`, and the role: `source`, `sink`, `feed`
+or `deser`:
+
+```rust file=crates/spate-json/src/metrics.rs region=declaration
+```
+
+Name several scopes with commas, such as `in CSV.deser, TSV.deser;`. A pipeline
+author leaves the line out. A pipeline never checks the scope. A test that takes
+its `Meter` from `Meter::runtime_scope` panics when the declaration does not
+list the scope of that `Meter`.
+
+The compiler refuses a declaration in these cases:
+
+- The description is missing or empty.
+- The name of a counter does not end in `_total`.
+- The name starts with `spate_` or a role segment, or holds a character outside
+  lowercase `[a-z0-9_]`.
+- The role of a scope does not exist.
+
+A call with a wrong, a missing or a swapped label does not compile either.
+
+The `Meter` finds the other mistakes when it registers the metric, and panics:
+
+- Two labels have the same key, or a label has the key of a standard label.
+- The name holds a role segment at any position, and the `Meter` comes from
+  `ChainCtx::meter`, `Meter::new` or `.with_namespace(...)`.
+
+### What the `Meter` adds
 
 - **You never type the prefix.** `Meter::new(...)` uses the `custom` namespace
   (`spate_custom_*`), the bucket for pipeline-author metrics;
@@ -174,10 +223,10 @@ The rules the `Meter` enforces for you:
   framework metric. This is the shape Prometheus's own
   `namespace_subsystem_name` convention describes: a single application prefix,
   with everything below it owned by the application.
-- **Standard labels are automatic.** The `extra` slice is `&[]` for none;
-  values are `SharedString`, so `"prod".into()` and an owned `String` from
-  config both work. Push per-instance identity (a topic, a shard) into `extra`
-  labels, not the name, keeping the name low-cardinality.
+- **Standard labels are automatic.** You pass only the labels that the metric
+  declares. The `struct` form of a label takes a `&'static str` or an owned
+  `String` from config. Put the identity of an instance, such as a topic or a
+  shard, in a label and never in the name.
 - **Store the handles** (`Counter` / `Gauge` / `Histogram`, re-exported from
   `spate_core::metrics`) in your own struct, with no direct `metrics`
   dependency.
@@ -194,14 +243,14 @@ role.
 Instance identity, such as two sinks of the same type, stays in the `component`
 label, where same-meaning series belong.
 
-A `Meter` you build by hand, with `Meter::new` or `.with_namespace(...)`, holds
-no role segment anywhere: neither the namespace (`kafka_feed`) nor a local name
-(`http_sink_errors_total`) may contain one. Such a name could spell the family
-the runtime scopes for a component, and your counter would sum into that
-component's series. The runtime adds the role itself, so a namespace names the
-connector alone. Every local name uses only lowercase `[a-z0-9_]`, because the
-exporter rewrites any other character to `_`, and `feed-units_total` would
-render with the role segment `feed`.
+A `Meter` you build by hand, with `Meter::new` or `.with_namespace(...)`, or
+take from `ChainCtx::meter`, holds no role segment anywhere: neither the
+namespace (`kafka_feed`) nor a local name (`http_sink_errors_total`) may contain
+one. Such a name could spell the family the runtime scopes for a component, and
+your counter would sum into that component's series. The runtime adds the role
+itself, so a namespace names the connector alone. Every local name uses only
+lowercase `[a-z0-9_]`, because the exporter rewrites any other character to `_`,
+and `feed-units_total` would render with the role segment `feed`.
 
 ### From a pipeline author's operators
 
@@ -251,7 +300,7 @@ handle method shapes exist to make them the path of least resistance:
   batch's totals; observe a batch's duration once (as a mean where per-record
   granularity would matter), never per record.
 - **Follow the naming rules.** Through a `Meter` the `spate_<namespace>_`
-  prefix is added for you (you pass the local name); only a raw-facade metric
+  prefix is added for you (you declare the local name); only a raw-facade metric
   needs a prefix you choose yourself, and that one must **not** be `spate_`.
   The local name follows these rules:
   - A counter counts a plural noun and ends in `_total`. A qualifier, when
@@ -387,16 +436,22 @@ or the prefix.
   `spate_deser_*` stage, so the two join. A deserializer that wraps another
   forwards both methods to the inner one, and `check_source_framing` too.
 
-The source's two methods below are a shape rather than a program: the
-`impl Source for` header is left out, so this fence is written to be read
-rather than compiled.
+This example shows a declaration and two methods of a source. It leaves out the
+`impl Source for` header, so it does not compile as it is:
 
 ```rust
+metric! {
+    in COMPONENT_TYPE.source;
+
+    /// Messages in the client's queue.
+    FETCH_QUEUE_MESSAGES: GaugeFamily<()> = "fetch_queue_messages";
+}
+
 // A source:
-fn component_type(&self) -> &str { "kafka" }
+fn component_type(&self) -> &str { COMPONENT_TYPE } // "acme"
 fn attach_metrics(&mut self, cx: SourceMetricsCtx) {
     if let Some(m) = &cx.meter {
-        self.queued = Some(m.gauge("fetch_queue_messages", &[])); // spate_kafka_source_fetch_queue_messages
+        self.queued = Some(m.gauge(&FETCH_QUEUE_MESSAGES, ())); // spate_acme_source_fetch_queue_messages
     }
 }
 ```
@@ -415,16 +470,15 @@ value that begins with a reserved root, such as `"queue_reader"`, is logged at
 label but an illegal metric-name segment (a hyphen, say) is logged at `warn` and
 also yields `None`. The rule is the same for every role.
 
-A feed backend family counted per feed call takes its `op` label from
-[`FeedOp::label`](../07-reference/README.mdx), the values the framework's
-`spate_feed_*` families use, so the two join on `op`. `FeedOp::ALL` lists every
-call, for resolving one handle per value in `attach_metrics`.
+A feed backend family counted per feed call declares
+[`FeedOp`](../07-reference/README.mdx) as its label. `FeedOp` has the `op` key
+and the values that the framework's `spate_feed_*` families use, so the two join
+on `op`. `FeedOp::ALL` lists every call, for resolving one handle per value in
+`attach_metrics`.
 
-Worked reference for the full production shape, including lazily-registered
-per-endpoint series and detail-gated per-partition series:
-[`spate-kafka/src/metrics.rs`](repo:crates/spate-kafka/src/metrics.rs), whose
-families are documented on the
-[Kafka source](../04-connectors/sources/kafka/README.mdx#metrics) page. For a
-minimal template see [`spate-test`](repo:crates/spate-test)'s `ScriptedSource` /
-`CaptureWriter`, exercised end-to-end in
+Worked reference:
+[`spate-json/src/metrics.rs`](repo:crates/spate-json/src/metrics.rs). The
+[JSON](../04-connectors/formats/json/README.mdx#metrics) page shows its metric.
+For a minimal template see [`spate-test`](repo:crates/spate-test)'s
+`ScriptedSource` / `CaptureWriter`, exercised end-to-end in
 [`spate-test/tests/component_metrics.rs`](repo:crates/spate-test/tests/component_metrics.rs).

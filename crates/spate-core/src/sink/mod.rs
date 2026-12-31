@@ -526,10 +526,15 @@ impl SinkMetricsCtx {
     /// use spate_core::metrics::{Meter, render_local};
     /// use spate_core::sink::SinkMetricsCtx;
     ///
+    /// spate_core::metric! {
+    ///     /// Write attempts.
+    ///     WRITES_TOTAL: CounterFamily<()> = "writes_total";
+    /// }
+    ///
     /// let meter = Meter::new("orders", "sink", "probe").with_namespace("probe");
     /// let cx = SinkMetricsCtx::new(Some(meter));
     /// let meter = cx.meter.expect("a scoped Meter");
-    /// let text = render_local(|| meter.counter("writes_total", &[]).increment(1));
+    /// let text = render_local(|| meter.counter(&WRITES_TOTAL, ()).increment(1));
     /// assert!(text.contains("spate_probe_writes_total{"));
     /// ```
     #[must_use]

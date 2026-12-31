@@ -13,12 +13,28 @@
 //! scoped `spate_json_deser_*`; the per-record path only touches the resolved
 //! `Counter`.
 
+use crate::config::COMPONENT_TYPE;
 use spate_core::metrics::names::L_REASON;
 use spate_core::metrics::{Counter, Meter};
+use spate_core::{metric, metric_label};
 
-const RECORDS_DROPPED_TOTAL: &str = "records_dropped_total";
-const REASON_MALFORMED: &str = "malformed";
-const REASON_DUPLICATE_KEY: &str = "duplicate_key";
+// ANCHOR: declaration
+metric_label! {
+    /// Why a record was dropped.
+    enum DropReason: L_REASON {
+        Malformed = "malformed",
+        DuplicateKey = "duplicate_key",
+    }
+}
+
+metric! {
+    in COMPONENT_TYPE.deser;
+
+    /// Records that `on_error: skip` dropped. `duplicate_key` occurs only with
+    /// `reject_duplicate_keys`.
+    RECORDS_DROPPED_TOTAL: CounterFamily<DropReason> = "records_dropped_total";
+}
+// ANCHOR_END: declaration
 
 /// Pre-registered `spate_json_deser_*` handles. Cheap to clone (the `metrics`
 /// facade's `Arc`-backed handles); every clone feeds the same series.
@@ -33,14 +49,8 @@ impl JsonDeserMetrics {
     /// Build-time only.
     pub(crate) fn new(meter: &Meter) -> Self {
         JsonDeserMetrics {
-            malformed: meter.counter(
-                RECORDS_DROPPED_TOTAL,
-                &[(L_REASON, REASON_MALFORMED.into())],
-            ),
-            duplicate_key: meter.counter(
-                RECORDS_DROPPED_TOTAL,
-                &[(L_REASON, REASON_DUPLICATE_KEY.into())],
-            ),
+            malformed: meter.counter(&RECORDS_DROPPED_TOTAL, DropReason::Malformed),
+            duplicate_key: meter.counter(&RECORDS_DROPPED_TOTAL, DropReason::DuplicateKey),
         }
     }
 

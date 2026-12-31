@@ -16,41 +16,73 @@ import PipelineMetrics from '../../_metrics/pipeline.mdx';
 # Metrics
 
 Spate instruments every pipeline stage through the
-[`metrics`](https://crates.io/crates/metrics) facade. The framework installs an
-exporter selected by the `metrics` config section: `prometheus` exposes a scrape
-endpoint on the admin server, which the `admin` section binds; `none` disables
-export, and that endpoint answers 404. Pipeline authors and connectors register
-their own metrics through the same facade, and anything recorded is exported
-alongside the framework's. The recommended path is a `Meter`: it attaches the
-three standard labels below and **auto-prefixes the name `spate_<namespace>_`**,
-so custom series live under the same `spate_` umbrella and an operator finds
-everything under one root. You pass a local name (`schema_fetches_total`); the
-`Meter` adds the prefix. The namespace is `custom` for pipeline-author metrics
-(`spate_custom_*`) or a segment a connector claims (`spate_kafka_*`). A
-namespace can never be or begin with one of the framework's reserved stage roots
-(`source`, `deser`, `operator`, `queue`, `backpressure`, `sink`, `checkpoint`,
-`coordination`, `feed`, `e2e`, `pipeline`), so custom families cannot collide
-with a framework metric. A built-in source or sink receives its `Meter` from the
-runtime, scoped by its declared `component_type` and its role
-(`spate_<component_type>_source_*` / `_sink_*`). A feed backend receives one
-scoped by its `component_type` (`spate_<component_type>_feed_*`), so a connector
-that plays more than one role keeps its families apart. A deserializer receives
-one when a chain starts from it, scoped `spate_<component_type>_deser_*` and
-labeled like its `spate_deser_*` stage, so the two join on `pipeline` and
-`component`. A component whose `component_type` is a reserved root or `custom`
-receives none. One whose `component_type` begins with a reserved root receives
-none either, and the runtime logs a warning naming the root.
+[`metrics`](https://crates.io/crates/metrics) facade. The `metrics` config
+section selects the exporter:
 
-A `Meter` local name may not begin with a role segment (`source_`, `sink_`,
-`feed_`, `deser_`), because the framework reserves those to scope a component
-by role. A `Meter` built by hand with `Meter::new` or `with_namespace` holds no
-role segment at any position of its namespace or its local names, because such
-a name could spell a component's role-scoped family and sum into its
-series. A local name uses only lowercase `[a-z0-9_]`, because the exporter
-rewrites any other character to `_`. Dropping to the raw
-`metrics` macros is the escape hatch for
-a metric you deliberately want *outside* the `spate_` namespace. See
-[Instrumenting connectors](../06-extending/instrumenting-connectors.mdx).
+- `prometheus` serves `/metrics` on the admin server, which the `admin` section
+  binds.
+- `none` disables export, and that endpoint answers 404.
+
+## Metrics of connectors and pipelines
+
+Pipeline authors and connectors register their own metrics through the same
+facade. The exporter exports them beside the metrics of the framework. Use a
+`Meter` to register them. It attaches the three standard labels below and adds
+the prefix `spate_<namespace>_` to each name, so an operator finds every metric
+under one root.
+
+You declare each metric with `metric!`, under a local name such as
+`schema_fetches_total`.
+[Declare a metric](../06-extending/instrumenting-connectors.mdx#declare-a-metric)
+shows how.
+
+The prefix shows who registered the metric:
+
+| Registered by | Prefix |
+|---|---|
+| A pipeline author | `spate_custom_*` |
+| A `Meter` with a namespace that you set | `spate_<namespace>_*` |
+| A source | `spate_<component_type>_source_*` |
+| A sink | `spate_<component_type>_sink_*` |
+| A feed backend | `spate_<component_type>_feed_*` |
+| A deserializer | `spate_<component_type>_deser_*` |
+
+The runtime gives each of the last four its `Meter`. The prefix holds the role,
+so a connector with more than one role keeps its metrics apart. A deserializer
+receives its `Meter` when a chain starts from it. Its metrics carry the labels
+of its `spate_deser_*` stage, so the two join on `pipeline` and `component`.
+
+A namespace cannot be or begin with a root that the framework reserves, so your
+metrics cannot collide with a framework metric. The reserved roots are `source`,
+`deser`, `operator`, `queue`, `backpressure`, `sink`, `checkpoint`,
+`coordination`, `feed`, `e2e` and `pipeline`.
+
+A component receives no `Meter` in these cases:
+
+- Its `component_type` is `custom` or a reserved root.
+- Its `component_type` begins with a reserved root, such as `queue_reader`. The
+  runtime logs a warning.
+- Its `component_type` cannot be part of a metric name, such as `clickhouse-v2`.
+  The runtime logs a warning.
+
+A name follows these rules:
+
+- A local name uses only lowercase `[a-z0-9_]`, because the exporter rewrites
+  any other character to `_`.
+- A local name does not begin with a role (`source_`, `sink_`, `feed_`,
+  `deser_`), because the runtime adds the role.
+- If the `Meter` comes from `ChainCtx::meter`, `Meter::new` or `with_namespace`,
+  neither the namespace nor a local name holds a role at any position. Such a
+  name could be the name of a component's metric, and the two would then share a
+  series.
+
+The compiler refuses a declaration that breaks one of the first two rules. The
+`Meter` panics on a name that breaks the third.
+
+To register a metric outside the `spate_` prefix, use the `metrics` macros
+directly.
+[Dropping to the raw facade](../06-extending/instrumenting-connectors.mdx#dropping-to-the-raw-facade)
+shows an example.
 
 ## Conventions
 
@@ -74,7 +106,9 @@ a metric you deliberately want *outside* the `spate_` namespace. See
   delete a golden signal is how a maximally backlogged consumer ends up
   reporting nothing.
 - `/metrics` carries the description of each framework metric as its `HELP`
-  text. The metrics of a connector have no `HELP` text.
+  text. It does the same for a metric that a connector or a pipeline declares
+  with `metric!`. The metrics of the Kafka, S3, SQS, CSV, TSV and datagen
+  connectors have no `HELP` text.
 - Hot-path discipline: all handles are pre-registered at pipeline build time;
   counters are incremented at **batch** boundaries; per-record duration
   histograms are observed per batch (duration ÷ n reported as batch means),

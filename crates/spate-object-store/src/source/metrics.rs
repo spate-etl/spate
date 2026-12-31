@@ -56,21 +56,21 @@ impl S3SourceMetrics {
     /// only.
     pub(crate) fn new(meter: &Meter) -> S3SourceMetrics {
         let failed = |reason: &'static str| {
-            meter.counter(OBJECTS_FAILED_TOTAL, &[(L_REASON, reason.into())])
+            meter.counter_named(OBJECTS_FAILED_TOTAL, &[(L_REASON, reason.into())])
         };
         S3SourceMetrics {
-            objects_completed: meter.counter(OBJECTS_COMPLETED_TOTAL, &[]),
-            remaining_objects: meter.gauge(REMAINING_OBJECTS, &[]),
-            bytes_decoded: meter.counter(BYTES_DECODED_TOTAL, &[]),
-            objects_overwritten: meter.counter(OBJECTS_OVERWRITTEN_TOTAL, &[]),
-            overwrites_dropped: meter.counter(OVERWRITES_DROPPED_TOTAL, &[]),
+            objects_completed: meter.counter_named(OBJECTS_COMPLETED_TOTAL, &[]),
+            remaining_objects: meter.gauge_named(REMAINING_OBJECTS, &[]),
+            bytes_decoded: meter.counter_named(BYTES_DECODED_TOTAL, &[]),
+            objects_overwritten: meter.counter_named(OBJECTS_OVERWRITTEN_TOTAL, &[]),
+            overwrites_dropped: meter.counter_named(OVERWRITES_DROPPED_TOTAL, &[]),
             objects_failed_not_found: failed(PoisonKind::NotFound.reason_label()),
             objects_failed_etag_drift: failed(PoisonKind::EtagDrift.reason_label()),
             objects_failed_undecodable: failed(PoisonKind::Undecodable.reason_label()),
             objects_failed_retries_exhausted: failed(PoisonKind::RetriesExhausted.reason_label()),
             fetch: FetchCounters {
-                get_retries: meter.counter(GET_RETRIES_TOTAL, &[]),
-                bytes_read: meter.counter(BYTES_READ_TOTAL, &[]),
+                get_retries: meter.counter_named(GET_RETRIES_TOTAL, &[]),
+                bytes_read: meter.counter_named(BYTES_READ_TOTAL, &[]),
             },
         }
     }

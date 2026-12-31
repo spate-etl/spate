@@ -1,5 +1,5 @@
 use super::*;
-use crate::pipeline::fakes::{refusable_config, refused_at_load};
+use crate::pipeline::fakes::{DEPTH, refusable_config, refused_at_load};
 
 /// Claims the gauge `depth` in `attach_metrics`, as a connector would.
 struct ClaimingWriter {
@@ -10,7 +10,7 @@ impl crate::sink::ShardWriter for ClaimingWriter {
     type Endpoint = ();
     fn attach_metrics(&mut self, cx: SinkMetricsCtx) {
         let meter = cx.meter.as_ref().expect("a claiming sink gets a Meter");
-        self.claimed = Some(meter.claim_gauge_or_shadow("depth", &[]));
+        self.claimed = Some(meter.claim_gauge_or_shadow(&DEPTH, ()));
     }
     async fn write_batch(&self, (): &(), _batch: &SealedBatch) -> Result<(), SinkError> {
         Ok(())
@@ -44,7 +44,7 @@ fn a_sink_gauge_claimed_on_a_live_series_fails_the_build() {
         "sink",
     )
     .expect("a Meter")
-    .try_claim_gauge("depth", &[])
+    .try_claim_gauge(&DEPTH, ())
     .expect("free series");
     let collision = Pipeline::from_config(cfg())
         .expect("builder")

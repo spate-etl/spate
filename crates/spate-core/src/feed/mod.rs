@@ -197,12 +197,17 @@ impl FeedMetricsCtx {
     /// use spate_core::feed::FeedMetricsCtx;
     /// use spate_core::metrics::{Meter, render_local};
     ///
+    /// spate_core::metric! {
+    ///     /// Receive calls.
+    ///     RECEIVES_TOTAL: CounterFamily<()> = "receives_total";
+    /// }
+    ///
     /// let meter = Meter::new("orders", "feed", "probe").with_namespace("probe");
     /// let cx = FeedMetricsCtx::new(Some(meter)).with_partition_detail(true);
     /// assert!(cx.per_partition_detail);
     ///
     /// let meter = cx.meter.expect("a scoped Meter");
-    /// let text = render_local(|| meter.counter("receives_total", &[]).increment(1));
+    /// let text = render_local(|| meter.counter(&RECEIVES_TOTAL, ()).increment(1));
     /// assert!(text.lines().any(|l| {
     ///     l == r#"spate_probe_receives_total{pipeline="orders",component="feed",component_type="probe"} 1"#
     /// }));

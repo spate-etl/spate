@@ -855,7 +855,7 @@ mod tests {
 
     /// Pins the series and the `HELP` line of each method that takes a
     /// declared metric. Each has a metric of its own, because the exporter
-    /// keeps the first description of a name.
+    /// keeps one description for a name.
     #[test]
     fn every_handle_of_a_declared_metric_describes_it() {
         let rendered = render_local(|| {

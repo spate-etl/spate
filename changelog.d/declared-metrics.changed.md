@@ -20,7 +20,7 @@ spate::metric! {
 let orders = meter.counter(&ORDERS_TOTAL, Channel::new("web"));
 ```
 
-- Pass `()` for a metric with no label, and a tuple for two or three labels.
+- Pass `()` for a metric with no label, and a tuple for two or three labels. For more, nest the tuples: `((A, B), (C, D))`.
 - Each metric needs a description.
 - The name, the description and the label keys are fixed at compile time. A metric with a name built at run time uses the `metrics` macros, outside the `spate_` prefix.
 - The name of a counter has to end in `_total`. If yours does not, rename it, and change the dashboards and alerts that read it.

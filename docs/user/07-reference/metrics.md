@@ -55,9 +55,15 @@ of its `spate_deser_*` stage, so the two join on `pipeline` and `component`.
 A namespace cannot be or begin with a root that the framework reserves, so your
 metrics cannot collide with a framework metric. The reserved roots are `source`,
 `deser`, `operator`, `queue`, `backpressure`, `sink`, `checkpoint`,
-`coordination`, `feed`, `e2e` and `pipeline`. A component receives no `Meter`
-when its `component_type` is `custom`, is a reserved root or begins with one. In
-the last case the runtime logs a warning that names the root.
+`coordination`, `feed`, `e2e` and `pipeline`.
+
+A component receives no `Meter` in these cases:
+
+- Its `component_type` is `custom` or a reserved root.
+- Its `component_type` begins with a reserved root, such as `queue_reader`. The
+  runtime logs a warning.
+- Its `component_type` cannot be part of a metric name, such as `clickhouse-v2`.
+  The runtime logs a warning.
 
 A name follows these rules:
 
@@ -65,9 +71,10 @@ A name follows these rules:
   any other character to `_`.
 - A local name does not begin with a role (`source_`, `sink_`, `feed_`,
   `deser_`), because the runtime adds the role.
-- If you build the `Meter` with `Meter::new` or `with_namespace`, neither the
-  namespace nor a local name holds a role at any position. Such a name could be
-  the name of a component's metric, and the two would then share a series.
+- If the `Meter` comes from `ChainCtx::meter`, `Meter::new` or `with_namespace`,
+  neither the namespace nor a local name holds a role at any position. Such a
+  name could be the name of a component's metric, and the two would then share a
+  series.
 
 The compiler refuses a declaration that breaks one of the first two rules. The
 `Meter` panics on a name that breaks the third.

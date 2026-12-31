@@ -55,9 +55,10 @@ pub(crate) use metric_families;
 /// - A doc comment, which describes the metric. It is also the `HELP` text on
 ///   `/metrics`, so write one or two sentences with no link.
 /// - A type: `CounterFamily`, `GaugeFamily` or `HistogramFamily`, with the
-///   labels in angle brackets. Labels are `()`, one label, or a tuple of up to
-///   three. A label in an `Option` can be left out of a series. Declare a label
-///   with [`metric_label!`](crate::metric_label).
+///   labels in angle brackets. Labels are `()`, one label, or a tuple of two or
+///   three. For more, nest the tuples: `((A, B), (C, D))`. A label in an
+///   `Option` can be left out of a series. Declare a label with
+///   [`metric_label!`](crate::metric_label).
 /// - The local name. The `Meter` adds the `spate_<namespace>_` prefix.
 ///
 /// ```
@@ -231,7 +232,7 @@ pub trait MetricLabel {
 }
 
 /// The labels that a family adds to the three standard ones: none, one, an
-/// optional one, or a tuple of two or three.
+/// optional one, or a tuple of two or three sets.
 pub trait LabelSet {
     /// Append each key and value, in declaration order.
     #[doc(hidden)]
@@ -612,6 +613,31 @@ mod tests {
             [
                 r#"spate_custom_stalled{pipeline="p",component="c",component_type="t",partition="7"} 1"#,
                 r#"spate_custom_stalled{pipeline="p",component="c",component_type="t",shard="1",replica="2",partition="3"} 2"#,
+            ]
+        );
+    }
+
+    /// Pins the form that the documentation gives for four labels.
+    #[test]
+    fn nested_sets_render_every_label_in_order() {
+        crate::metric! {
+            /// A gauge of four labels.
+            FOUR: GaugeFamily<((Shard, Replica), (Partition, Queue))> = "four";
+        }
+        let rendered = render_local(|| {
+            let labels = (
+                (Shard::new("1"), Replica::new("2")),
+                (Partition::new("3"), Queue::new("4")),
+            );
+            crate::metrics::Meter::new("p", "c", "t")
+                .gauge(&FOUR, labels)
+                .set(1.0);
+        });
+        let (_, series) = help_and_series(&rendered);
+        assert_eq!(
+            series,
+            [
+                r#"spate_custom_four{pipeline="p",component="c",component_type="t",shard="1",replica="2",partition="3",queue="4"} 1"#
             ]
         );
     }

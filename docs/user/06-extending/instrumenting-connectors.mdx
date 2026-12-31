@@ -173,11 +173,13 @@ spate_storefront_orders_fetched_total{pipeline="metrics-demo",component="orders-
   Write one or two sentences with no link.
 - **A type:** `CounterFamily`, `GaugeFamily` or `HistogramFamily`, with the
   labels in angle brackets. Write `()` for no label and a tuple for two or
-  three. A label in an `Option` can be left out of a series.
+  three. For more, nest the tuples: `((A, B), (C, D))`. A label in an `Option`
+  can be left out of a series.
 - **The local name**, by the [naming rules](#contracts).
 
 `metric_label!` declares a label. The `enum` form holds a fixed set of values.
-The `struct` form takes any text, so use it only for a value that has a bound:
+The `struct` form takes any text, so use it only for a value that has a bound.
+This example declares one label and four metrics:
 
 ```rust file=crates/spate/examples/instrumented_operator.rs region=metrics
 ```
@@ -207,8 +209,8 @@ A call with a wrong, a missing or a swapped label does not compile either.
 The `Meter` finds the other mistakes when it registers the metric, and panics:
 
 - Two labels have the same key, or a label has the key of a standard label.
-- The name holds a role segment at any position, and you built the `Meter` by
-  hand.
+- The name holds a role segment at any position, and the `Meter` comes from
+  `ChainCtx::meter`, `Meter::new` or `.with_namespace(...)`.
 
 ### What the `Meter` adds
 
@@ -241,14 +243,14 @@ role.
 Instance identity, such as two sinks of the same type, stays in the `component`
 label, where same-meaning series belong.
 
-A `Meter` you build by hand, with `Meter::new` or `.with_namespace(...)`, holds
-no role segment anywhere: neither the namespace (`kafka_feed`) nor a local name
-(`http_sink_errors_total`) may contain one. Such a name could spell the family
-the runtime scopes for a component, and your counter would sum into that
-component's series. The runtime adds the role itself, so a namespace names the
-connector alone. Every local name uses only lowercase `[a-z0-9_]`, because the
-exporter rewrites any other character to `_`, and `feed-units_total` would
-render with the role segment `feed`.
+A `Meter` you build by hand, with `Meter::new` or `.with_namespace(...)`, or
+take from `ChainCtx::meter`, holds no role segment anywhere: neither the
+namespace (`kafka_feed`) nor a local name (`http_sink_errors_total`) may contain
+one. Such a name could spell the family the runtime scopes for a component, and
+your counter would sum into that component's series. The runtime adds the role
+itself, so a namespace names the connector alone. Every local name uses only
+lowercase `[a-z0-9_]`, because the exporter rewrites any other character to `_`,
+and `feed-units_total` would render with the role segment `feed`.
 
 ### From a pipeline author's operators
 

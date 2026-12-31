@@ -61,6 +61,8 @@ mod park;
 mod producer;
 mod publisher;
 mod refetch;
+#[cfg(feature = "testing")]
+pub mod seams;
 mod startup;
 #[cfg(test)]
 mod tests;

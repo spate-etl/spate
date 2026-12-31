@@ -43,8 +43,12 @@ fn a_sink_writer_receives_one_context_scoped_to_the_sink_role() {
             .flatten()
             .expect("a declared component_type scopes a Meter")
     };
+    crate::metric! {
+        /// Hits.
+        PROBE_TOTAL: CounterFamily<()> = "probe_total";
+    }
     let rendered = crate::metrics::render_local(|| {
-        meter.counter("probe_total", &[]).increment(1);
+        meter.counter(&PROBE_TOTAL, ()).increment(1);
     });
     assert_eq!(
         spate_test::metric_value(

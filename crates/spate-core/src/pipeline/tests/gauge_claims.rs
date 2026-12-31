@@ -41,7 +41,7 @@ fn a_source_gauge_claimed_on_a_live_series_refuses_the_start() {
         "source",
     )
     .expect("a Meter")
-    .try_claim_gauge("depth", &[])
+    .try_claim_gauge(&DEPTH, ())
     .expect("free series");
     let (source, _shared, _script) = FakeSource::new();
     let mut source = HookedSource::new(source);
@@ -65,7 +65,7 @@ fn a_feed_gauge_claimed_on_a_live_series_refuses_the_start() {
         "feed",
     )
     .expect("a Meter")
-    .try_claim_gauge("depth", &[])
+    .try_claim_gauge(&DEPTH, ())
     .expect("free series");
     let (source, _shared, _script) = FakeSource::new();
     let started =

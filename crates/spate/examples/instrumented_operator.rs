@@ -39,6 +39,24 @@ use spate::source::LaneId;
 use spate_test::{TestDeserializer, TestEncoder, capture_sink, scripted_source};
 use std::time::Duration;
 
+// ANCHOR: metrics
+spate::metric_label! {
+    /// Where the event came from.
+    struct Channel: "channel";
+}
+
+spate::metric! {
+    /// Orders that the storefront received.
+    ORDERS_TOTAL: CounterFamily<Channel> = "orders_total";
+    /// Refunds that the storefront received.
+    REFUNDS_TOTAL: CounterFamily<Channel> = "refunds_total";
+    /// Line items in the orders.
+    LINE_ITEMS_TOTAL: CounterFamily<()> = "line_items_total";
+    /// The value of one order.
+    ORDER_VALUE_DOLLARS: HistogramFamily<()> = "order_value_dollars";
+}
+// ANCHOR_END: metrics
+
 /// `pipeline.name` is the `pipeline` label on every series the `Meter` mints,
 /// and the exposition assertions at the end of `main` match on it.
 ///
@@ -111,7 +129,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // Those three become the standard labels on everything minted
             // below, so these series join the engine's own on a dashboard.
             // Names land under the `spate_custom_` bucket, the namespace
-            // reserved for pipeline authors, and you pass the LOCAL name, so
+            // reserved for pipeline authors, and you declare the LOCAL name, so
             // there is no prefix to typo and no way to collide with a
             // framework family.
             let meter = ctx.meter("checkout", "inspect");
@@ -128,13 +146,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // Per-instance identity belongs in a label, not in the name:
             // `channel` here keeps `orders_total` low-cardinality and still
             // lets a query break the count down.
-            let orders = meter.counter("orders_total", &[("channel", "web".into())]);
-            let refunds = meter.counter("refunds_total", &[("channel", "web".into())]);
-            let line_items = meter.counter("line_items_total", &[]);
+            let orders = meter.counter(&ORDERS_TOTAL, Channel::new("web"));
+            let refunds = meter.counter(&REFUNDS_TOTAL, Channel::new("web"));
+            let line_items = meter.counter(&LINE_ITEMS_TOTAL, ());
             // Not a `*_duration_seconds` name, so the exporter renders this one
             // as a summary (quantiles plus `_sum`/`_count`) rather than with
             // the duration buckets it applies to that suffix.
-            let order_value = meter.histogram("order_value_dollars", &[]);
+            let order_value = meter.histogram(&ORDER_VALUE_DOLLARS, ());
 
             chain_owned::<Vec<u8>, _>(TestDeserializer::split_on(b'\n'), &ctx.pipeline, "checkout")
                 // ── 3. `.inspect` — an observation-only stage ────────────────

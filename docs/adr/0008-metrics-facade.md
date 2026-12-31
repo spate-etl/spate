@@ -7,7 +7,8 @@ description: "Adopts the metrics crate itself as the instrumentation API, re-exp
 - **Status:** accepted
 - **Date:** 2026-07-05 (recorded 2026-08-06 from the decision log)
 - **Supersedes:** —
-- **Superseded by:** —
+- **Superseded by:** [ADR-0139](0139-declared-metrics.md), for the consequence
+  that a connector registers a family with ordinary `metrics` code
 
 ## Context and problem statement
 

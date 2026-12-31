@@ -134,14 +134,18 @@ The metric that shows it, and what it reads.
 ## Metrics
 
 {/*
-  Each metric that the connector registers, with one line each. This page is
-  their only home. ../../../07-reference/metrics.md has the metrics of the
-  framework. End with the conditions to set an alert for.
+  Each metric that the connector registers. Its `metric!` declaration holds the
+  description, and this page imports the table:
+
+    import NameMetrics from '../../../../_metrics/NAME_ROLE.mdx';
+
+    <NameMetrics />
+
+  This page is their only home. ../../../07-reference/metrics.md has the metrics
+  of the framework. End with the conditions to set an alert for.
 */}
 
-| Metric | Type | Extra labels | Description |
-|---|---|---|---|
-| `spate_NAME_thing_total` | counter | | What it counts. |
+The conditions to set an alert for.
 
 ## Troubleshooting
 

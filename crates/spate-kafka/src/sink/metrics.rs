@@ -92,8 +92,8 @@ impl BrokerHandles {
     fn new(meter: &Meter, extra: &[(&'static str, SharedString)], broker: &str) -> Self {
         let labels = with_extra(extra, &[(L_BROKER, broker.to_owned().into())]);
         BrokerHandles {
-            up: meter.gauge(BROKER_UP, &labels),
-            tx_errors: meter.counter(BROKER_TX_ERRORS_TOTAL, &labels),
+            up: meter.gauge_named(BROKER_UP, &labels),
+            tx_errors: meter.counter_named(BROKER_TX_ERRORS_TOTAL, &labels),
             rtt: None,
             int_latency: None,
             outbuf_latency: None,
@@ -133,16 +133,16 @@ impl KafkaProducerStatsMetrics {
     fn with_labels(meter: Meter, extra: ExtraLabels) -> Self {
         let e = extra.as_slice();
         KafkaProducerStatsMetrics {
-            tx_requests: meter.counter(TX_REQUESTS_TOTAL, e),
-            tx_bytes: meter.counter(TX_BYTES_TOTAL, e),
-            rx_responses: meter.counter(RX_RESPONSES_TOTAL, e),
-            rx_bytes: meter.counter(RX_BYTES_TOTAL, e),
-            tx_messages: meter.counter(TX_MESSAGES_TOTAL, e),
-            tx_message_bytes: meter.counter(TX_MESSAGE_BYTES_TOTAL, e),
-            produce_queue_messages: meter.gauge(PRODUCE_QUEUE_MESSAGES, e),
-            produce_queue_bytes: meter.gauge(PRODUCE_QUEUE_BYTES, e),
-            broker_tx_retries: meter.counter(BROKER_TX_RETRIES_TOTAL, e),
-            broker_req_timeouts: meter.counter(BROKER_REQ_TIMEOUTS_TOTAL, e),
+            tx_requests: meter.counter_named(TX_REQUESTS_TOTAL, e),
+            tx_bytes: meter.counter_named(TX_BYTES_TOTAL, e),
+            rx_responses: meter.counter_named(RX_RESPONSES_TOTAL, e),
+            rx_bytes: meter.counter_named(RX_BYTES_TOTAL, e),
+            tx_messages: meter.counter_named(TX_MESSAGES_TOTAL, e),
+            tx_message_bytes: meter.counter_named(TX_MESSAGE_BYTES_TOTAL, e),
+            produce_queue_messages: meter.gauge_named(PRODUCE_QUEUE_MESSAGES, e),
+            produce_queue_bytes: meter.gauge_named(PRODUCE_QUEUE_BYTES, e),
+            broker_tx_retries: meter.counter_named(BROKER_TX_RETRIES_TOTAL, e),
+            broker_req_timeouts: meter.counter_named(BROKER_REQ_TIMEOUTS_TOTAL, e),
             brokers: FastMap::default(),
             growth: StatsGrowth::default(),
             meter,

@@ -155,6 +155,7 @@ The crate also has these helpers:
 - The `render_metrics` helper renders a metrics exposition under a recorder of the test's own.
   A connector test that asserts its families builds its `Meter` with `Meter::runtime_scope` and the component's role, behind `spate-core`'s `testing` feature.
   It then asserts the names production emits.
+  That `Meter` panics on a metric that is declared for another scope.
 - The `drain_batch` helper collects a polled batch and panics once it yields more than the poll asked for.
   A test that drains a lane's batch goes through it, so a batch that never ends fails the test before it fills memory.
 

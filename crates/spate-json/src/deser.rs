@@ -600,6 +600,27 @@ mod tests {
         }
     }
 
+    /// Pins that `/metrics` describes the metric.
+    #[test]
+    fn the_drop_counter_has_a_description() {
+        let rendered = render_metrics(|| {
+            let mut d =
+                json(JsonFraming::Single, ErrorPolicyWire::Skip, false).value_deserializer();
+            d.attach_metrics(test_metrics("described-drops"));
+        });
+        let help: Vec<&str> = rendered
+            .lines()
+            .filter(|l| l.starts_with("# HELP"))
+            .collect();
+        assert_eq!(
+            help,
+            [
+                "# HELP spate_json_deser_records_dropped_total Records that `on_error: skip` \
+              dropped. `duplicate_key` occurs only with `reject_duplicate_keys`."
+            ]
+        );
+    }
+
     #[test]
     fn a_blank_payload_emits_and_counts_nothing_under_any_framing() {
         const PIPELINE: &str = "blank-payloads";

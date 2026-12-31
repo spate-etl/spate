@@ -8,10 +8,12 @@
 //! connector's or pipeline author's own series sit under the same `spate_`
 //! umbrella as the framework's and join cleanly in a query.
 //!
-//! You pass the metric's **local name** (`"schema_fetches_total"`, not
-//! `"spate_kafka_schema_fetches_total"`); the `Meter` adds the umbrella and
-//! namespace for you. Operators get one greppable `spate_` root, and there is
-//! no way to typo the prefix or collide with a framework metric.
+//! You declare each metric with [`metric!`](crate::metric): its **local name**
+//! (`"schema_fetches_total"`, not `"spate_kafka_schema_fetches_total"`), its
+//! labels and its description. The `Meter` adds the umbrella and namespace for
+//! you, and `/metrics` shows the description. Operators get one greppable
+//! `spate_` root, and there is no way to typo the prefix or collide with a
+//! framework metric.
 //!
 //! The framework's own stages don't use `Meter`; they resolve fixed handle
 //! structs ([`SourceMetrics`](super::SourceMetrics) and friends) directly.
@@ -67,9 +69,12 @@
 //! [the metrics reference]: https://spate.kainth.dev/docs/user/reference/metrics
 
 use super::MetricsError;
+use super::family::{
+    CounterFamily, GaugeFamily, HistogramFamily, LabelSet, Scopes, check_local_name,
+};
 use super::labels::{
     ComponentLabels, NamespaceRejection, OwnedGauge, classify_namespace, first_segment,
-    is_name_byte, role_segment, validate_namespace,
+    label_pairs, role_segment, validate_namespace,
 };
 use super::ownership::{SeriesClaim, gauge_key, note_shadowed};
 use metrics::{Counter, Gauge, Histogram, SharedString};
@@ -132,11 +137,22 @@ metric_roles! {
 ///
 /// ```
 /// use spate_core::metrics::Meter;
+/// use spate_core::{metric, metric_label};
 ///
-/// // Build-time: resolve the handle once. Pass the LOCAL name — the Meter
-/// // prepends `spate_custom_`, so this registers `spate_custom_orders_enriched_total`.
+/// metric_label! {
+///     /// The sales region.
+///     struct Region: "region";
+/// }
+/// metric! {
+///     /// Orders that the enricher completed.
+///     ORDERS_ENRICHED_TOTAL: CounterFamily<Region> = "orders_enriched_total";
+/// }
+///
+/// // Build-time: resolve the handle once. The declaration holds the LOCAL name.
+/// // The Meter prepends `spate_custom_`, so this registers
+/// // `spate_custom_orders_enriched_total`.
 /// let meter = Meter::new("orders", "enrich", "map");
-/// let enriched = meter.counter("orders_enriched_total", &[("region", "eu".into())]);
+/// let enriched = meter.counter(&ORDERS_ENRICHED_TOTAL, Region::new("eu"));
 ///
 /// // Hot path: touch only the handle, count per batch.
 /// enriched.increment(512);
@@ -148,6 +164,10 @@ pub struct Meter {
     prefix: String,
     /// Who named the prefix, which decides the local names it refuses.
     scope: Scope,
+    /// The role that a declared metric's scopes have to list. Only
+    /// `Meter::runtime_scope` sets it. A deserializer that wraps another can
+    /// report a type of its own, and its pipeline has to start.
+    checked: Option<MetricRole>,
 }
 
 /// Who named a [`Meter`]'s prefix.
@@ -175,6 +195,7 @@ impl Meter {
             labels: ComponentLabels::new(pipeline, component, component_type),
             prefix: namespace_prefix(super::names::CUSTOM_NAMESPACE),
             scope: Scope::Author,
+            checked: None,
         }
     }
 
@@ -203,6 +224,7 @@ impl Meter {
     pub fn with_namespace(mut self, namespace: &str) -> Self {
         self.prefix = namespace_prefix(namespace);
         self.scope = Scope::Author;
+        self.checked = None;
         self
     }
 
@@ -252,6 +274,7 @@ impl Meter {
                     role.segment()
                 ),
                 scope: Scope::Runtime,
+                checked: None,
             }),
             // A reserved root opts out: no `Meter`, and the component's stage
             // metrics stay intact.
@@ -291,6 +314,9 @@ impl Meter {
     /// The scope the runtime hands a component, for a test outside this crate
     /// that asserts the component's families under the names production
     /// emits. It returns what `for_component` returns, `None` included.
+    ///
+    /// The `Meter` also panics on a metric whose declaration lists other scopes
+    /// than this one. A `Meter` from the runtime registers such a metric.
     #[cfg(feature = "testing")]
     #[doc(hidden)]
     pub fn runtime_scope(
@@ -299,40 +325,17 @@ impl Meter {
         pipeline: impl Into<SharedString>,
         component: impl Into<SharedString>,
     ) -> Option<Meter> {
-        Self::for_component(component_type, role, pipeline, component)
+        let meter = Self::for_component(component_type, role, pipeline, component)?;
+        Some(Meter {
+            checked: Some(role),
+            ..meter
+        })
     }
 
     /// Fully-qualify a local metric name under this scope's `spate_<namespace>_`
-    /// prefix. Panics if the caller already included an `spate_` prefix. Pass
-    /// the local name only (`"schema_fetches_total"`, not
-    /// `"spate_kafka_schema_fetches_total"`).
+    /// prefix.
     fn qualify(&self, name: &str) -> SharedString {
-        assert!(
-            !name.starts_with(super::names::PREFIX),
-            "pass the metric's local name without the `{}` prefix — the Meter \
-             adds `{}` for you (got `{name}`)",
-            super::names::PREFIX,
-            self.prefix
-        );
-        // The exporter rewrites any other character to `_`, so `feed-units`
-        // would render as the role segment `feed` past the checks below.
-        assert!(
-            name.bytes().all(is_name_byte),
-            "metric local name `{name}` must use only lowercase `[a-z0-9_]`; the \
-             exporter rewrites any other character to `_`, so the rendered name \
-             could spell another family"
-        );
-        // A local name may not lead with a role segment. The runtime injects
-        // one between the namespace and the name (`spate_<ns>_<role>_*`), so a
-        // hand-written name leading with one could alias a role-scoped family.
-        let first = first_segment(name);
-        assert!(
-            role_segment(first).is_none(),
-            "metric local name `{name}` must not begin with the role segment \
-             `{first}_`; the runtime reserves {:?} to scope a component's families \
-             by role",
-            super::names::ROLE_SEGMENTS
-        );
+        check_local_name(name);
         // An author's namespace never holds a role, so a role later in the
         // local name is the one way left for its names to spell a family of a
         // component whose `component_type` has several segments.
@@ -347,31 +350,49 @@ impl Meter {
         format!("{}{name}", self.prefix).into()
     }
 
-    /// Resolve a counter under this scope. `name` is the **local** name
-    /// (auto-prefixed `spate_<namespace>_`); it carries the three standard
-    /// labels, then `extra`. Pass `&[]` for the standard labels alone.
+    /// [`qualify`](Self::qualify) for a declared metric, which a `Meter` from
+    /// `Meter::runtime_scope` also holds to its declared `scopes`.
+    fn qualify_declared(&self, name: &str, scopes: Scopes) -> SharedString {
+        if let Some(role) = self.checked {
+            let own = (self.labels.component_type.as_ref(), role.segment());
+            assert!(
+                scopes.is_empty() || scopes.contains(&own),
+                "metric `{name}` is declared for the scopes {scopes:?}, and this `Meter` \
+                 has the scope {own:?}; add it to the `in` line of the declaration"
+            );
+        }
+        self.qualify(name)
+    }
+
+    /// Describe the counter `family` and resolve its series for `labels`.
     /// Build-time only.
     ///
-    /// Name it by [the naming rules](https://spate.kainth.dev/docs/user/extending/instrumenting-connectors#contracts), and push
-    /// per-instance identity (a topic, a shard) into `extra` labels rather
-    /// than the name, keeping the name low-cardinality.
+    /// The series is named `spate_<namespace>_` and the local name. It carries
+    /// the three standard labels, then `labels`. A family with no labels takes
+    /// `()`.
+    ///
+    /// Declare the family with [`metric!`](crate::metric), and name it by
+    /// [the naming rules](https://spate.kainth.dev/docs/user/extending/instrumenting-connectors#contracts).
+    /// Put the identity of an instance, such as a topic or a shard, in a label.
     ///
     /// # Panics
     ///
-    /// Panics if `name` starts with `spate_` or holds a character outside
-    /// lowercase `[a-z0-9_]`, or if its first `_`-separated
-    /// segment is a role segment in
-    /// [`ROLE_SEGMENTS`](super::names::ROLE_SEGMENTS) (`source`, `sink`,
-    /// `feed`, `deser`). On a `Meter` an author built ([`Meter::new`],
-    /// [`Meter::with_namespace`]), it also panics if any later segment of
-    /// `name` is a role segment. Panics if `extra` shadows a standard label or
-    /// repeats a key.
-    pub fn counter(&self, name: &str, extra: &[(&'static str, SharedString)]) -> Counter {
-        self.labels.register_counter(self.qualify(name), extra)
+    /// Panics if two labels of the family have one key, or if a label has the
+    /// key of a standard one. On a `Meter` an author built ([`Meter::new`],
+    /// [`Meter::with_namespace`]), it also panics if a `_`-separated segment of
+    /// the name is in [`ROLE_SEGMENTS`](super::names::ROLE_SEGMENTS) (`source`,
+    /// `sink`, `feed`, `deser`). [`metric!`](crate::metric) refuses every other
+    /// bad name at compile time.
+    pub fn counter<L: LabelSet>(&self, family: &CounterFamily<L>, labels: L) -> Counter {
+        self.labels.described_counter(
+            self.qualify_declared(family.name, family.scopes),
+            family.help,
+            &label_pairs(labels),
+        )
     }
 
-    /// Resolve a gauge under this scope (local name, auto-prefixed).
-    /// Build-time only. Name it by [the naming rules](https://spate.kainth.dev/docs/user/extending/instrumenting-connectors#contracts).
+    /// Describe the gauge `family` and resolve its series for `labels`, as
+    /// [`counter`](Self::counter) does. Build-time only.
     ///
     /// The gauge holds no claim on its series, so a second handle on the same
     /// series writes over it. Take [`try_claim_gauge`](Self::try_claim_gauge)
@@ -380,16 +401,13 @@ impl Meter {
     ///
     /// # Panics
     ///
-    /// Panics if `name` starts with `spate_` or holds a character outside
-    /// lowercase `[a-z0-9_]`, or if its first `_`-separated
-    /// segment is a role segment in
-    /// [`ROLE_SEGMENTS`](super::names::ROLE_SEGMENTS) (`source`, `sink`,
-    /// `feed`, `deser`). On a `Meter` an author built ([`Meter::new`],
-    /// [`Meter::with_namespace`]), it also panics if any later segment of
-    /// `name` is a role segment. Panics if `extra` shadows a standard label or
-    /// repeats a key.
-    pub fn gauge(&self, name: &str, extra: &[(&'static str, SharedString)]) -> Gauge {
-        self.labels.register_gauge(self.qualify(name), extra)
+    /// As [`counter`](Self::counter).
+    pub fn gauge<L: LabelSet>(&self, family: &GaugeFamily<L>, labels: L) -> Gauge {
+        self.labels.described_gauge(
+            self.qualify_declared(family.name, family.scopes),
+            family.help,
+            &label_pairs(labels),
+        )
     }
 
     /// Resolve a gauge under this scope and claim its series for as long as
@@ -404,19 +422,24 @@ impl Meter {
     /// fails.
     ///
     /// The series is the qualified name with the three standard labels and
-    /// `extra`, whatever the order of `extra`.
+    /// `labels`, whatever the order of `labels`.
     ///
     /// ```
     /// use spate_core::metrics::Meter;
     ///
+    /// spate_core::metric! {
+    ///     /// Entries in the table.
+    ///     ENTRIES: GaugeFamily<()> = "entries";
+    /// }
+    ///
     /// let meter = Meter::new("orders", "doc_claimed_table", "ip").with_namespace("lookup");
-    /// let entries = meter.try_claim_gauge("entries", &[])?;
+    /// let entries = meter.try_claim_gauge(&ENTRIES, ())?;
     /// entries.set(1_024.0);
     ///
     /// // A second claim on the series is refused while `entries` lives.
-    /// assert!(meter.try_claim_gauge("entries", &[]).is_err());
+    /// assert!(meter.try_claim_gauge(&ENTRIES, ()).is_err());
     /// drop(entries);
-    /// assert!(meter.try_claim_gauge("entries", &[]).is_ok());
+    /// assert!(meter.try_claim_gauge(&ENTRIES, ()).is_ok());
     /// # Ok::<(), spate_core::metrics::MetricsError>(())
     /// ```
     ///
@@ -427,13 +450,13 @@ impl Meter {
     ///
     /// # Panics
     ///
-    /// As [`gauge`](Self::gauge).
-    pub fn try_claim_gauge(
+    /// As [`counter`](Self::counter).
+    pub fn try_claim_gauge<L: LabelSet>(
         &self,
-        name: &str,
-        extra: &[(&'static str, SharedString)],
+        family: &GaugeFamily<L>,
+        labels: L,
     ) -> Result<ClaimedGauge, MetricsError> {
-        let (gauge, key) = self.gauge_and_key(name, extra);
+        let (gauge, key) = self.gauge_and_key(family, labels);
         let claim = SeriesClaim::try_claim(key)?;
         Ok(ClaimedGauge::new(gauge, Some(claim)))
     }
@@ -453,14 +476,14 @@ impl Meter {
     ///
     /// # Panics
     ///
-    /// As [`gauge`](Self::gauge).
+    /// As [`counter`](Self::counter).
     #[must_use]
-    pub fn claim_gauge_or_shadow(
+    pub fn claim_gauge_or_shadow<L: LabelSet>(
         &self,
-        name: &str,
-        extra: &[(&'static str, SharedString)],
+        family: &GaugeFamily<L>,
+        labels: L,
     ) -> ClaimedGauge {
-        let (gauge, key) = self.gauge_and_key(name, extra);
+        let (gauge, key) = self.gauge_and_key(family, labels);
         let claim = SeriesClaim::claim_or_shadow(key.clone());
         if claim.is_none() {
             note_shadowed(&key);
@@ -469,26 +492,46 @@ impl Meter {
     }
 
     /// Register a gauge and build the claim key for its series.
-    fn gauge_and_key(&self, name: &str, extra: &[(&'static str, SharedString)]) -> (Gauge, String) {
-        let qualified = self.qualify(name);
-        let key = gauge_key(&qualified, &self.labels, extra);
-        (self.labels.register_gauge(qualified, extra), key)
+    fn gauge_and_key<L: LabelSet>(&self, family: &GaugeFamily<L>, labels: L) -> (Gauge, String) {
+        let qualified = self.qualify_declared(family.name, family.scopes);
+        let extra = label_pairs(labels);
+        let key = gauge_key(&qualified, &self.labels, &extra);
+        let gauge = self.labels.described_gauge(qualified, family.help, &extra);
+        (gauge, key)
     }
 
-    /// Resolve a histogram under this scope (local name, auto-prefixed).
-    /// Build-time only. Name it by [the naming rules](https://spate.kainth.dev/docs/user/extending/instrumenting-connectors#contracts).
+    /// Describe the histogram `family` and resolve its series for `labels`, as
+    /// [`counter`](Self::counter) does. Build-time only.
     ///
     /// # Panics
     ///
-    /// Panics if `name` starts with `spate_` or holds a character outside
-    /// lowercase `[a-z0-9_]`, or if its first `_`-separated
-    /// segment is a role segment in
-    /// [`ROLE_SEGMENTS`](super::names::ROLE_SEGMENTS) (`source`, `sink`,
-    /// `feed`, `deser`). On a `Meter` an author built ([`Meter::new`],
-    /// [`Meter::with_namespace`]), it also panics if any later segment of
-    /// `name` is a role segment. Panics if `extra` shadows a standard label or
-    /// repeats a key.
-    pub fn histogram(&self, name: &str, extra: &[(&'static str, SharedString)]) -> Histogram {
+    /// As [`counter`](Self::counter).
+    pub fn histogram<L: LabelSet>(&self, family: &HistogramFamily<L>, labels: L) -> Histogram {
+        self.labels.described_histogram(
+            self.qualify_declared(family.name, family.scopes),
+            family.help,
+            &label_pairs(labels),
+        )
+    }
+
+    // The three methods below serve the connectors that do not declare their
+    // metrics yet. https://github.com/spate-etl/spate/issues/3192 removes them.
+
+    /// A counter by its local name, with no description.
+    #[doc(hidden)]
+    pub fn counter_named(&self, name: &str, extra: &[(&'static str, SharedString)]) -> Counter {
+        self.labels.register_counter(self.qualify(name), extra)
+    }
+
+    /// A gauge by its local name, with no description.
+    #[doc(hidden)]
+    pub fn gauge_named(&self, name: &str, extra: &[(&'static str, SharedString)]) -> Gauge {
+        self.labels.register_gauge(self.qualify(name), extra)
+    }
+
+    /// A histogram by its local name, with no description.
+    #[doc(hidden)]
+    pub fn histogram_named(&self, name: &str, extra: &[(&'static str, SharedString)]) -> Histogram {
         self.labels.register_histogram(self.qualify(name), extra)
     }
 

@@ -76,6 +76,9 @@ pub use checkpoint::CheckpointMetrics;
 pub use deser::DeserMetrics;
 // A handle set built outside the runtime would take the feed's claim and stop
 // its pipeline starting, so this stays crate-internal.
+#[doc(hidden)]
+pub use family::Scopes;
+pub use family::{CounterFamily, GaugeFamily, HistogramFamily, LabelSet, MetricLabel};
 #[cfg(not(loom))]
 pub(crate) use feed::FeedMetrics;
 #[cfg(not(loom))]
@@ -808,6 +811,124 @@ mod tests {
             .unwrap_or_else(|| panic!("`{name}` not rendered:\n{rendered}"))
     }
 
+    crate::metric_label! {
+        /// Where a schema came from.
+        struct Registry: "registry";
+    }
+    crate::metric_label! {
+        /// A label that claims separate by.
+        struct Tier: "tier";
+    }
+    crate::metric_label! {
+        /// A label that claims separate by.
+        struct Zone: "zone";
+    }
+    crate::metric_label! {
+        /// A label with another key than [`Zone`].
+        struct Area: "region";
+    }
+    crate::metric_label! {
+        /// A label that shadows a standard one.
+        struct Shadow: "component";
+    }
+
+    crate::metric! {
+        /// Schemas fetched.
+        SCHEMA_FETCHES_TOTAL: CounterFamily<Registry> = "schema_fetches_total";
+        /// Orders enriched.
+        ORDERS_ENRICHED_TOTAL: CounterFamily<()> = "orders_enriched_total";
+        /// Hits.
+        HITS_TOTAL: CounterFamily<()> = "hits_total";
+        /// Bytes.
+        BYTES_TOTAL: CounterFamily<()> = "bytes_total";
+        /// Entries in the cache.
+        CACHE_ENTRIES: GaugeFamily<()> = "cache_entries";
+        /// How deep it is.
+        DEPTH: GaugeFamily<()> = "depth";
+        /// How deep the other one is.
+        SHADOWED_DEPTH: GaugeFamily<()> = "shadowed_depth";
+        /// `DEPTH` under the namespace that [`claim_scope`] ends in.
+        ROLE_DEPTH: GaugeFamily<()> = "role_depth";
+        /// Time that one fetch took.
+        FETCH_DURATION_SECONDS: HistogramFamily<()> = "fetch_duration_seconds";
+    }
+
+    /// Pins the series and the `HELP` line of each method that takes a
+    /// declared metric. Each has a metric of its own, because the exporter
+    /// keeps the first description of a name.
+    #[test]
+    fn every_handle_of_a_declared_metric_describes_it() {
+        let rendered = render_local(|| {
+            let meter = Meter::new("orders", "described", "kafka").with_namespace("kafka");
+            meter
+                .counter(&SCHEMA_FETCHES_TOTAL, Registry::new("prod"))
+                .increment(3);
+            meter.gauge(&CACHE_ENTRIES, ()).set(17.0);
+            meter.histogram(&FETCH_DURATION_SECONDS, ()).record(0.5);
+            meter
+                .try_claim_gauge(&DEPTH, ())
+                .expect("free series")
+                .set(4.0);
+            meter.claim_gauge_or_shadow(&SHADOWED_DEPTH, ()).set(5.0);
+        });
+        let mut lines: Vec<&str> = rendered
+            .lines()
+            .filter(|l| !l.is_empty() && !l.starts_with("# TYPE") && !l.contains("_bucket{"))
+            .collect();
+        lines.sort_unstable();
+        assert_eq!(
+            lines,
+            [
+                "# HELP spate_kafka_cache_entries Entries in the cache.",
+                "# HELP spate_kafka_depth How deep it is.",
+                "# HELP spate_kafka_fetch_duration_seconds Time that one fetch took.",
+                "# HELP spate_kafka_schema_fetches_total Schemas fetched.",
+                "# HELP spate_kafka_shadowed_depth How deep the other one is.",
+                r#"spate_kafka_cache_entries{pipeline="orders",component="described",component_type="kafka"} 17"#,
+                r#"spate_kafka_depth{pipeline="orders",component="described",component_type="kafka"} 4"#,
+                r#"spate_kafka_fetch_duration_seconds_count{pipeline="orders",component="described",component_type="kafka"} 1"#,
+                r#"spate_kafka_fetch_duration_seconds_sum{pipeline="orders",component="described",component_type="kafka"} 0.5"#,
+                r#"spate_kafka_schema_fetches_total{pipeline="orders",component="described",component_type="kafka",registry="prod"} 3"#,
+                r#"spate_kafka_shadowed_depth{pipeline="orders",component="described",component_type="kafka"} 5"#,
+            ]
+        );
+    }
+
+    /// The methods that take a name register it with no description, and
+    /// refuse what a declaration refuses.
+    #[test]
+    fn a_named_handle_registers_without_a_description() {
+        let meter = Meter::new("orders", "named", "kafka").with_namespace("kafka");
+        let rendered = render_local(|| {
+            meter
+                .counter_named("hits_total", &[("k", "v".into())])
+                .increment(1);
+            meter.gauge_named("depth", &[]).set(2.0);
+            meter
+                .histogram_named("wait_duration_seconds", &[])
+                .record(0.5);
+        });
+        assert!(!rendered.contains("# HELP"), "{rendered}");
+        for (name, extra, value) in [
+            ("spate_kafka_hits_total", &[("k", "v")][..], 1.0),
+            ("spate_kafka_depth", &[], 2.0),
+            ("spate_kafka_wait_duration_seconds_count", &[], 1.0),
+        ] {
+            assert_eq!(
+                spate_test::metric_value(&rendered, name, extra),
+                Some(value),
+                "{name}: {rendered}"
+            );
+        }
+        let expected = "without the `spate_` prefix";
+        panics_with(
+            &|| drop(meter.counter_named("spate_x_total", &[])),
+            expected,
+        );
+        panics_with(&|| drop(meter.gauge_named("spate_x", &[])), expected);
+        panics_with(&|| drop(meter.histogram_named("spate_x", &[])), expected);
+    }
+
     #[test]
     fn custom_meter_inherits_standard_labels_and_namespace() {
         let rendered = render_local(|| {
@@ -815,14 +936,14 @@ mod tests {
             // auto-prefixed `spate_kafka_`.
             let meter = Meter::new("orders", "orders_kafka", "kafka").with_namespace("kafka");
             meter
-                .counter("schema_fetches_total", &[("registry", "prod".into())])
+                .counter(&SCHEMA_FETCHES_TOTAL, Registry::new("prod"))
                 .increment(3);
-            meter.gauge("cache_entries", &[]).set(17.0);
-            meter.histogram("fetch_duration_seconds", &[]).record(0.012);
+            meter.gauge(&CACHE_ENTRIES, ()).set(17.0);
+            meter.histogram(&FETCH_DURATION_SECONDS, ()).record(0.012);
 
             // A pipeline author's default scope lands under `spate_custom_`.
             Meter::new("orders", "enrich", "map")
-                .counter("orders_enriched_total", &[])
+                .counter(&ORDERS_ENRICHED_TOTAL, ())
                 .increment(9);
 
             // The same scope also builds a framework stage handle.
@@ -875,26 +996,6 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "without the `spate_` prefix")]
-    fn custom_meter_rejects_prefixed_local_name() {
-        let _ = Meter::new("p", "c", "t").counter("spate_custom_hits_total", &[]);
-    }
-
-    #[test]
-    #[should_panic(expected = "shadows a standard label")]
-    fn custom_meter_rejects_shadowed_standard_label() {
-        let _ = Meter::new("p", "c", "t").counter("hits_total", &[("component", "x".into())]);
-    }
-
-    #[test]
-    #[should_panic(expected = "role segment")]
-    fn custom_meter_rejects_role_prefixed_local_name() {
-        // A role segment is reserved to the runtime's role scoping, so a
-        // hand-written name starting with one can't alias a role-scoped family.
-        let _ = Meter::new("p", "c", "t").counter("sink_writes_total", &[]);
-    }
-
-    #[test]
     fn for_component_scopes_by_role_and_gates_ineligible_types() {
         // A reserved component_type yields no Meter rather than panicking.
         assert!(Meter::for_component("source", MetricRole::Source, "p", "c").is_none());
@@ -930,11 +1031,11 @@ mod tests {
         let rendered = render_local(|| {
             Meter::for_component("kafka", MetricRole::Source, "orders", "orders_in")
                 .expect("valid namespace")
-                .counter("bytes_total", &[])
+                .counter(&BYTES_TOTAL, ())
                 .increment(10);
             Meter::for_component("clickhouse", MetricRole::Sink, "orders", "orders_out")
                 .expect("valid namespace")
-                .counter("bytes_total", &[])
+                .counter(&BYTES_TOTAL, ())
                 .increment(20);
         });
         // Role in the name; component_type is both namespace and label.
@@ -954,69 +1055,150 @@ mod tests {
         let rendered = render_local(|| {
             Meter::runtime_scope("kafka", MetricRole::Feed, "orders", "feed")
                 .expect("kafka scopes a family")
-                .counter("writes_total", &[])
+                .counter(&BYTES_TOTAL, ())
                 .increment(3);
         });
         assert!(
             rendered.contains(
-                r#"spate_kafka_feed_writes_total{pipeline="orders",component="feed",component_type="kafka"} 3"#
+                r#"spate_kafka_feed_bytes_total{pipeline="orders",component="feed",component_type="kafka"} 3"#
             ),
             "{rendered}"
         );
         assert!(Meter::runtime_scope("source", MetricRole::Source, "p", "c").is_none());
     }
 
-    /// `feed_` is reserved to the feed role's scoping in the pipeline-author
-    /// `custom` namespace.
-    #[test]
-    #[should_panic(expected = "the role segment `feed_`")]
-    fn a_local_name_may_not_lead_with_the_feed_role() {
-        let _ = Meter::new("p", "c", "t").counter("feed_items_total", &[]);
+    const KAFKA: &str = "kafka";
+    const TSV: &str = "tsv";
+
+    crate::metric! {
+        in KAFKA.feed, TSV.deser;
+
+        /// A metric of two scopes.
+        SCOPED_TOTAL: CounterFamily<()> = "scoped_total";
+        /// A gauge of two scopes.
+        SCOPED: GaugeFamily<()> = "scoped";
+        /// A histogram of two scopes.
+        SCOPED_DURATION_SECONDS: HistogramFamily<()> = "scoped_duration_seconds";
     }
 
-    /// `deser_` is reserved to the deserializer role's scoping in the
-    /// pipeline-author `custom` namespace.
-    #[test]
-    #[should_panic(expected = "the role segment `deser_`")]
-    fn a_local_name_may_not_lead_with_the_deser_role() {
-        let _ = Meter::new("p", "c", "t").counter("deser_items_total", &[]);
+    /// Registers each scoped metric through each method.
+    fn scoped_handles(meter: &Meter) -> [Box<dyn Fn() + '_>; 5] {
+        [
+            Box::new(|| drop(meter.counter(&SCOPED_TOTAL, ()))),
+            Box::new(|| drop(meter.gauge(&SCOPED, ()))),
+            Box::new(|| drop(meter.histogram(&SCOPED_DURATION_SECONDS, ()))),
+            Box::new(|| drop(meter.try_claim_gauge(&SCOPED, ()))),
+            Box::new(|| drop(meter.claim_gauge_or_shadow(&SCOPED, ()))),
+        ]
     }
 
-    /// Pins the `# Panics` section of `counter`, `gauge` and `histogram`, in a
-    /// namespace of each kind.
+    /// A connector's test finds a metric that it registers in a role, or under
+    /// a component type, that the declaration does not list.
     #[test]
-    fn every_handle_refuses_what_its_panics_section_names() {
-        type Extra = [(&'static str, SharedString)];
-        let shadowed: [(&'static str, SharedString); 1] = [("component", "x".into())];
-        let repeated: [(&'static str, SharedString); 2] = [("k", "a".into()), ("k", "b".into())];
-        let mut cases: Vec<(String, &Extra, &str)> = vec![
-            ("spate_items".to_owned(), &[], "without the `spate_` prefix"),
-            ("items".to_owned(), &shadowed, "shadows a standard label"),
-            ("items".to_owned(), &repeated, "is repeated"),
-        ];
-        for segment in names::ROLE_SEGMENTS {
-            cases.push((format!("{segment}_items"), &[], "role segment"));
+    fn runtime_scope_refuses_a_metric_declared_for_another_scope() {
+        let scope = |component_type, role| {
+            Meter::runtime_scope(component_type, role, "p", "scoped").expect("scopes a family")
+        };
+        for (component_type, role, own) in [
+            (KAFKA, MetricRole::Source, r#"("kafka", "source")"#),
+            (KAFKA, MetricRole::Deser, r#"("kafka", "deser")"#),
+            (TSV, MetricRole::Feed, r#"("tsv", "feed")"#),
+        ] {
+            let meter = scope(component_type, role);
+            let expected = format!(
+                "is declared for the scopes [(\"kafka\", \"feed\"), (\"tsv\", \"deser\")], \
+                 and this `Meter` has the scope {own}"
+            );
+            for register in &scoped_handles(&meter) {
+                panics_with(register, &expected);
+            }
+            // A metric with no scope registers anywhere.
+            let _ = meter.counter(&HITS_TOTAL, ());
         }
-        let meters = [
+        for (component_type, role) in [(KAFKA, MetricRole::Feed), (TSV, MetricRole::Deser)] {
+            for register in &scoped_handles(&scope(component_type, role)) {
+                register();
+            }
+        }
+    }
+
+    /// A deserializer that wraps another can report a type of its own, and its
+    /// pipeline has to start. So only `Meter::runtime_scope` holds a metric to
+    /// its scopes.
+    #[test]
+    fn a_production_meter_registers_a_metric_of_any_scope() {
+        for meter in [
+            Meter::for_component("my_tsv", MetricRole::Deser, "p", "any").expect("scopes a family"),
+            Meter::new("p", "any", "map"),
+            Meter::new("p", "any", "map").with_namespace("connector"),
+            Meter::runtime_scope("my_tsv", MetricRole::Deser, "p", "any")
+                .expect("scopes a family")
+                .with_namespace("connector"),
+        ] {
+            for register in &scoped_handles(&meter) {
+                register();
+            }
+        }
+    }
+
+    /// Pins the `# Panics` section of the methods for a label, in a namespace
+    /// of each kind.
+    #[test]
+    fn every_handle_refuses_a_label_that_shadows_or_repeats_a_key() {
+        crate::metric! {
+            /// A counter with a shadowing label.
+            SHADOW_TOTAL: CounterFamily<Shadow> = "shadow_total";
+            /// A gauge with a shadowing label.
+            SHADOW: GaugeFamily<Shadow> = "shadow";
+            /// A histogram with a shadowing label.
+            SHADOW_SECONDS: HistogramFamily<Shadow> = "shadow_seconds";
+            /// A counter with a repeated key.
+            REPEAT_TOTAL: CounterFamily<(Tier, Tier)> = "repeat_total";
+            /// A gauge with a repeated key.
+            REPEAT: GaugeFamily<(Tier, Tier)> = "repeat";
+            /// A histogram with a repeated key.
+            REPEAT_SECONDS: HistogramFamily<(Tier, Tier)> = "repeat_seconds";
+        }
+        let shadow = || Shadow::new("x");
+        let repeat = || (Tier::new("a"), Tier::new("b"));
+        for m in &[
             Meter::new("p", "c", "t"),
             Meter::new("p", "c", "t").with_namespace("connector"),
             Meter::for_component("connector", MetricRole::Feed, "p", "c").expect("scopes a family"),
-        ];
-        for meter in &meters {
-            for (name, extra, expected) in &cases {
-                panics_with(&|| drop(meter.counter(name, extra)), expected);
-                panics_with(&|| drop(meter.gauge(name, extra)), expected);
-                panics_with(&|| drop(meter.histogram(name, extra)), expected);
-            }
+        ] {
+            let expected = "shadows a standard label";
+            panics_with(&|| drop(m.counter(&SHADOW_TOTAL, shadow())), expected);
+            panics_with(&|| drop(m.gauge(&SHADOW, shadow())), expected);
+            panics_with(&|| drop(m.histogram(&SHADOW_SECONDS, shadow())), expected);
+            panics_with(&|| drop(m.try_claim_gauge(&SHADOW, shadow())), expected);
+            panics_with(
+                &|| drop(m.claim_gauge_or_shadow(&SHADOW, shadow())),
+                expected,
+            );
+            let expected = "is repeated";
+            panics_with(&|| drop(m.counter(&REPEAT_TOTAL, repeat())), expected);
+            panics_with(&|| drop(m.gauge(&REPEAT, repeat())), expected);
+            panics_with(&|| drop(m.histogram(&REPEAT_SECONDS, repeat())), expected);
+            panics_with(&|| drop(m.try_claim_gauge(&REPEAT, repeat())), expected);
+            panics_with(
+                &|| drop(m.claim_gauge_or_shadow(&REPEAT, repeat())),
+                expected,
+            );
         }
     }
 
     /// Only a whole segment is reserved, so a name that merely holds a role's
     /// letters registers.
     #[test]
-    fn a_local_name_may_begin_with_the_letters_of_a_role() {
-        let _ = Meter::new("p", "c", "t").counter("feedback_total", &[]);
-        let _ = Meter::new("p", "c", "t").counter("x_sourced_total", &[]);
+    fn a_local_name_may_hold_the_letters_of_a_role() {
+        crate::metric! {
+            /// Leads with the letters of a role.
+            FEEDBACK_TOTAL: CounterFamily<()> = "feedback_total";
+            /// Holds the letters of a role.
+            X_SOURCED_TOTAL: CounterFamily<()> = "x_sourced_total";
+        }
+        let _ = Meter::new("p", "c", "t").counter(&FEEDBACK_TOTAL, ());
+        let _ = Meter::new("p", "c", "t").counter(&X_SOURCED_TOTAL, ());
     }
 
     /// Runs `register` and asserts that it panics with a message holding
@@ -1027,7 +1209,9 @@ mod tests {
         };
         let message = payload
             .downcast_ref::<String>()
-            .expect("a formatted message");
+            .map(String::as_str)
+            .or_else(|| payload.downcast_ref::<&str>().copied())
+            .expect("a text message");
         assert!(message.contains(expected), "{message}");
     }
 
@@ -1084,7 +1268,7 @@ mod tests {
         ] {
             let _ = Meter::new("p", "c", "t")
                 .with_namespace(namespace)
-                .counter("hits_total", &[]);
+                .counter(&HITS_TOTAL, ());
         }
     }
 
@@ -1133,47 +1317,23 @@ mod tests {
         for segment in names::ROLE_SEGMENTS {
             let expected = format!("the role segment `{segment}`");
             for name in [
-                format!("x_{segment}_total"),
-                format!("http_{segment}_x_total"),
+                format!("x_{segment}"),
+                format!("http_{segment}_x"),
                 format!("a_b_c_{segment}_d"),
-                format!("items_{segment}"),
             ] {
+                let counter =
+                    CounterFamily::<()>::declare(format!("{name}_total").leak(), "D.", &[]);
+                let name = name.leak();
+                let gauge = GaugeFamily::<()>::declare(name, "D.", &[]);
+                let histogram = HistogramFamily::<()>::declare(name, "D.", &[]);
                 for meter in &authors {
-                    panics_with(&|| drop(meter.counter(&name, &[])), &expected);
-                    panics_with(&|| drop(meter.gauge(&name, &[])), &expected);
-                    panics_with(&|| drop(meter.histogram(&name, &[])), &expected);
-                    panics_with(&|| drop(meter.try_claim_gauge(&name, &[])), &expected);
-                    panics_with(&|| drop(meter.claim_gauge_or_shadow(&name, &[])), &expected);
+                    panics_with(&|| drop(meter.counter(&counter, ())), &expected);
+                    panics_with(&|| drop(meter.gauge(&gauge, ())), &expected);
+                    panics_with(&|| drop(meter.histogram(&histogram, ())), &expected);
+                    panics_with(&|| drop(meter.try_claim_gauge(&gauge, ())), &expected);
+                    panics_with(&|| drop(meter.claim_gauge_or_shadow(&gauge, ())), &expected);
                 }
-            }
-            let _ = runtime().counter(&format!("x_{segment}_total"), &[]);
-        }
-    }
-
-    /// The exporter rewrites any character outside `[a-zA-Z0-9_:]` to `_`, so a
-    /// local name holding one could render as another family
-    /// (`feed-units_total` as the role segment `feed`). Every `Meter` refuses
-    /// a local name outside lowercase `[a-z0-9_]`, on every handle.
-    #[test]
-    fn a_local_name_holds_only_lowercase_name_characters() {
-        let meters = [
-            Meter::new("p", "c", "t").with_namespace("kafka"),
-            Meter::for_component("kafka", MetricRole::Source, "p", "c").expect("scopes a family"),
-        ];
-        let expected = "must use only lowercase `[a-z0-9_]`";
-        for name in [
-            "feed-units_total",
-            "units.feed_total",
-            "Units_total",
-            "units:total",
-            "units total",
-        ] {
-            for meter in &meters {
-                panics_with(&|| drop(meter.counter(name, &[])), expected);
-                panics_with(&|| drop(meter.gauge(name, &[])), expected);
-                panics_with(&|| drop(meter.histogram(name, &[])), expected);
-                panics_with(&|| drop(meter.try_claim_gauge(name, &[])), expected);
-                panics_with(&|| drop(meter.claim_gauge_or_shadow(name, &[])), expected);
+                let _ = runtime().counter(&counter, ());
             }
         }
     }
@@ -1414,11 +1574,11 @@ mod tests {
         let handle = recorder.handle();
         metrics::with_local_recorder(&recorder, || {
             let meter = claim_scope("claim_refused");
-            let owner = meter.try_claim_gauge("depth", &[]).expect("free series");
+            let owner = meter.try_claim_gauge(&DEPTH, ()).expect("free series");
             owner.set(5.0);
             assert_eq!(gauge_value(&handle.render(), "spate_conn_role_depth"), 5.0);
             assert!(matches!(
-                meter.try_claim_gauge("depth", &[]),
+                meter.try_claim_gauge(&DEPTH, ()),
                 Err(MetricsError::DuplicateSeries(_))
             ));
         });
@@ -1520,10 +1680,10 @@ mod tests {
         let handle = recorder.handle();
         metrics::with_local_recorder(&recorder, || {
             let meter = claim_scope("claim_shadowed");
-            let owner = meter.claim_gauge_or_shadow("depth", &[]);
+            let owner = meter.claim_gauge_or_shadow(&DEPTH, ());
             owner.set(5.0);
             owner.increment(2.0);
-            let shadow = meter.claim_gauge_or_shadow("depth", &[]);
+            let shadow = meter.claim_gauge_or_shadow(&DEPTH, ());
             shadow.set(9.0);
             shadow.increment(1.0);
             assert_eq!(gauge_value(&handle.render(), "spate_conn_role_depth"), 7.0);
@@ -1534,70 +1694,72 @@ mod tests {
     #[test]
     fn dropping_a_claimed_gauge_frees_its_series() {
         let meter = claim_scope("claim_dropped");
-        let owner = meter.try_claim_gauge("depth", &[]).expect("free series");
-        assert!(meter.try_claim_gauge("depth", &[]).is_err());
+        let owner = meter.try_claim_gauge(&DEPTH, ()).expect("free series");
+        assert!(meter.try_claim_gauge(&DEPTH, ()).is_err());
         drop(owner);
         meter
-            .try_claim_gauge("depth", &[])
+            .try_claim_gauge(&DEPTH, ())
             .expect("the drop freed the series");
+    }
+
+    crate::metric! {
+        /// A gauge with two labels.
+        ZONED_DEPTH: GaugeFamily<(Tier, Zone)> = "zoned_depth";
+        /// `ZONED_DEPTH` with its labels in the other order.
+        ZONED_DEPTH_SWAPPED: GaugeFamily<(Zone, Tier)> = "zoned_depth";
+        /// `ZONED_DEPTH` with another second key.
+        ZONED_DEPTH_AREA: GaugeFamily<(Tier, Area)> = "zoned_depth";
+        /// `ZONED_DEPTH` with one label.
+        ZONED_DEPTH_TIER: GaugeFamily<Tier> = "zoned_depth";
+        /// Another gauge with the labels of `ZONED_DEPTH`.
+        ZONED_SIZE: GaugeFamily<(Tier, Zone)> = "zoned_size";
     }
 
     #[test]
     fn gauge_claims_separate_by_every_key_part() {
-        type Extras = Vec<(&'static str, SharedString)>;
-        let extra = |tier: &'static str, zone: &'static str| -> Extras {
-            vec![("tier", tier.into()), ("zone", zone.into())]
-        };
+        let labels = |tier: &'static str, zone: &'static str| (Tier::new(tier), Zone::new(zone));
         let base = claim_scope("claim_parts");
         let _held = base
-            .try_claim_gauge("depth", &extra("x", "a"))
+            .try_claim_gauge(&ZONED_DEPTH, labels("x", "a"))
             .expect("free series");
         let other_type = Meter::new("orders", "claim_parts", "json").with_namespace("conn_role");
         let other_pipeline =
             Meter::new("payments", "claim_parts", "kafka").with_namespace("conn_role");
-        let cases: Vec<(&str, Meter, &str, Extras)> = vec![
-            ("pipeline", other_pipeline, "depth", extra("x", "a")),
+        let other_component = claim_scope("claim_parts_other");
+        let same = labels("x", "a");
+        for (part, claim) in [
+            (
+                "pipeline",
+                other_pipeline.try_claim_gauge(&ZONED_DEPTH, same.clone()),
+            ),
             (
                 "component",
-                claim_scope("claim_parts_other"),
-                "depth",
-                extra("x", "a"),
-            ),
-            ("component_type", other_type, "depth", extra("x", "a")),
-            (
-                "gauge name",
-                claim_scope("claim_parts"),
-                "size",
-                extra("x", "a"),
+                other_component.try_claim_gauge(&ZONED_DEPTH, same.clone()),
             ),
             (
-                "extra label key",
-                claim_scope("claim_parts"),
-                "depth",
-                vec![("tier", "x".into()), ("region", "a".into())],
+                "component_type",
+                other_type.try_claim_gauge(&ZONED_DEPTH, same.clone()),
+            ),
+            ("gauge name", base.try_claim_gauge(&ZONED_SIZE, same)),
+            (
+                "label key",
+                base.try_claim_gauge(&ZONED_DEPTH_AREA, (Tier::new("x"), Area::new("a"))),
             ),
             (
-                "first extra value",
-                claim_scope("claim_parts"),
-                "depth",
-                extra("y", "a"),
+                "first label value",
+                base.try_claim_gauge(&ZONED_DEPTH, labels("y", "a")),
             ),
             (
-                "second extra value",
-                claim_scope("claim_parts"),
-                "depth",
-                extra("x", "b"),
+                "second label value",
+                base.try_claim_gauge(&ZONED_DEPTH, labels("x", "b")),
             ),
             (
-                "number of extras",
-                claim_scope("claim_parts"),
-                "depth",
-                vec![("tier", "x".into())],
+                "number of labels",
+                base.try_claim_gauge(&ZONED_DEPTH_TIER, Tier::new("x")),
             ),
-        ];
-        for (part, meter, name, labels) in cases {
+        ] {
             assert!(
-                meter.try_claim_gauge(name, &labels).is_ok(),
+                claim.is_ok(),
                 "a different {part} is a different series and must claim"
             );
         }
@@ -1608,10 +1770,10 @@ mod tests {
     fn extra_label_order_does_not_split_a_claim() {
         let meter = claim_scope("claim_order");
         let _held = meter
-            .try_claim_gauge("depth", &[("tier", "x".into()), ("zone", "a".into())])
+            .try_claim_gauge(&ZONED_DEPTH, (Tier::new("x"), Zone::new("a")))
             .expect("free series");
         assert!(matches!(
-            meter.try_claim_gauge("depth", &[("zone", "a".into()), ("tier", "x".into())]),
+            meter.try_claim_gauge(&ZONED_DEPTH_SWAPPED, (Zone::new("a"), Tier::new("x"))),
             Err(MetricsError::DuplicateSeries(_))
         ));
     }
@@ -1621,11 +1783,11 @@ mod tests {
     #[test]
     fn two_namespaces_spelling_one_series_share_a_claim() {
         let _held = claim_scope("claim_spelling")
-            .try_claim_gauge("depth", &[])
+            .try_claim_gauge(&DEPTH, ())
             .expect("free series");
         let other = Meter::new("orders", "claim_spelling", "kafka").with_namespace("conn");
         assert!(matches!(
-            other.try_claim_gauge("role_depth", &[]),
+            other.try_claim_gauge(&ROLE_DEPTH, ()),
             Err(MetricsError::DuplicateSeries(_))
         ));
     }
@@ -1636,7 +1798,7 @@ mod tests {
     fn a_gauge_claim_does_not_collide_with_a_stage_claim() {
         let _stage = SourceMetrics::try_new(&labels("claim_vs_stage")).expect("free series");
         claim_scope("claim_vs_stage")
-            .try_claim_gauge("depth", &[])
+            .try_claim_gauge(&DEPTH, ())
             .expect("a gauge claim beside a stage claim");
     }
 
@@ -1644,8 +1806,8 @@ mod tests {
     fn a_shadowed_gauge_claim_logs_its_series() {
         let lines = spate_test::capture_logs(tracing::Level::ERROR, || {
             let meter = claim_scope("claim_logged");
-            let _owner = meter.claim_gauge_or_shadow("depth", &[]);
-            let _shadow = meter.claim_gauge_or_shadow("depth", &[]);
+            let _owner = meter.claim_gauge_or_shadow(&DEPTH, ());
+            let _shadow = meter.claim_gauge_or_shadow(&DEPTH, ());
         });
         let series = "series=spate_conn_role_depth_|orders|claim_logged|kafka|[]";
         let reported: Vec<&String> = lines.iter().filter(|l| l.contains(series)).collect();
@@ -1655,8 +1817,8 @@ mod tests {
     #[test]
     fn a_refusing_scope_reports_a_shadowed_gauge_claim() {
         let meter = claim_scope("claim_scope_refused");
-        let _owner = meter.claim_gauge_or_shadow("depth", &[]);
-        let refused = refusing_shadows(|| meter.claim_gauge_or_shadow("depth", &[]));
+        let _owner = meter.claim_gauge_or_shadow(&DEPTH, ());
+        let refused = refusing_shadows(|| meter.claim_gauge_or_shadow(&DEPTH, ()));
         let Err(MetricsError::DuplicateSeries(key)) = refused else {
             panic!("expected a duplicate series, got {refused:?}");
         };
@@ -1671,10 +1833,10 @@ mod tests {
     #[test]
     fn a_refusing_scope_sees_only_its_own_shadows() {
         let meter = claim_scope("claim_scope_nested");
-        let _owner = meter.claim_gauge_or_shadow("depth", &[]);
-        let _outside = meter.claim_gauge_or_shadow("depth", &[]);
+        let _owner = meter.claim_gauge_or_shadow(&DEPTH, ());
+        let _outside = meter.claim_gauge_or_shadow(&DEPTH, ());
         let outer = refusing_shadows(|| {
-            let inner = refusing_shadows(|| meter.claim_gauge_or_shadow("depth", &[]));
+            let inner = refusing_shadows(|| meter.claim_gauge_or_shadow(&DEPTH, ()));
             assert!(inner.is_err(), "the inner scope took the shadow");
         });
         assert!(outer.is_ok(), "{outer:?}");
@@ -1684,9 +1846,9 @@ mod tests {
     #[test]
     fn an_inner_refusing_scope_keeps_the_outer_scopes_shadow() {
         let meter = claim_scope("claim_scope_outer");
-        let _owner = meter.claim_gauge_or_shadow("depth", &[]);
+        let _owner = meter.claim_gauge_or_shadow(&DEPTH, ());
         let outer = refusing_shadows(|| {
-            let _shadow = meter.claim_gauge_or_shadow("depth", &[]);
+            let _shadow = meter.claim_gauge_or_shadow(&DEPTH, ());
             refusing_shadows(|| ()).expect("the inner scope took no shadow");
         });
         assert!(

@@ -24,6 +24,13 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 use tokio::sync::oneshot;
 
+crate::metric! {
+    /// Components that attached their metrics.
+    pub(crate) ATTACHED_TOTAL: CounterFamily<()> = "attached_total";
+    /// A gauge that a test claims.
+    pub(crate) DEPTH: GaugeFamily<()> = "depth";
+}
+
 /// The client error a scripted failure carries as its source.
 #[derive(Debug, thiserror::Error)]
 #[error("scripted cause")]
@@ -243,7 +250,7 @@ impl Source for FakeSource {
             });
         }
         if let Some(meter) = &cx.meter {
-            meter.counter("attached_total", &[]).increment(1);
+            meter.counter(&ATTACHED_TOTAL, ()).increment(1);
         }
         // Publish a lag figure like a real source would, so a test can tell
         // whether the handle set it was given owns the series. Only the owner

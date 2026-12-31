@@ -57,15 +57,16 @@ pub(crate) struct SqsFeedMetrics {
 impl SqsFeedMetrics {
     /// Resolve every family under `meter`.
     pub(crate) fn new(meter: &Meter) -> SqsFeedMetrics {
-        let refused =
-            |code: &'static str| meter.counter(EXTENSIONS_REFUSED_TOTAL, &[(L_CODE, code.into())]);
+        let refused = |code: &'static str| {
+            meter.counter_named(EXTENSIONS_REFUSED_TOTAL, &[(L_CODE, code.into())])
+        };
         SqsFeedMetrics {
             refused_receipt_handle_is_invalid: refused("ReceiptHandleIsInvalid"),
             refused_message_not_inflight: refused("MessageNotInflight"),
             refused_other: refused("other"),
-            fails_dropped: meter.counter(FAILS_DROPPED_TOTAL, &[]),
+            fails_dropped: meter.counter_named(FAILS_DROPPED_TOTAL, &[]),
             retried: FeedOp::ALL
-                .map(|op| meter.counter(RETRIES_TOTAL, &[(L_OP, op.label().into())])),
+                .map(|op| meter.counter_named(RETRIES_TOTAL, &[(L_OP, op.label().into())])),
         }
     }
 

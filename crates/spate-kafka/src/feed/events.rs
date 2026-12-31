@@ -37,17 +37,17 @@ impl KafkaFeedMetrics {
     /// the attach on.
     pub(crate) fn new(meter: &Meter, topics: &Topics) -> Self {
         let skipped = |topic: &str| {
-            meter.counter(OFFSETS_SKIPPED_TOTAL, &[(L_TOPIC, topic.to_owned().into())])
+            meter.counter_named(OFFSETS_SKIPPED_TOTAL, &[(L_TOPIC, topic.to_owned().into())])
         };
         let dead_letter = |cause: Cause| {
-            meter.counter(
+            meter.counter_named(
                 DEAD_LETTER_WRITES_TOTAL,
                 &[(L_REASON, cause.label().into())],
             )
         };
         KafkaFeedMetrics {
-            attempt_write_duration: meter.histogram(ATTEMPT_WRITE_DURATION_SECONDS, &[]),
-            retry_writes: meter.counter(RETRY_WRITES_TOTAL, &[]),
+            attempt_write_duration: meter.histogram_named(ATTEMPT_WRITE_DURATION_SECONDS, &[]),
+            retry_writes: meter.counter_named(RETRY_WRITES_TOTAL, &[]),
             dead_letter_attempt_cap: dead_letter(Cause::AttemptCap),
             dead_letter_no_unit: dead_letter(Cause::NoUnit),
             offsets_skipped_work: skipped(&topics.work),

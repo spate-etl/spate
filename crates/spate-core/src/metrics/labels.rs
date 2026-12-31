@@ -48,18 +48,12 @@ impl ComponentLabels {
 
     /// Describe the counter `family` and resolve its series for `labels`.
     pub(crate) fn counter<L: LabelSet>(&self, family: &CounterFamily<L>, labels: L) -> Counter {
-        with_recorder(|recorder| {
-            recorder.describe_counter(family.name.into(), None, family.help.into());
-        });
-        self.register_counter(family.name.into(), &label_pairs(labels))
+        self.described_counter(family.name.into(), family.help, &label_pairs(labels))
     }
 
     /// Describe the gauge `family` and resolve its series for `labels`.
     pub(crate) fn gauge<L: LabelSet>(&self, family: &GaugeFamily<L>, labels: L) -> Gauge {
-        with_recorder(|recorder| {
-            recorder.describe_gauge(family.name.into(), None, family.help.into());
-        });
-        self.register_gauge(family.name.into(), &label_pairs(labels))
+        self.described_gauge(family.name.into(), family.help, &label_pairs(labels))
     }
 
     /// Describe the histogram `family` and resolve its series for `labels`.
@@ -68,10 +62,46 @@ impl ComponentLabels {
         family: &HistogramFamily<L>,
         labels: L,
     ) -> Histogram {
+        self.described_histogram(family.name.into(), family.help, &label_pairs(labels))
+    }
+
+    /// Describe the counter `name` as `help` and resolve its series.
+    pub(super) fn described_counter(
+        &self,
+        name: SharedString,
+        help: &'static str,
+        extra: &[(&'static str, SharedString)],
+    ) -> Counter {
         with_recorder(|recorder| {
-            recorder.describe_histogram(family.name.into(), None, family.help.into());
+            recorder.describe_counter(name.clone().into(), None, help.into());
         });
-        self.register_histogram(family.name.into(), &label_pairs(labels))
+        self.register_counter(name, extra)
+    }
+
+    /// Describe the gauge `name` as `help` and resolve its series.
+    pub(super) fn described_gauge(
+        &self,
+        name: SharedString,
+        help: &'static str,
+        extra: &[(&'static str, SharedString)],
+    ) -> Gauge {
+        with_recorder(|recorder| {
+            recorder.describe_gauge(name.clone().into(), None, help.into());
+        });
+        self.register_gauge(name, extra)
+    }
+
+    /// Describe the histogram `name` as `help` and resolve its series.
+    pub(super) fn described_histogram(
+        &self,
+        name: SharedString,
+        help: &'static str,
+        extra: &[(&'static str, SharedString)],
+    ) -> Histogram {
+        with_recorder(|recorder| {
+            recorder.describe_histogram(name.clone().into(), None, help.into());
+        });
+        self.register_histogram(name, extra)
     }
 
     /// Build the metric key for a dynamic-arity family. The three standard
@@ -163,7 +193,7 @@ impl OwnedGauge {
 }
 
 /// The key and value of each label in `labels`.
-fn label_pairs(labels: impl LabelSet) -> Vec<(&'static str, SharedString)> {
+pub(super) fn label_pairs(labels: impl LabelSet) -> Vec<(&'static str, SharedString)> {
     let mut pairs = Vec::new();
     labels.push(&mut pairs);
     pairs
@@ -234,7 +264,7 @@ impl NamespaceRejection {
 /// Whether `b` may appear in a namespace or local name. The Prometheus
 /// exporter rewrites any other character to `_`, so a name built from these
 /// renders as written.
-pub(crate) fn is_name_byte(b: u8) -> bool {
+pub(crate) const fn is_name_byte(b: u8) -> bool {
     b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'
 }
 

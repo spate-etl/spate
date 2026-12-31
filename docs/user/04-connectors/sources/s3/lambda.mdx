@@ -99,9 +99,10 @@ The recorder keeps the first 100 values of a histogram in each invocation, so a
 histogram such as `spate_source_poll_duration_seconds` shows only the start. The
 example hides the recorder's error lines. Set `RUST_LOG` to see them.
 
-The metrics of the framework have no unit in CloudWatch. If your function sets
-one, the recorder clears it when Spate registers the metric, during the build or
-the run of each pipeline.
+The metrics of the framework have no unit in CloudWatch, and neither has a
+metric that your code registers through a `Meter`. If your function sets one,
+the recorder clears it when the metric is registered, during the build or the
+run of each pipeline.
 
 Set an alert for each of these conditions. They come from AWS and need none of
 the metrics above:

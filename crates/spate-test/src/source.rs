@@ -424,6 +424,11 @@ pub struct ScriptedSource {
 /// It scopes the source's own metric families under `spate_scripted_source_*`.
 const COMPONENT_TYPE: &str = "scripted";
 
+spate_core::metric! {
+    /// How often the source opened.
+    OPENS_TOTAL: CounterFamily<()> = "opens_total";
+}
+
 impl Source for ScriptedSource {
     type Lane = ScriptedLane;
 
@@ -434,7 +439,7 @@ impl Source for ScriptedSource {
     fn attach_metrics(&mut self, cx: SourceMetricsCtx) {
         // Exercise the connector-metrics seam with a family under the
         // source's `spate_scripted_source_*` namespace.
-        self.opens = cx.meter.map(|meter| meter.counter("opens_total", &[]));
+        self.opens = cx.meter.map(|meter| meter.counter(&OPENS_TOTAL, ()));
     }
 
     fn open(&mut self, ctx: SourceCtx) -> Result<(), SourceError> {

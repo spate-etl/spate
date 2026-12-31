@@ -1,27 +1,34 @@
 //! The metric tables of the documentation site, read from the declarations in
-//! `spate-core`.
+//! the crates.
 //!
-//! `metric_families!` declares each framework metric with its labels and its
-//! description. [`run`] writes one table for each root, the `sink` of
-//! `spate_sink_records_total`, to `docs/_metrics/<root>.mdx`. A page imports the
-//! file. The files are generated and gitignored, so the declaration holds the
-//! only copy of a metric's type, labels and description.
+//! `metric_families!` declares each framework metric of `spate-core` under its
+//! full name. [`run`] writes one table for each root, the `sink` of
+//! `spate_sink_records_total`. `metric!` declares the metrics of a connector
+//! under local names, with the scopes that register them. Each scope gets one
+//! table, such as `json_deser` for `spate_json_deser_*`. A `metric!` with no
+//! scope gives no row.
 //!
-//! Only the forms that a declaration uses are read. Any other form is an
-//! error, because a guess would put a wrong row on the site.
+//! The tables go to `docs/_metrics/<name>.mdx`, and a page imports the file. The
+//! files are generated and gitignored, so the declaration holds the only copy
+//! of a metric's type, labels and description.
+//!
+//! Only the top-level items of a file are read, so a declaration inside a
+//! `mod tests` gives no row. Only the forms that a declaration uses are read.
+//! Any other form is an error, because a guess would put a wrong row on the
+//! site.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use pulldown_cmark::{Event, Parser, Tag};
 use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
 use syn::{
-    Attribute, Expr, ExprPath, Ident, ImplItem, Item, ItemImpl, Lit, LitStr, Stmt, Token, Type,
-    Visibility,
+    Attribute, Expr, ExprPath, Ident, ImplItem, Item, ItemImpl, Lit, LitStr, Macro, Stmt, Token,
+    Type, Visibility,
 };
 
-use super::doc_tables::{self, at, description, files, generic, ident, imports, write};
+use super::doc_tables::{self, at, description, entries, files, generic, ident, imports, write};
 use crate::checks::read;
 use crate::run::{Error, Outcome};
 
@@ -32,10 +39,10 @@ const OUT: &str = "docs/_metrics";
 /// The modules that declare the framework's metrics and their labels.
 const SOURCE: &str = "crates/spate-core/src/metrics";
 
-/// Writes the table of every root, and removes each file that names no root.
+/// Writes every table, and removes each file that is no table's.
 pub(crate) fn run(root: &Path, explain: bool) -> Outcome {
     if explain {
-        println!("(writes {OUT}/<root>.mdx for each root that {SOURCE} declares)");
+        println!("(writes {OUT}/<name>.mdx for each root and scope that crates/*/src declares)");
         return Ok(());
     }
     let tables = tables(root)?;
@@ -44,42 +51,53 @@ pub(crate) fn run(root: &Path, explain: bool) -> Outcome {
     Ok(())
 }
 
-/// The text of each file, by root.
+/// The rows of one table, and the directory that declares them.
+struct Table {
+    source: String,
+    rows: String,
+}
+
+/// The text of each file, by name.
 fn tables(root: &Path) -> Result<BTreeMap<String, String>, Error> {
-    let mut sources = Vec::new();
-    for path in files(&root.join(SOURCE), "rs")? {
-        let file = syn::parse_file(&read(&path)?).map_err(|e| at(root, &path, &e.to_string()))?;
-        sources.push((path, file.items));
-    }
-    let mut labels = Labels::default();
-    for (path, items) in &sources {
-        labels.collect(items).map_err(|why| at(root, path, &why))?;
+    let core = Source::read(root, SOURCE)?;
+    let mut tables: BTreeMap<String, Table> = BTreeMap::new();
+    let framework = Labels {
+        own: &core.names,
+        core: &core.names,
+    };
+    core.rows(root, &mut tables, |items| declared(items, framework))?;
+    for dir in entries(&root.join("crates"))? {
+        let dir = dir.strip_prefix(root).unwrap_or(&dir).join("src");
+        if !root.join(&dir).is_dir() {
+            continue;
+        }
+        let source = Source::read(root, &dir.display().to_string())?;
+        let labels = Labels {
+            own: &source.names,
+            core: &core.names,
+        };
+        source.rows(root, &mut tables, |items| scoped(items, labels))?;
     }
 
-    let mut rows: BTreeMap<String, String> = BTreeMap::new();
-    for (path, items) in &sources {
-        for (metric_root, row) in declared(items, &labels).map_err(|why| at(root, path, &why))? {
-            rows.entry(metric_root).or_default().push_str(&row);
-        }
-    }
     let imported = imported(root)?;
-    if let Some(name) = imported.iter().find(|name| !rows.contains_key(*name)) {
+    if let Some(name) = imported.iter().find(|name| !tables.contains_key(*name)) {
         return Err(Error::msg(format!(
-            "a page imports `_metrics/{name}.mdx`, and {SOURCE} declares no `spate_{name}_` metric"
+            "a page imports `_metrics/{name}.mdx`, and crates/*/src declares no `spate_{name}_` \
+             metric"
         )));
     }
-    if let Some(name) = rows.keys().find(|name| !imported.contains(*name)) {
+    if let Some(name) = tables.keys().find(|name| !imported.contains(*name)) {
         return Err(Error::msg(format!(
             "no page under docs/user imports `_metrics/{name}.mdx`, so the site shows no \
              `spate_{name}_` metric"
         )));
     }
 
-    Ok(rows
+    Ok(tables
         .into_iter()
-        .map(|(name, rows)| {
+        .map(|(name, Table { source, rows })| {
             let text = format!(
-                "{{/* Generated by `cargo xtask metric-docs` from {SOURCE}. \
+                "{{/* Generated by `cargo xtask metric-docs` from {source}. \
                  Edit the doc comments there. */}}\n\n\
                  | Metric | Type | Extra labels | Description |\n|---|---|---|---|\n{rows}"
             );
@@ -88,58 +106,147 @@ fn tables(root: &Path) -> Result<BTreeMap<String, String>, Error> {
         .collect())
 }
 
-/// Every root that a page of the user guide imports.
+/// The parsed files of one directory, and the names they define.
+struct Source {
+    dir: String,
+    files: Vec<(PathBuf, Vec<Item>)>,
+    names: Names,
+}
+
+impl Source {
+    fn read(root: &Path, dir: &str) -> Result<Source, Error> {
+        let mut parsed = Vec::new();
+        let mut names = Names::default();
+        for path in files(&root.join(dir), "rs")? {
+            let file =
+                syn::parse_file(&read(&path)?).map_err(|e| at(root, &path, &e.to_string()))?;
+            names
+                .collect(&file.items)
+                .map_err(|why| at(root, &path, &why))?;
+            parsed.push((path, file.items));
+        }
+        Ok(Source {
+            dir: dir.to_owned(),
+            files: parsed,
+            names,
+        })
+    }
+
+    /// Adds the rows that `read` finds in each file, under their table's name.
+    fn rows(
+        &self,
+        root: &Path,
+        tables: &mut BTreeMap<String, Table>,
+        read: impl Fn(&[Item]) -> Result<Vec<(String, String)>, String>,
+    ) -> Outcome {
+        for (path, items) in &self.files {
+            for (name, row) in read(items).map_err(|why| at(root, path, &why))? {
+                let table = tables.entry(name).or_insert_with(|| Table {
+                    source: self.dir.clone(),
+                    rows: String::new(),
+                });
+                table.rows.push_str(&row);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Every table that a page of the user guide imports.
 fn imported(root: &Path) -> Result<BTreeSet<String>, Error> {
     let docs = root.join("docs/user");
     let mut out = BTreeSet::new();
     for ext in ["md", "mdx"] {
         for page in files(&docs, ext)? {
-            let names = imports(&read(&page)?, "_metrics", "root");
+            let names = imports(&read(&page)?, "_metrics", "name");
             out.extend(names.map_err(|why| at(root, &page, &why))?);
         }
     }
     Ok(out)
 }
 
-/// The label types that a declaration can name.
-#[derive(Default)]
-struct Labels {
-    /// The value of each text constant, such as `L_SHARD`.
-    keys: BTreeMap<String, String>,
-    /// The constant that names each type's key.
-    types: BTreeMap<String, String>,
-    /// The fixed values of each type that has a `label` method.
-    values: BTreeMap<String, Vec<String>>,
-    /// The types that `text_label!` declares, which take any value.
-    text: BTreeSet<String>,
+/// Every meaning that one set of files gives a name. A crate can define a name
+/// twice, so only the use of such a name is an error.
+struct Defined<T>(BTreeMap<String, Vec<T>>);
+
+impl<T> Default for Defined<T> {
+    fn default() -> Self {
+        Defined(BTreeMap::new())
+    }
 }
 
-impl Labels {
+impl<T: PartialEq> Defined<T> {
+    fn add(&mut self, name: String, meaning: T) {
+        let meanings = self.0.entry(name).or_default();
+        if !meanings.contains(&meaning) {
+            meanings.push(meaning);
+        }
+    }
+
+    fn get(&self, name: &str) -> Result<Option<&T>, String> {
+        match self.0.get(name).map(Vec::as_slice) {
+            None => Ok(None),
+            Some([one]) => Ok(Some(one)),
+            Some(_) => Err(format!("`{name}` has two meanings in its crate")),
+        }
+    }
+}
+
+/// A label key, or the component type of a scope.
+#[derive(Clone, Debug, PartialEq)]
+enum Text {
+    Literal(String),
+    Constant(String),
+}
+
+impl Text {
+    fn read(expr: &Expr) -> Option<Text> {
+        match expr {
+            Expr::Lit(lit) => match &lit.lit {
+                Lit::Str(text) => Some(Text::Literal(text.value())),
+                _ => None,
+            },
+            _ => constant(expr).map(Text::Constant),
+        }
+    }
+}
+
+/// The constants and the label types that one set of files defines.
+#[derive(Default)]
+struct Names {
+    /// The value of each text constant, such as `L_SHARD`.
+    constants: Defined<String>,
+    /// The key of each label type, or why it is not read.
+    keys: Defined<Result<Text, String>>,
+    /// The fixed values of each label type, `None` when it takes any text, or
+    /// why they are not read.
+    values: Defined<Result<Option<Vec<String>>, String>>,
+}
+
+impl Names {
     fn collect(&mut self, items: &[Item]) -> Result<(), String> {
         for item in items {
             match item {
                 Item::Const(item) => {
-                    if let Expr::Lit(lit) = &*item.expr
-                        && let Lit::Str(key) = &lit.lit
-                    {
-                        self.keys.insert(item.ident.to_string(), key.value());
+                    if let Some(Text::Literal(value)) = Text::read(&item.expr) {
+                        self.constants.add(item.ident.to_string(), value);
                     }
                 }
-                Item::Macro(item) if item.mac.path.is_ident("text_label") => {
-                    let label: TextLabel = item.mac.parse_body().map_err(|e| e.to_string())?;
-                    self.types.insert(label.name.clone(), label.key);
-                    self.text.insert(label.name);
+                Item::Macro(item) if names(&item.mac, "metric_label") => {
+                    let label: Label = item.mac.parse_body().map_err(|e| e.to_string())?;
+                    self.keys.add(label.name.clone(), Ok(label.key));
+                    self.values.add(label.name, Ok(label.values));
                 }
-                Item::Impl(item) => self.implementation(item)?,
+                Item::Impl(item) => self.implementation(item),
                 _ => {}
             }
         }
         Ok(())
     }
 
-    fn implementation(&mut self, item: &ItemImpl) -> Result<(), String> {
+    fn implementation(&mut self, item: &ItemImpl) {
         let Some(name) = ident(&item.self_ty) else {
-            return Ok(());
+            return;
         };
         let is_label = item.trait_.as_ref().is_some_and(|(path, _)| {
             path.segments
@@ -149,69 +256,113 @@ impl Labels {
         for part in &item.items {
             match part {
                 ImplItem::Const(part) if is_label && part.ident == "KEY" => {
-                    let key = constant(&part.expr).ok_or_else(|| {
-                        format!("{name}: {}", unread("a KEY that is no constant"))
-                    })?;
-                    self.types.insert(name.clone(), key);
+                    let key = Text::read(&part.expr)
+                        .ok_or_else(|| unread("a KEY that is no constant and no text"));
+                    self.keys.add(name.clone(), key);
                 }
                 ImplItem::Fn(part) if item.trait_.is_none() && part.sig.ident == "label" => {
-                    let values = arms(&part.block.stmts).ok_or_else(|| {
-                        format!(
-                            "{name}: {}",
-                            unread("a `label` that is more than a match from variants to text")
-                        )
-                    })?;
-                    self.values.insert(name.clone(), values);
+                    let values = arms(&part.block.stmts).map(Some).ok_or_else(|| {
+                        unread("a `label` that is more than a match from variants to text")
+                    });
+                    self.values.add(name.clone(), values);
                 }
                 _ => {}
             }
         }
-        Ok(())
+    }
+}
+
+/// The names that a declaration can use: those of its crate, then those of
+/// core's metrics module.
+#[derive(Clone, Copy)]
+struct Labels<'a> {
+    own: &'a Names,
+    core: &'a Names,
+}
+
+impl Labels<'_> {
+    /// The text of a key or a component type that `names` uses.
+    fn text(self, text: &Text, names: &Names) -> Result<String, String> {
+        let constant = match text {
+            Text::Literal(value) => return Ok(value.clone()),
+            Text::Constant(constant) => constant,
+        };
+        match names.constants.get(constant)? {
+            Some(value) => Ok(value.clone()),
+            None => self.core.constants.get(constant)?.cloned().ok_or_else(|| {
+                format!("no text constant `{constant}` in its crate or in {SOURCE}")
+            }),
+        }
     }
 
     /// The label as the Extra labels column shows it: its key, and its values
     /// if they are fixed.
-    fn cell(&self, label: &Type) -> Result<String, String> {
+    fn cell(self, label: &Type) -> Result<String, String> {
         let name = label_name(label).ok_or_else(|| unread("a label type of this form"))?;
-        let constant = self
-            .types
-            .get(&name)
-            .ok_or_else(|| format!("`{name}` implements no `MetricLabel` in {SOURCE}"))?;
-        let key = self
-            .keys
-            .get(constant)
-            .ok_or_else(|| format!("`{name}`: no `{constant}` in {SOURCE}"))?;
-        if self.text.contains(&name) {
-            return Ok(format!("`{key}`"));
-        }
-        let values = self
+        let names = match self.own.keys.get(&name)? {
+            Some(_) => self.own,
+            None => self.core,
+        };
+        let key = names.keys.get(&name)?.ok_or_else(|| {
+            format!("`{name}` implements no `MetricLabel` in its crate or in {SOURCE}")
+        })?;
+        let key = key
+            .clone()
+            .and_then(|key| self.text(&key, names))
+            .map_err(|why| format!("`{name}`: {why}"))?;
+        let values = names
             .values
-            .get(&name)
+            .get(&name)?
             .ok_or_else(|| format!("`{name}` has no `label` method to read its values from"))?;
-        let values: Vec<String> = values.iter().map(|v| format!("`{v}`")).collect();
-        Ok(format!("`{key}` ({})", values.join("\\|")))
+        match values {
+            Ok(None) => Ok(format!("`{key}`")),
+            Ok(Some(values)) => {
+                let values: Vec<String> = values.iter().map(|v| format!("`{v}`")).collect();
+                Ok(format!("`{key}` ({})", values.join("\\|")))
+            }
+            Err(why) => Err(format!("`{name}`: {why}")),
+        }
     }
 }
 
-/// The root and the table row of each metric that `items` declare, in order.
-fn declared(items: &[Item], labels: &Labels) -> Result<Vec<(String, String)>, String> {
+/// Whether `mac` calls the macro `name`, by any path.
+fn names(mac: &Macro, name: &str) -> bool {
+    mac.path.segments.last().is_some_and(|s| s.ident == name)
+}
+
+/// The Type column of a family type.
+fn kind(family: &str) -> Result<&'static str, String> {
+    match family {
+        "CounterFamily" => Ok("counter"),
+        "GaugeFamily" => Ok("gauge"),
+        "HistogramFamily" => Ok("histogram"),
+        other => Err(unread(&format!("the family type `{other}`"))),
+    }
+}
+
+/// The root and the table row of each metric that `metric_families!` declares
+/// in `items`, in order.
+fn declared(items: &[Item], labels: Labels<'_>) -> Result<Vec<(String, String)>, String> {
     let mut out = Vec::new();
     for item in items {
         let Item::Macro(item) = item else { continue };
-        if !item.mac.path.is_ident("metric_families") {
+        if !names(&item.mac, "metric_families") {
             continue;
         }
         let groups: Groups = item.mac.parse_body().map_err(|e| e.to_string())?;
         for group in groups.0 {
-            let kind = match group.family.to_string().as_str() {
-                "CounterFamily" => "counter",
-                "GaugeFamily" => "gauge",
-                "HistogramFamily" => "histogram",
-                other => return Err(unread(&format!("the family type `{other}`"))),
-            };
+            let kind = kind(&group.family.to_string())?;
             for metric in &group.metrics {
-                let row =
-                    row(metric, kind, labels).map_err(|why| format!("{}: {why}", metric.id))?;
+                let name = metric.name.value();
+                let row = name
+                    .strip_prefix("spate_")
+                    .and_then(|rest| rest.split('_').next())
+                    .ok_or_else(|| format!("`{name}` does not start with `spate_`"))
+                    .and_then(|root| {
+                        let row = row(&name, kind, &metric.labels, &metric.attrs, labels)?;
+                        Ok((root.to_owned(), row))
+                    })
+                    .map_err(|why| format!("{}: {why}", metric.id))?;
                 out.push(row);
             }
         }
@@ -219,24 +370,62 @@ fn declared(items: &[Item], labels: &Labels) -> Result<Vec<(String, String)>, St
     Ok(out)
 }
 
-fn row(metric: &Metric, kind: &str, labels: &Labels) -> Result<(String, String), String> {
-    let name = metric.name.value();
-    let root = name
-        .strip_prefix("spate_")
-        .and_then(|rest| rest.split('_').next())
-        .ok_or_else(|| format!("`{name}` does not start with `spate_`"))?;
-    let text = description(&metric.attrs)?;
+/// The scope and the table row of each metric that `metric!` declares in
+/// `items`, once for each scope.
+fn scoped(items: &[Item], labels: Labels<'_>) -> Result<Vec<(String, String)>, String> {
+    let mut out = Vec::new();
+    for item in items {
+        let Item::Macro(item) = item else { continue };
+        if !names(&item.mac, "metric") {
+            continue;
+        }
+        let body: Scoped = item.mac.parse_body().map_err(|e| e.to_string())?;
+        for (component_type, role) in &body.scopes {
+            let component_type = labels.text(component_type, labels.own)?;
+            let scope = format!("{component_type}_{role}");
+            for metric in &body.metrics {
+                let name = format!("spate_{scope}_{}", metric.name.value());
+                let row = family(&metric.family)
+                    .and_then(|(kind, set)| row(&name, kind, &set, &metric.attrs, labels))
+                    .map_err(|why| format!("{}: {why}", metric.id))?;
+                out.push((scope.clone(), row));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The kind and the labels of a family type, such as
+/// `CounterFamily<(Topic, Option<Shard>)>`.
+fn family(ty: &Type) -> Result<(&'static str, Vec<Type>), String> {
+    let name = ident(ty).ok_or_else(|| unread("a family type of this form"))?;
+    let kind = kind(&name)?;
+    let labels = match generic(ty, &name).as_deref() {
+        Some([Type::Tuple(set)]) => set.elems.iter().cloned().collect(),
+        Some([one]) => vec![one.clone()],
+        _ => return Err(unread("a family with no label type")),
+    };
+    Ok((kind, labels))
+}
+
+fn row<'a>(
+    name: &str,
+    kind: &str,
+    set: impl IntoIterator<Item = &'a Type>,
+    attrs: &[Attribute],
+    labels: Labels<'_>,
+) -> Result<String, String> {
+    let text = description(attrs)?;
     if Parser::new(&text).any(|e| matches!(e, Event::Start(Tag::Link { .. }))) {
         return Err("holds a link, which `/metrics` would show as Markdown".to_owned());
     }
-    let cells = metric
-        .labels
-        .iter()
+    let cells = set
+        .into_iter()
         .map(|label| labels.cell(label))
         .collect::<Result<Vec<_>, _>>()?;
-    Ok((
-        root.to_owned(),
-        format!("| `{name}` | {kind} | {} | {text} |\n", cells.join(", ")),
+    Ok(format!(
+        "| `{name}` | {kind} | {} | {text} |\n",
+        cells.join(", ")
     ))
 }
 
@@ -279,22 +468,99 @@ fn unread(what: &str) -> String {
     doc_tables::unread(what, "xtask/src/commands/metric_docs.rs")
 }
 
-/// The body of `text_label!`.
-struct TextLabel {
+/// The body of `metric_label!`.
+struct Label {
     name: String,
-    key: String,
+    key: Text,
+    /// `None` for the `struct` form, which takes any text.
+    values: Option<Vec<String>>,
 }
 
-impl Parse for TextLabel {
+impl Parse for Label {
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
         Attribute::parse_outer(input)?;
         input.parse::<Visibility>()?;
+        let fixed = input.parse::<Option<Token![enum]>>()?.is_some();
+        if !fixed {
+            input.parse::<Token![struct]>()?;
+        }
         let name = input.parse::<Ident>()?.to_string();
-        input.parse::<Token![=]>()?;
-        let key = input.parse::<Expr>()?;
-        let key = constant(&key)
-            .ok_or_else(|| syn::Error::new_spanned(&key, unread("a key that is no constant")))?;
-        Ok(TextLabel { name, key })
+        input.parse::<Token![:]>()?;
+        let key = if input.peek(LitStr) {
+            Text::Literal(input.parse::<LitStr>()?.value())
+        } else {
+            Text::Constant(input.parse::<Ident>()?.to_string())
+        };
+        if !fixed {
+            input.parse::<Token![;]>()?;
+            let values = None;
+            return Ok(Label { name, key, values });
+        }
+        let body;
+        syn::braced!(body in input);
+        let values = body.parse_terminated(
+            |value| {
+                Attribute::parse_outer(value)?;
+                value.parse::<Ident>()?;
+                value.parse::<Token![=]>()?;
+                value.parse::<LitStr>().map(|text| text.value())
+            },
+            Token![,],
+        )?;
+        Ok(Label {
+            name,
+            key,
+            values: Some(values.into_iter().collect()),
+        })
+    }
+}
+
+/// The body of `metric!`.
+struct Scoped {
+    /// The constant of each scope's component type, and its role.
+    scopes: Vec<(Text, Ident)>,
+    metrics: Vec<ScopedMetric>,
+}
+
+struct ScopedMetric {
+    attrs: Vec<Attribute>,
+    id: Ident,
+    family: Type,
+    name: LitStr,
+}
+
+impl Parse for Scoped {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        let mut scopes = Vec::new();
+        if input.parse::<Option<Token![in]>>()?.is_some() {
+            loop {
+                let component_type = Text::Constant(input.parse::<Ident>()?.to_string());
+                input.parse::<Token![.]>()?;
+                scopes.push((component_type, input.parse()?));
+                if input.parse::<Option<Token![,]>>()?.is_none() {
+                    break;
+                }
+            }
+            input.parse::<Token![;]>()?;
+        }
+        let mut metrics = Vec::new();
+        while !input.is_empty() {
+            let attrs = Attribute::parse_outer(input)?;
+            input.parse::<Visibility>()?;
+            let id = input.parse()?;
+            input.parse::<Token![:]>()?;
+            let family = input.parse()?;
+            input.parse::<Token![=]>()?;
+            let name = input.parse()?;
+            input.parse::<Token![;]>()?;
+            metrics.push(ScopedMetric {
+                attrs,
+                id,
+                family,
+                name,
+            });
+        }
+        Ok(Scoped { scopes, metrics })
     }
 }
 
@@ -355,10 +621,10 @@ mod tests {
     const LABELS: &str = r#"
         pub const L_SHARD: &str = "shard";
         pub const L_REASON: &str = "reason";
-        text_label!(
+        crate::metric_label! {
             /// The shard.
-            Shard = names::L_SHARD
-        );
+            pub(crate) struct Shard: L_SHARD;
+        }
         impl Reason {
             pub(crate) fn label(self) -> &'static str {
                 match self { Reason::Rows => "rows", Reason::Drain => "drain" }
@@ -374,10 +640,37 @@ mod tests {
     fn rows(source: &str, entry: &str) -> Result<Vec<(String, String)>, String> {
         let text =
             format!("{source}\nmetric_families! {{ COUNTERS: CounterFamily {{ {entry} }} }}");
-        let items = syn::parse_file(&text).expect("parses").items;
-        let mut labels = Labels::default();
-        labels.collect(&items)?;
-        declared(&items, &labels)
+        let (items, names) = parse(&text);
+        declared(&items, alone(&names))
+    }
+
+    fn parse(text: &str) -> (Vec<Item>, Names) {
+        let items = syn::parse_file(text).expect("parses").items;
+        let mut names = Names::default();
+        names.collect(&items).expect("collects");
+        (items, names)
+    }
+
+    /// The labels of a declaration in core.
+    fn alone(names: &Names) -> Labels<'_> {
+        Labels {
+            own: names,
+            core: names,
+        }
+    }
+
+    /// The rows of the `metric!` items in `source`, a crate beside a core that
+    /// holds [`LABELS`].
+    fn scoped_rows(source: &str) -> Result<Vec<(String, String)>, String> {
+        let (_, core) = parse(LABELS);
+        let (items, own) = parse(source);
+        scoped(
+            &items,
+            Labels {
+                own: &own,
+                core: &core,
+            },
+        )
     }
 
     fn error(source: &str, entry: &str) -> String {
@@ -411,12 +704,10 @@ mod tests {
                 }}
             }}"#
         );
-        let items = syn::parse_file(&text).expect("parses").items;
-        let mut labels = Labels::default();
-        labels.collect(&items).expect("collects");
+        let (items, names) = parse(&text);
         let row = |root: &str, row: &str| (root.to_owned(), format!("{row}\n"));
         assert_eq!(
-            declared(&items, &labels).expect("renders"),
+            declared(&items, alone(&names)).expect("renders"),
             [
                 row(
                     "sink",
@@ -462,11 +753,11 @@ mod tests {
             ),
             (
                 "/// One.\nA(Queue) = \"spate_a_total\"",
-                format!("A: `Queue` implements no `MetricLabel` in {SOURCE}"),
+                format!("A: `Queue` implements no `MetricLabel` in its crate or in {SOURCE}"),
             ),
             (
                 "/// One.\nA(Vec<Shard>) = \"spate_a_total\"",
-                format!("A: `Vec` implements no `MetricLabel` in {SOURCE}"),
+                format!("A: `Vec` implements no `MetricLabel` in its crate or in {SOURCE}"),
             ),
             (
                 "/// One.\nA(Option<'a>) = \"spate_a_total\"",
@@ -479,11 +770,9 @@ mod tests {
         ] {
             assert_eq!(error(LABELS, entry), why, "{entry}");
         }
-        let items = syn::parse_file("metric_families! { SETS: SetFamily { } }")
-            .expect("parses")
-            .items;
+        let (items, names) = parse("metric_families! { SETS: SetFamily { } }");
         assert_eq!(
-            declared(&items, &Labels::default()).expect_err("refused"),
+            declared(&items, alone(&names)).expect_err("refused"),
             format!("the family type `SetFamily` {extend}")
         );
     }
@@ -493,13 +782,13 @@ mod tests {
     fn a_label_the_generator_cannot_read_is_refused() {
         let entry = "/// One.\nA(Reason) = \"spate_a_total\"";
         let extend = "is not read; extend xtask/src/commands/metric_docs.rs";
-        let more =
-            format!("Reason: a `label` that is more than a match from variants to text {extend}");
-        let no_constant = format!("a key that is no constant {extend}");
+        let more = format!(
+            "A: `Reason`: a `label` that is more than a match from variants to text {extend}"
+        );
         for (source, why) in [
             (
                 "impl MetricLabel for Reason { const KEY: &str = L_REASON; }",
-                format!("A: `Reason`: no `L_REASON` in {SOURCE}"),
+                format!("A: `Reason`: no text constant `L_REASON` in its crate or in {SOURCE}"),
             ),
             (
                 "const L_REASON: &str = \"reason\"; \
@@ -507,22 +796,24 @@ mod tests {
                 "A: `Reason` has no `label` method to read its values from".to_owned(),
             ),
             (
-                "impl MetricLabel for Reason { const KEY: &str = \"reason\"; }",
-                format!("Reason: a KEY that is no constant {extend}"),
+                "impl MetricLabel for Reason { const KEY: &str = key(); }",
+                format!("A: `Reason`: a KEY that is no constant and no text {extend}"),
             ),
             (
-                "impl Reason { fn label(self) -> &'static str { \"rows\" } }",
+                "impl MetricLabel for Reason { const KEY: &str = \"reason\"; } \
+                 impl Reason { fn label(self) -> &'static str { \"rows\" } }",
                 more.clone(),
             ),
             (
-                "impl Reason { fn label(self) -> &'static str { match self { R => ROWS } } }",
+                "impl MetricLabel for Reason { const KEY: &str = \"reason\"; } \
+                 impl Reason { fn label(self) -> &'static str { match self { R => ROWS } } }",
                 more.clone(),
             ),
             (
-                "impl Reason { fn label(self) -> u8 { match self { R => 1 } } }",
+                "impl MetricLabel for Reason { const KEY: &str = \"reason\"; } \
+                 impl Reason { fn label(self) -> u8 { match self { R => 1 } } }",
                 more,
             ),
-            ("text_label!(Reason = \"reason\");", no_constant),
         ] {
             assert_eq!(error(source, entry), why, "{source}");
         }
@@ -546,6 +837,141 @@ mod tests {
             Ok(vec![(
                 "a".to_owned(),
                 "| `spate_a_total` | counter | `reason` (`rows`\\|`drain`) | One. |\n".to_owned()
+            )])
+        );
+    }
+
+    /// Pins the full name and the row of each scope, and each form of family
+    /// type, label and key.
+    #[test]
+    fn a_scoped_metric_renders_one_row_for_each_scope() {
+        let source = r#"
+            pub(crate) const CSV: &str = "csv";
+            const TSV: &str = "tsv";
+            const L_TOPIC: &str = "topic";
+            spate_core::metric_label! {
+                /// Why.
+                #[derive(Hash)]
+                pub enum Reason: L_REASON {
+                    /// Bad.
+                    Malformed = "malformed",
+                    Long = "too_long",
+                }
+            }
+            metric_label! { struct Topic: L_TOPIC; }
+            metric_label! { struct Zone: "zone"; }
+            spate_core::metric! {
+                in CSV.deser, TSV.feed;
+
+                /// Drops,
+                /// by `a|b`.
+                pub(crate) DROPS: CounterFamily<Reason> = "drops_total";
+                /// Depth.
+                DEPTH: metrics::GaugeFamily<(Option<Topic>, Shard, Zone)> = "depth";
+            }
+            metric! {
+                in CSV.deser;
+                /// Time.
+                TIME: HistogramFamily<()> = "time_seconds";
+            }
+            metric! {
+                /// No scope, so [no row](https://example.com).
+                AUTHOR: GaugeFamily<Unknown> = "author";
+            }
+            mod tests {
+                metric! { in CSV.sink; IN_A_TEST: GaugeFamily<()> = "in_a_test"; }
+            }
+        "#;
+        let drops = "counter | `reason` (`malformed`\\|`too_long`) | Drops, by `a\\|b`. |\n";
+        let depth = "gauge | `topic`, `shard`, `zone` | Depth. |\n";
+        let row = |scope: &str, name: &str, rest: &str| {
+            let row = format!("| `spate_{scope}_{name}` | {rest}");
+            (scope.to_owned(), row)
+        };
+        assert_eq!(
+            scoped_rows(source).expect("renders"),
+            [
+                row("csv_deser", "drops_total", drops),
+                row("csv_deser", "depth", depth),
+                row("tsv_feed", "drops_total", drops),
+                row("tsv_feed", "depth", depth),
+                row("csv_deser", "time_seconds", "histogram |  | Time. |\n"),
+            ]
+        );
+    }
+
+    /// Pins each refusal of a scoped metric.
+    #[test]
+    fn a_scoped_metric_the_site_cannot_show_is_refused() {
+        let extend = "is not read; extend xtask/src/commands/metric_docs.rs";
+        let ty = "const T: &str = \"t\";";
+        let metric =
+            |family: &str| format!("{ty} metric! {{ in T.sink; /// One.\nA: {family} = \"a\"; }}");
+        for (source, why) in [
+            (
+                "metric! { in T.sink; /// One.\nA: GaugeFamily<()> = \"a\"; }".to_owned(),
+                format!("no text constant `T` in its crate or in {SOURCE}"),
+            ),
+            (
+                format!("const T: &str = \"other\"; {}", metric("GaugeFamily<()>")),
+                "`T` has two meanings in its crate".to_owned(),
+            ),
+            (
+                format!("{ty} metric! {{ in T.sink; A: GaugeFamily<()> = \"a\"; }}"),
+                "A: has no doc comment, which the site shows as its description".to_owned(),
+            ),
+            (
+                format!(
+                    "{ty} metric! {{ in T.sink; /// [One](https://example.com).\n\
+                     A: GaugeFamily<()> = \"a\"; }}"
+                ),
+                "A: holds a link, which `/metrics` would show as Markdown".to_owned(),
+            ),
+            (
+                metric("SetFamily<()>"),
+                format!("A: the family type `SetFamily` {extend}"),
+            ),
+            (
+                metric("GaugeFamily"),
+                format!("A: a family with no label type {extend}"),
+            ),
+            (
+                metric("&GaugeFamily<()>"),
+                format!("A: a family type of this form {extend}"),
+            ),
+            (
+                metric("GaugeFamily<Topic>"),
+                format!("A: `Topic` implements no `MetricLabel` in its crate or in {SOURCE}"),
+            ),
+            (
+                format!(
+                    "metric_label! {{ struct Topic: \"a\"; }} metric_label! {{ struct Topic: \"b\"; }} {}",
+                    metric("GaugeFamily<Topic>")
+                ),
+                "A: `Topic` has two meanings in its crate".to_owned(),
+            ),
+        ] {
+            assert_eq!(scoped_rows(&source).expect_err("refused"), why, "{source}");
+        }
+    }
+
+    /// A name that nothing uses can have two meanings, and one that is defined
+    /// twice with one meaning can be used.
+    #[test]
+    fn only_a_used_name_needs_one_meaning() {
+        let source = "
+            const T: &str = \"t\";
+            const T: &str = \"t\";
+            const UNUSED: &str = \"a\";
+            const UNUSED: &str = \"b\";
+            impl Other { fn label(&self) -> String { self.0.clone() } }
+            metric! { in T.sink; /// One.\nA: GaugeFamily<()> = \"a\"; }
+        ";
+        assert_eq!(
+            scoped_rows(source),
+            Ok(vec![(
+                "t_sink".to_owned(),
+                "| `spate_t_sink_a` | gauge |  | One. |\n".to_owned()
             )])
         );
     }
@@ -608,33 +1034,94 @@ mod tests {
         );
         assert_eq!(
             run(root, false).expect_err("refused").message,
-            "a page imports `_metrics/queue.mdx`, and crates/spate-core/src/metrics declares no \
-             `spate_queue_` metric"
+            "a page imports `_metrics/queue.mdx`, and crates/*/src declares no `spate_queue_` \
+             metric"
         );
         put(root, "docs/user/b.mdx", &import("a-b"));
         assert_eq!(
             run(root, false).expect_err("refused").message,
-            "docs/user/b.mdx: imports `_metrics/a-b.mdx`, which is not `<root>.mdx`"
+            "docs/user/b.mdx: imports `_metrics/a-b.mdx`, which is not `<name>.mdx`"
         );
     }
 
-    /// Every declared metric renders and every root has a page, so a
+    /// Two crates can give one label name and one constant name their own
+    /// meanings, and each scope needs a page.
+    #[test]
+    fn each_crate_reads_its_own_names() {
+        let scratch = Scratch::new("metric-docs-crates").expect("creates");
+        let root = scratch.dir();
+        let import = |name: &str| format!("import X from '../_metrics/{name}.mdx';\n");
+        put(root, "crates/spate-core/src/metrics/labels.rs", LABELS);
+        put(root, "crates/README.md", "");
+        put(root, "crates/no-source/Cargo.toml", "");
+        for (name, value) in [("a", "x"), ("b", "y")] {
+            put(
+                root,
+                &format!("crates/spate-{name}/src/config.rs"),
+                &format!("pub(crate) const COMPONENT_TYPE: &str = \"{name}\";"),
+            );
+            put(
+                root,
+                &format!("crates/spate-{name}/src/deep/metrics.rs"),
+                &format!(
+                    "metric_label! {{ enum Reason: L_REASON {{ V = \"{value}\" }} }}\n\
+                     metric! {{ in COMPONENT_TYPE.sink;\n/// One.\n\
+                     M: CounterFamily<Reason> = \"m_total\"; }}"
+                ),
+            );
+        }
+        put(root, "docs/user/a.md", &import("a_sink"));
+        assert_eq!(
+            run(root, false).expect_err("refused").message,
+            "no page under docs/user imports `_metrics/b_sink.mdx`, so the site shows no \
+             `spate_b_sink_` metric"
+        );
+
+        put(root, "docs/user/b.md", &import("b_sink"));
+        run(root, false).expect("generates");
+        for (name, value) in [("a", "x"), ("b", "y")] {
+            assert_eq!(
+                std::fs::read_to_string(root.join(OUT).join(format!("{name}_sink.mdx")))
+                    .expect("reads"),
+                format!(
+                    "{{/* Generated by `cargo xtask metric-docs` from crates/spate-{name}/src. \
+                     Edit the doc comments there. */}}\n\n\
+                     | Metric | Type | Extra labels | Description |\n|---|---|---|---|\n\
+                     | `spate_{name}_sink_m_total` | counter | `reason` (`{value}`) | One. |\n"
+                )
+            );
+        }
+
+        put(
+            root,
+            "crates/spate-a/src/deep/metrics.rs",
+            "metric! { in COMPONENT_TYPE.sink;\nM: GaugeFamily<()> = \"m\"; }",
+        );
+        assert_eq!(
+            run(root, false).expect_err("refused").message,
+            "crates/spate-a/src/deep/metrics.rs: M: has no doc comment, which the site shows as \
+             its description"
+        );
+    }
+
+    /// Every declared metric renders and every table has a page, so a
     /// description the site build would refuse fails here first.
     #[test]
-    fn the_committed_declarations_render_and_a_page_imports_each_root() {
+    fn the_committed_declarations_render_and_a_page_imports_each_table() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .expect("xtask/ sits in the repository");
         let tables = tables(root).expect("every metric renders");
-        let roots: Vec<&str> = tables.keys().map(String::as_str).collect();
+        let names: Vec<&str> = tables.keys().map(String::as_str).collect();
         assert_eq!(
-            roots,
+            names,
             [
                 "backpressure",
                 "checkpoint",
                 "deser",
                 "e2e",
                 "feed",
+                "json_deser",
                 "operator",
                 "pipeline",
                 "queue",

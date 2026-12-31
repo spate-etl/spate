@@ -418,12 +418,15 @@ Never mix the two forms for one struct.
 
 **Why:** a table written by hand repeats the struct, and one of the two copies goes stale.
 
-### Render the framework metric tables from their declarations
+### Render a metric table from its declarations
 
-`metric_families!` in [`names.rs`](repo:crates/spate-core/src/metrics/names.rs) declares each framework metric once, with its name, labels and description.
-The rustdoc of the name, the `HELP` text on `/metrics` and the row on [the metrics reference](../user/07-reference/metrics.md) come from that declaration.
+A declaration holds the name, the labels and the description of a metric.
+The rustdoc, the `HELP` text on `/metrics` and the row on the site come from it.
 
-The reference imports one table for each root, such as `sink` for the `spate_sink_*` metrics:
+- `metric_families!` in [`names.rs`](repo:crates/spate-core/src/metrics/names.rs) declares each framework metric.
+  [The metrics reference](../user/07-reference/metrics.md) imports one table for each root, such as `sink` for the `spate_sink_*` metrics.
+- `metric!` declares the metrics of a connector in its own crate.
+  The page of the connector imports one table for each scope, such as `json_deser` for the `spate_json_deser_*` metrics.
 
 ```markdown
 import SinkMetrics from '../../_metrics/sink.mdx';
@@ -433,14 +436,14 @@ import SinkMetrics from '../../_metrics/sink.mdx';
 
 The command `cargo xtask metric-docs` writes the files, which git ignores.
 The site build runs the command first.
-The command fails if no page imports a root that `names.rs` declares.
+The command fails if no page imports a root or a scope that a crate declares.
 
-- To change a description, edit the doc comment in `names.rs`, by [the rules for its rustdoc](08-code-and-comments.md#write-the-rustdoc-of-a-rendered-config-field-for-the-user).
-- To change the values of a label, edit the `label` method of its type.
+- To change a description, edit the doc comment of the declaration, by [the rules for its rustdoc](08-code-and-comments.md#write-the-rustdoc-of-a-rendered-config-field-for-the-user).
+- To change the values of a label, edit its `metric_label!` declaration, or the `label` method of its type.
 - To explain a metric in more than two sentences, write prose under its table.
+- Declare a metric at the top level of its file, because the command reads no `mod` block.
 
-The metrics of a connector are not declared this way.
-Write their table by hand on the page of the connector.
+Write a table by hand only for a connector that still registers its metrics by name.
 
 **Why:** the description of a metric was written in the rustdoc and in the table, and the two disagreed.
 

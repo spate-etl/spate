@@ -40,6 +40,7 @@ use spate::record::{RawPayload, Record};
 use spate::source::LaneId;
 use spate::task::{ThreadHandle, spawn_thread};
 use spate::telemetry::RateLimit;
+use spate::{metric, metric_label};
 use spate_test::{
     EmitCollector, HANG, TestEncoder, ack_ref, capture_sink, component_config,
     deserialize_until_ready, metric_sum, metric_value, raw_payload, scripted_source,
@@ -224,6 +225,21 @@ fn spawn_loader(table: CurrencyTable, requests: Receiver<()>) -> std::io::Result
     })
 }
 
+metric_label! {
+    /// Why a record was dropped.
+    enum DropReason: L_REASON {
+        Malformed = "malformed",
+        UnknownCurrency = "unknown_currency",
+    }
+}
+
+metric! {
+    in COMPONENT_TYPE.deser;
+
+    /// Payments that `on_error: skip` dropped.
+    RECORDS_DROPPED_TOTAL: CounterFamily<DropReason> = "records_dropped_total";
+}
+
 /// The `spate_kv_payments_deser_records_dropped_total` series, one per
 /// `reason`, resolved once when the chain attaches its metrics.
 #[derive(Debug)]
@@ -234,12 +250,9 @@ struct DropCounters {
 
 impl DropCounters {
     fn new(meter: &Meter) -> Self {
-        let dropped = |reason: &'static str| {
-            meter.counter("records_dropped_total", &[(L_REASON, reason.into())])
-        };
         DropCounters {
-            malformed: dropped("malformed"),
-            unknown_currency: dropped("unknown_currency"),
+            malformed: meter.counter(&RECORDS_DROPPED_TOTAL, DropReason::Malformed),
+            unknown_currency: meter.counter(&RECORDS_DROPPED_TOTAL, DropReason::UnknownCurrency),
         }
     }
 

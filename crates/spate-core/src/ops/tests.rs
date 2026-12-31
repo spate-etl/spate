@@ -2703,6 +2703,11 @@ fn split_one_branch_failure_fails_the_whole_batch() {
 
 // ---- metrics ------------------------------------------------------------------
 
+crate::metric! {
+    /// Chains that attached their metrics.
+    HITS_TOTAL: CounterFamily<()> = "hits_total";
+}
+
 /// Declares `ty` as its component type, records whether `attach_metrics`
 /// carried a `Meter`, and counts one hit on the `Meter` it receives.
 struct TypedDeser {
@@ -2727,7 +2732,7 @@ impl Deserializer<Owned<Vec<u8>>> for TypedDeser {
     fn attach_metrics(&mut self, cx: crate::deser::DeserMetricsCtx) {
         *self.received.lock().expect("unpoisoned") = Some(cx.meter.is_some());
         if let Some(meter) = cx.meter {
-            meter.counter("hits_total", &[]).increment(1);
+            meter.counter(&HITS_TOTAL, ()).increment(1);
         }
     }
 }

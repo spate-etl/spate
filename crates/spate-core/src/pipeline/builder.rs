@@ -278,8 +278,14 @@ impl ChainCtx {
     /// ```no_run
     /// # use spate_core::pipeline::ChainCtx;
     /// # fn wire(ctx: ChainCtx) {
-    /// // Pass the LOCAL name — this registers `spate_custom_enrich_hits_total`.
-    /// let hits = ctx.meter("enrich", "map").counter("enrich_hits_total", &[]);
+    /// spate_core::metric! {
+    ///     /// Records that the enricher matched.
+    ///     ENRICH_HITS_TOTAL: CounterFamily<()> = "enrich_hits_total";
+    /// }
+    ///
+    /// // The declaration holds the LOCAL name, so this registers
+    /// // `spate_custom_enrich_hits_total`.
+    /// let hits = ctx.meter("enrich", "map").counter(&ENRICH_HITS_TOTAL, ());
     /// // ... move `hits` into a `.inspect(move |r| { hits.increment(1); })`
     /// # let _ = hits;
     /// # }
@@ -287,7 +293,7 @@ impl ChainCtx {
     ///
     /// The resulting series carry `pipeline`/`component`/`component_type` like
     /// every framework series and live under the `spate_` umbrella, so they join
-    /// cleanly in a query. You pass local names; the `Meter` adds the
+    /// cleanly in a query. You declare local names; the `Meter` adds the
     /// `spate_custom_` prefix. [The metrics reference] carries the umbrella and
     /// the label set in full.
     ///

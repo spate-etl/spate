@@ -28,11 +28,11 @@ impl CsvDeserMetrics {
     /// Resolve the drop counters from `meter`. Build-time only.
     pub(crate) fn new(meter: &Meter) -> Self {
         CsvDeserMetrics {
-            malformed: meter.counter(
+            malformed: meter.counter_named(
                 RECORDS_DROPPED_TOTAL,
                 &[(L_REASON, REASON_MALFORMED.into())],
             ),
-            header: meter.counter(RECORDS_DROPPED_TOTAL, &[(L_REASON, REASON_HEADER.into())]),
+            header: meter.counter_named(RECORDS_DROPPED_TOTAL, &[(L_REASON, REASON_HEADER.into())]),
         }
     }
 

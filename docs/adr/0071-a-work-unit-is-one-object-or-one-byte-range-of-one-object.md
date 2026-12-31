@@ -116,7 +116,7 @@ in progress counts toward the units it holds (the
 `a_ranged_descriptor_with_an_unsendable_etag_fails`,
 `a_record_without_an_event_name_fails_its_message` and
 `a_message_with_several_records_gives_one_part_each`.
-`crates/spate-object-store/src/source/unit_reader.rs`:
+`crates/spate-object-store/src/source/unit_reader/tests/settling.rs`:
 `a_unit_with_nothing_to_read_is_acknowledged_by_the_sweep`.
 `crates/spate-object-store/tests/feed_driver.rs`:
 `a_message_with_two_records_is_acknowledged_after_both_units` and

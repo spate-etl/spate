@@ -65,7 +65,7 @@ its origin (`explicit`, `derived` or `fallback`) at `INFO` when it opens.
 `crates/spate-object-store/tests/feed_driver.rs`:
 `an_unset_units_held_holds_twice_the_pipeline_threads` and
 `an_explicit_units_held_wins_over_the_thread_count`.
-`crates/spate-object-store/src/source/unit_reader.rs`:
+`crates/spate-object-store/src/source/unit_reader/tests/units_held.rs`:
 `the_reader_holds_at_most_96_units` pins the fallback.
 
 ## Evidence

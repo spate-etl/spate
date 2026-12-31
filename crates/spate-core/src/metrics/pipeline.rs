@@ -296,6 +296,7 @@ fn busy_total(metrics: &tokio::runtime::RuntimeMetrics) -> Duration {
 }
 
 #[cfg(all(test, not(loom)))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::clock::{Clock as _, Stopwatch, SystemClock};

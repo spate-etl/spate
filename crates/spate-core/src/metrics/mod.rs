@@ -403,6 +403,7 @@ pub fn install(settings: &MetricsSettings) -> Result<MetricsHandle, MetricsError
 }
 
 #[cfg(all(test, not(loom)))] // exporter internals (quanta) are loom-aware; not our model
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::error::ErrorClass;

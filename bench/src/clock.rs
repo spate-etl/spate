@@ -92,6 +92,7 @@ pub fn human_rate(per_s: f64) -> String {
 }
 
 #[cfg(all(test, feature = "driver"))]
+#[cfg(test)]
 mod tests {
     use super::{human_bytes, human_ns, human_rate};
 

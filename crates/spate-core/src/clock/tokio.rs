@@ -221,6 +221,7 @@ impl Clock for TestClock {
 }
 
 #[cfg(all(test, not(loom)))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use tokio::task::coop;

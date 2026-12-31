@@ -415,6 +415,7 @@ impl<C: Clock> WatermarkController<C> {
 }
 
 #[cfg(all(test, not(loom)))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::clock::TestClock;
@@ -970,6 +971,7 @@ mod tests {
 }
 
 #[cfg(all(test, loom))]
+#[cfg(test)]
 mod loom_tests {
     use super::InflightBudget;
     use loom::sync::Arc;

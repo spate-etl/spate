@@ -213,6 +213,7 @@ impl DeadLetterSampler {
 }
 
 #[cfg(all(test, not(loom)))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::clock::{Clock as _, SystemClock, TestClock};

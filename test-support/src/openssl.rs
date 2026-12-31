@@ -52,6 +52,7 @@ pub fn assert_openssl_runs_through_exit(name: &str, build: impl FnOnce()) {
 }
 
 #[cfg(all(test, feature = "kafka-tls"))]
+#[cfg(test)]
 mod tests {
     use rdkafka::producer::BaseProducer;
 

@@ -157,6 +157,7 @@ fn xtask_container_image(args: &[&str]) -> String {
 /// The lane directories under `ci/<service>/`. Only directories are listed;
 /// the task runner stays the one parser of the pins.
 #[cfg(all(test, any(feature = "kafka", feature = "s3")))]
+#[cfg(test)]
 fn lane_dirs(service: &str) -> Vec<String> {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../ci")
@@ -178,6 +179,7 @@ fn split_reference(reference: &str) -> (String, String) {
 }
 
 #[cfg(all(test, any(feature = "kafka", feature = "container")))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

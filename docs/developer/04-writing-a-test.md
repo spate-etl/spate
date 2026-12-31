@@ -69,7 +69,21 @@ Packaging drops a dev-dependency that has no version, so the cycle never reaches
 The tests of `spate-test-support` also take `spate-test` as a dev-dependency, for its waits and `HANG`, so this edge closes a second cycle.
 That crate is never published, so its edge keeps the version that `[workspace.dependencies]` gives `spate-test`.
 
-In `spate-core`, gate a test module that uses `spate-test` with `#[cfg(all(test, not(loom)))]`, because the dev-dependency is off under `--cfg loom`.
+In `spate-core`, gate a test module that uses `spate-test` with `not(loom)` as well as `test`, because the dev-dependency is off under `--cfg loom`.
+Write the gate as two attributes:
+
+```rust
+#[cfg(all(test, not(loom)))]
+#[cfg(test)]
+mod tests {
+```
+
+Add the `#[cfg(test)]` line to every module and function that has a `#[cfg(all(test, ...))]` gate, in any crate.
+The other condition can be `not(loom)`, `loom` or a feature.
+Do not add the line to a `#[cfg(any(test, ...))]` gate, because that code also compiles outside a test build.
+
+**Why:** cargo-mutants skips test code only under exactly `#[cfg(test)]`.
+Without that line, it reports mutants of the test helpers in the module and in the files below it.
 
 In a `spate-core` unit test, use only `spate-test` items that neither name nor call a `spate-core` item.
 A unit test links a second copy of `spate-core` through `spate-test`.
@@ -115,16 +129,7 @@ If one file uses a helper, keep the helper in that file.
 If several files use it, keep it in `tests.rs`.
 A large fake can have a file of its own.
 
-If `mod tests` has the `#[cfg(all(test, not(loom)))]` gate, add `#[cfg(test)]` to the same declaration:
-
-```rust
-#[cfg(all(test, not(loom)))]
-#[cfg(test)]
-mod tests;
-```
-
-**Why:** cargo-mutants skips test code only under exactly `#[cfg(test)]`.
-Without that line, it reports mutants of the helpers in `tests.rs` and in the files below it.
+If `mod tests` has a `#[cfg(all(test, ...))]` gate, the `mod tests;` declaration keeps both attributes that [Where a test lives](#where-a-test-lives) gives.
 
 ## Choose the harness
 

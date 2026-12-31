@@ -181,6 +181,7 @@ pub(crate) fn gauge_key(
 }
 
 #[cfg(all(test, not(loom)))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

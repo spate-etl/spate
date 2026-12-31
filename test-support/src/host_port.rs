@@ -47,6 +47,7 @@ fn port(listener: &TcpListener) -> Result<u16, String> {
 ///
 /// Panics when a port maps to host port 0, or two map to the same one.
 #[cfg(all(test, any(feature = "kafka", feature = "elasticmq")))]
+#[cfg(test)]
 pub(crate) fn mapped<I: testcontainers::Image>(
     request: &testcontainers::ContainerRequest<I>,
 ) -> Vec<testcontainers::core::ContainerPort> {

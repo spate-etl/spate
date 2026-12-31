@@ -474,6 +474,7 @@ macro_rules! rate_limited_warn {
 }
 
 #[cfg(all(test, not(loom)))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::clock::SystemClock;

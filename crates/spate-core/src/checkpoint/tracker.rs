@@ -220,6 +220,7 @@ impl PartitionTracker {
 }
 
 #[cfg(all(test, not(loom)))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::time::Duration;
@@ -431,6 +432,7 @@ mod tests {
 }
 
 #[cfg(all(test, not(loom)))]
+#[cfg(test)]
 mod proptests {
     use super::*;
     use proptest::prelude::*;

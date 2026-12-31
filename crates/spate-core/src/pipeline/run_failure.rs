@@ -101,6 +101,7 @@ impl RunFailure {
 }
 
 #[cfg(all(test, not(loom)))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use spate_test::capture_logs;

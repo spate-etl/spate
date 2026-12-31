@@ -1363,6 +1363,7 @@ fn apply_transition(
 }
 
 #[cfg(all(test, not(loom)))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::admin::HealthThresholds;

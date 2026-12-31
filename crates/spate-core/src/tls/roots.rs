@@ -380,6 +380,7 @@ fn no_roots(found: usize, errors: &[String]) -> String {
 }
 
 #[cfg(all(test, not(loom)))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use spate_test::capture_logs;

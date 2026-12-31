@@ -194,6 +194,7 @@ impl<W: ShardWriter> SinkBundle for SinkParts<W> {
 }
 
 #[cfg(all(test, not(loom)))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::sink::NullWriter;

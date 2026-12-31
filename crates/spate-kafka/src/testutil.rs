@@ -22,10 +22,6 @@ pub(crate) mod mock;
 #[path = "../tests/support/raw.rs"]
 pub(crate) mod raw;
 
-#[path = "../tests/support/topics.rs"]
-#[allow(dead_code, reason = "the integration suites use the rest")]
-pub(crate) mod topics;
-
 #[path = "../tests/support/wire.rs"]
 #[allow(dead_code, reason = "the integration suites use the rest")]
 pub(crate) mod wire;

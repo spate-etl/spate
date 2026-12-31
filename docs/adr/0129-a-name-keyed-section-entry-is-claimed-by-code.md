@@ -68,7 +68,7 @@ framework blocks.
 `into_runtime_refuses_an_unused_store`,
 `into_runtime_refuses_an_unclaimed_encoder_on_an_installed_sink` and
 `into_runtime_refuses_an_unclaimed_custom_entry` in
-`crates/spate-core/src/pipeline/builder.rs`.
+`crates/spate-core/src/pipeline/builder/tests/claims.rs`.
 
 ## More information
 

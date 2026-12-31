@@ -99,8 +99,8 @@ queue interaction stays `try_send` plus park. The contract is pinned by tests:
 `split_branches_keep_their_queues_codec` in
 `crates/spate-core/src/ops/tests.rs`;
 `each_sinks_frame_codec_reaches_every_chain` in
-`crates/spate-core/src/pipeline/builder.rs`; `max_bytes_counts_raw_bytes`,
-`settle_releases_what_the_handoff_budgeted` and
+`crates/spate-core/src/pipeline/builder/tests/build.rs`;
+`max_bytes_counts_raw_bytes`, `settle_releases_what_the_handoff_budgeted` and
 `retries_resend_the_sealed_frames_unchanged` in
 `crates/spate-core/src/sink/pool_tests.rs`; and
 `a_capture_sinks_codec_codes_every_captured_frame` in

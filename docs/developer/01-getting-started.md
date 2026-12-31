@@ -52,7 +52,7 @@ These commands need more, and `cargo xtask ci` runs none of them:
 | Command | Needs |
 | --- | --- |
 | `cargo xtask integration-test` | Docker |
-| `cargo xtask docs` | Node, at the version in `.node-version`, and the `website/benchmark` submodule: run `git submodule update --init website/benchmark` |
+| `cargo xtask docs` | Node, at the major version in `.nvmrc`, which `nvm install` reads, and the `website/benchmark` submodule: run `git submodule update --init website/benchmark` |
 | `cargo xtask fuzz`, `cargo xtask miri` | A nightly toolchain; `--nightly <channel>` selects the dated one that `toolchains/nightly/` pins for CI. The fuzz commands also need cargo-fuzz, which `cargo xtask fuzz install` installs. `cargo xtask miri` also needs the `miri` and `rust-src` components: run `rustup component add --toolchain <channel> miri rust-src` |
 | `cargo xtask docsrs` | A nightly toolchain. CI builds on the latest nightly, as docs.rs does, and the command runs on your `nightly` channel by default, so run `rustup update nightly` to match CI |
 | `cargo xtask bench counted` | Linux, valgrind and `gungraun-runner`, at the versions [Run the counted tier](07-performance.md#run-the-counted-tier) gives |

@@ -38,7 +38,7 @@ CI still runs all of them.
 
 A diff runs the full `ci` when it touches a manifest, `Cargo.lock`, or any file under `xtask/`, `bench/`, `fuzz/` or `scripts/`.
 With a few exceptions, any other file outside `crates/` has the same effect.
-The exceptions are Markdown, `docs/`, `website/`, and a few files that reach no Rust job, such as `.gitignore`, `LICENSE`, `.node-version` and the issue templates under `.github/`.
+The exceptions are Markdown, `docs/`, `website/`, and a few files that reach no Rust job, such as `.gitignore`, `LICENSE`, `.nvmrc` and the issue templates under `.github/`.
 If git cannot produce the diff, the full `ci` runs too.
 A change to the root `README.md` selects `spate`, which compiles it as a doctest.
 
@@ -133,6 +133,9 @@ Most Rust jobs install the latest stable, so a new Rust release can fail them on
 The weekly workflow gives notice of that.
 It runs lint, the tests, doctests, rustdoc, the feature matrix, the loom models and the allocation assertions on beta, and files an issue when one fails.
 When you add a gate of that kind to pull requests, add it to the `beta` job in `weekly.yml` too.
+
+The jobs that build the website take their Node major from `.nvmrc`, and the runner image supplies the minor and patch versions.
+A new runner image can therefore fail them when the pull request changes nothing they build.
 
 `Mutants over the diff` runs in a workflow of its own on each pull request.
 It is advisory, and `CI gate` does not wait for it.

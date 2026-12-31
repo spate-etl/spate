@@ -77,7 +77,7 @@ unit's body in memory.
 ### Confirmation
 
 INV-1 states the retention exception. Tests in
-`crates/spate-kafka/src/feed/tests.rs`:
+`crates/spate-kafka/src/feed/tests/cluster/parking.rs`:
 
 - `an_unreadable_attempt_partition_leaves_the_others_reading` shows the other
   attempt partitions keep reading.
@@ -85,6 +85,9 @@ INV-1 states the retention exception. Tests in
   every parked unit returns once, counted as its first delivery.
 - `attempt_writes_stuck_in_an_outage_leave_the_others_reading` shows the resend
   bound at work.
+
+A test in `crates/spate-kafka/src/feed/tests.rs`:
+
 - `a_refetch_job_skips_parked_units_deleted_below_the_log_start` runs on both
   broker lanes and shows the log-start read that decides a skip.
 

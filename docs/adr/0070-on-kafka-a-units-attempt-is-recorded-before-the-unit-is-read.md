@@ -120,7 +120,7 @@ group. It never subscribes, so it never takes part in the feed's rebalances.
 - `a_unit_that_kills_its_worker_at_each_read_reaches_the_dead_letter_topic`,
   in `crates/spate-kafka/tests/feed_kafka.rs`, on a real broker.
 - `an_acknowledged_unit_finishes_only_once_its_tombstone_is_confirmed`, in
-  `crates/spate-kafka/src/feed/tests.rs`.
+  `crates/spate-kafka/src/feed/tests/writes.rs`.
 - `startup_refuses_a_missing_or_uncompacted_attempt_topic`, in
   `crates/spate-kafka/tests/feed_kafka.rs`, on a real broker.
 - `the_attempt_follower_leaves_the_feed_members_assignment_alone`, in

@@ -59,7 +59,9 @@ every copy does, so a retry copy is read back under the same id.
 
 ### Confirmation
 
-`crates/spate-kafka/src/feed/tests.rs`: `a_message_names_a_unit_by_its_key`,
+`crates/spate-kafka/src/feed/tests/receive.rs`:
+`a_message_names_a_unit_by_its_key`.
+`crates/spate-kafka/src/feed/tests/cluster/gate.rs`:
 `a_full_gate_queue_of_keyless_units_pauses_the_partitions` and
 `a_keyless_message_logs_no_dead_letter_warning`.
 `crates/spate-kafka/tests/feed_mock_cluster.rs`:

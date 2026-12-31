@@ -104,9 +104,9 @@ fn imported(root: &Path) -> Result<BTreeSet<String>, Error> {
 /// The label types that a declaration can name.
 #[derive(Default)]
 struct Labels {
-    /// The value of each `L_*` constant.
+    /// The value of each text constant, such as `L_SHARD`.
     keys: BTreeMap<String, String>,
-    /// The `L_*` constant that names each type's key.
+    /// The constant that names each type's key.
     types: BTreeMap<String, String>,
     /// The fixed values of each type that has a `label` method.
     values: BTreeMap<String, Vec<String>>,
@@ -118,7 +118,7 @@ impl Labels {
     fn collect(&mut self, items: &[Item]) -> Result<(), String> {
         for item in items {
             match item {
-                Item::Const(item) if item.ident.to_string().starts_with("L_") => {
+                Item::Const(item) => {
                     if let Expr::Lit(lit) = &*item.expr
                         && let Lit::Str(key) = &lit.lit
                     {

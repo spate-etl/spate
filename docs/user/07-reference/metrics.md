@@ -68,13 +68,13 @@ a metric you deliberately want *outside* the `spate_` namespace. See
   takes a fixed set. A `partition` label can add many series, so it appears only
   when `metrics.per_partition_detail: true` (default `false`). ⚠ marks such a
   label on the page of a connector. `shard` and `replica` are bounded by cluster
-  topology and always on.
-  **`spate_source_lag_records` is the one exception.** Its `partition` label
-  always appears because consumer lag is always published. It is the family's only
-  representation, and a cardinality knob that could delete a golden signal is
-  how a maximally backlogged consumer ends up reporting nothing.
-- `/metrics` carries the description of each framework metric as its `HELP` text.
-  The metrics of a connector have no `HELP` text.
+  topology and always on. **`spate_source_lag_records` is the one exception.**
+  Its `partition` label always appears because consumer lag is always published.
+  It is the family's only representation, and a cardinality knob that could
+  delete a golden signal is how a maximally backlogged consumer ends up
+  reporting nothing.
+- `/metrics` carries the description of each framework metric as its `HELP`
+  text. The metrics of a connector have no `HELP` text.
 - Hot-path discipline: all handles are pre-registered at pipeline build time;
   counters are incremented at **batch** boundaries; per-record duration
   histograms are observed per batch (duration ÷ n reported as batch means),
@@ -281,9 +281,9 @@ where `<idx>` is the stage's position in the chain from 0. `<type>` is its
 
 <OperatorMetrics />
 
-The number of records out differs from the number in when a filter drops records,
-a `flat_map` or a stage of your own emits zero or several, or a split sends one
-record to several branches.
+The number of records out differs from the number in when a filter drops
+records, a `flat_map` or a stage of your own emits zero or several, or a split
+sends one record to several branches.
 
 `reason="unrouted"` counts records that matched no split branch under the policy
 `unmatched: Skip`.
@@ -300,20 +300,20 @@ Queues are labeled by edge: `queue` = `<upstream>-><downstream>` (e.g.
 
 <QueueMetrics />
 
-The senders sample `spate_queue_depth` on each send, and the shard worker samples
-it after each intake pass. While a sealed batch waits for an
+The senders sample `spate_queue_depth` on each send, and the shard worker
+samples it after each intake pass. While a sealed batch waits for an
 `inflight.max_per_shard` slot the worker reads nothing, so the gauge holds the
-last sample of the senders, typically the capacity. A closed queue keeps its last
-reading through the shutdown drain.
+last sample of the senders, typically the capacity. A closed queue keeps its
+last reading through the shutdown drain.
 
 `spate_queue_capacity` is the `queue.max_bytes` of the sink divided by its
 `chunk.target_bytes`, rounded up. It is 8 when `queue.max_bytes` is unset.
 
 A full queue pauses the source at once while a shard waits for an
 `inflight.max_per_shard` slot. Otherwise it pauses the source only after
-rejections have lasted `backpressure.min_pause` with no push or flush completing.
-Each retry of a rejected chunk that finds the queue still full adds to
-`spate_queue_full_events_total`, so one long stall counts many times.
+rejections have lasted `backpressure.min_pause` with no push or flush
+completing. Each retry of a rejected chunk that finds the queue still full adds
+to `spate_queue_full_events_total`, so one long stall counts many times.
 
 ## Backpressure (`spate_backpressure_*`)
 
@@ -322,9 +322,9 @@ Each retry of a rejected chunk that finds the queue still full adds to
 `spate_backpressure_paused_seconds_total` is a gauge because the counter of the
 `metrics` facade takes only integers. `rate()` works on it.
 
-`spate_backpressure_pause_events_total` is high when pauses flap. It is also high
-when a sink at its limit has many write permits, because the source pauses and
-resumes as they free.
+`spate_backpressure_pause_events_total` is high when pauses flap. It is also
+high when a sink at its limit has many write permits, because the source pauses
+and resumes as they free.
 
 `spate_backpressure_inflight_bytes` has one series for each pipeline, under
 `component="runtime"` and `component_type="pipeline"`, because the pipeline has
@@ -342,9 +342,9 @@ series carry its name as the `component` label (a single sink uses
 
 - `spate_sink_batch_rows` counts rows as `batch.max_rows` does, so a reading
   compares directly with that limit.
-- `spate_sink_inflight_batches` can read one above `inflight.max_per_shard` while
-  a batch waits for a slot. It can read higher if a single chunk is larger than
-  `batch.max_bytes`. Use it to see that the shard is at the cap.
+- `spate_sink_inflight_batches` can read one above `inflight.max_per_shard`
+  while a batch waits for a slot. It can read higher if a single chunk is larger
+  than `batch.max_bytes`. Use it to see that the shard is at the cap.
 - `spate_sink_permit_wait_duration_seconds` is observed for every sealed batch
   that starts a write, so a sink with free slots shows waits near zero. A batch
   that the drain deadline drops before it gets a slot is not observed.
@@ -355,8 +355,8 @@ series carry its name as the `component` label (a single sink uses
 
 ### Replica health and readiness
 
-`spate_sink_replica_healthy` follows writes, and the readiness probe does not set
-it. A replica that no write reaches keeps its last value while it fails its
+`spate_sink_replica_healthy` follows writes, and the readiness probe does not
+set it. A replica that no write reaches keeps its last value while it fails its
 probe, and `spate_sink_replica_probe_failing` reads `1` for it.
 
 The readiness probe asks a shard that no write has reached for 30 seconds. A
@@ -373,14 +373,15 @@ start.
   ready while one of its replicas answers.
 
 A half-open replica takes at most `breaker.half_open_probes` probes at a time in
-one probe episode. A failure that an earlier attempt reports ends the episode, so
-a probe that is still in flight can overlap the next one. Size a replica for
+one probe episode. A failure that an earlier attempt reports ends the episode,
+so a probe that is still in flight can overlap the next one. Size a replica for
 that overlap.
 
 `spate_sink_check_failing` comes only from a sink that attaches a check, as `0`
 from the start:
 
-- The [ClickHouse sink](../04-connectors/sinks/clickhouse/distributed-parity.mdx)
+- The
+  [ClickHouse sink](../04-connectors/sinks/clickhouse/distributed-parity.mdx)
   with a `distributed` block.
 - The [Kafka sink](../04-connectors/sinks/kafka/README.mdx#failed-batches) while
   its `misplaced_partition_timeout` check is on. That check asks no broker, so
@@ -485,8 +486,8 @@ partitions. A reading above `checkpoint.max_pending_batches` is a defect.
 
 A source can store the positions of a commit and make them durable later, so
 commits and flushes are counted apart. The final commit of a stop counts as one
-commit. A source with nothing to flush counts `ok`. The process can exit before a
-scrape reads the flush at the end of a run, so read
+commit. A source with nothing to flush counts `ok`. The process can exit before
+a scrape reads the flush at the end of a run, so read
 `ExitReport::final_commit_error` for that one.
 
 A partition counts in `spate_checkpoint_ceiling_pauses_total` once it has stayed
@@ -494,9 +495,9 @@ at the limit for `backpressure.min_pause`. A source can stop fetching some time
 after its lanes are paused.
 
 `spate_checkpoint_watermark_age_seconds` is the first signal to alert on for a
-stuck pipeline. It restarts when the watermark moves. A partition that is revoked
-with batches in flight keeps counting until they settle, so the age can read
-above `0` while `spate_checkpoint_pending_batches` reads `0`.
+stuck pipeline. It restarts when the watermark moves. A partition that is
+revoked with batches in flight keeps counting until they settle, so the age can
+read above `0` while `spate_checkpoint_pending_batches` reads `0`.
 
 Cardinality note: a feed reader mints a checkpoint partition for each lane it
 runs, and a partition id is never reused. Per-partition series under
@@ -530,9 +531,9 @@ checks on a schedule therefore adds up to one interval to
 `spate_feed_publish_duration_seconds`.
 
 `op="renew",error_type="gone"` in `spate_feed_errors_total` counts deliveries
-that the feed took back while the source still read them, as when a lease lapses.
-The unit is read again from its start under a newer delivery, on this instance or
-another.
+that the feed took back while the source still read them, as when a lease
+lapses. The unit is read again from its start under a newer delivery, on this
+instance or another.
 
 Readings of `spate_feed_call_duration_seconds` belong in the lowest bucket.
 
@@ -560,9 +561,9 @@ says so.
 <PipelineMetrics />
 
 `spate_pipeline_io_busy_ratio` is updated every 5 seconds, and covers the time
-since the start while that is shorter than 5 minutes. It reads `0` until the first
-sample and holds its last value during the shutdown drain. It does not count the
-blocking pool.
+since the start while that is shorter than 5 minutes. It reads `0` until the
+first sample and holds its last value during the shutdown drain. It does not
+count the blocking pool.
 
 A worker records its busy time about every 31 polls, so a reading can be off by
 the busy time of 31 polls. Over 5 minutes that is a few percent for polls under

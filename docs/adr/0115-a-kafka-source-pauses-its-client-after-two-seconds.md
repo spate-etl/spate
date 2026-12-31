@@ -86,8 +86,8 @@ ADR-0107 rules out. No evidence showed anyone needs to set the wait.
 (`a_short_pause_keeps_the_prefetch` counts the messages the client receives
 across a pause lifted before the wait, and
 `pause_stops_delivery_and_resume_recovers_gapless` shows a lane fetched just
-short of the wait and not fetched at it). The in-file tests in
-`crates/spate-kafka/src/source.rs` cover the record of each pause.
+short of the wait and not fetched at it). The unit tests in
+`crates/spate-kafka/src/source/tests/pauses.rs` cover the record of each pause.
 `real_broker_a_partition_at_the_ceiling_stops_fetching` in
 `crates/spate-kafka/tests/kafka_broker.rs` checks that a partition at the
 ceiling still stops fetching aborted transactions once the wait has passed.

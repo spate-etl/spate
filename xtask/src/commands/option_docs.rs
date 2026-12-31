@@ -44,7 +44,9 @@ fn tables(root: &Path) -> Result<BTreeMap<String, String>, Error> {
         if page.starts_with(root.join(OUT)) {
             continue;
         }
-        names.extend(imports(&read(&page)?).map_err(|why| at(root, &page, &why))?);
+        names.extend(
+            imports(&read(&page)?, "_options", "Struct").map_err(|why| at(root, &page, &why))?,
+        );
     }
 
     let mut sources = Vec::new();
@@ -73,7 +75,7 @@ fn tables(root: &Path) -> Result<BTreeMap<String, String>, Error> {
 }
 
 /// Writes `tables` under `dir`, then removes every other file there.
-fn write(dir: &Path, tables: &BTreeMap<String, String>) -> Outcome {
+pub(super) fn write(dir: &Path, tables: &BTreeMap<String, String>) -> Outcome {
     let io = |path: &Path, e: std::io::Error| Error::msg(format!("{}: {e}", path.display()));
     std::fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
     let mut kept = BTreeSet::new();
@@ -90,7 +92,7 @@ fn write(dir: &Path, tables: &BTreeMap<String, String>) -> Outcome {
     Ok(())
 }
 
-fn at(root: &Path, file: &Path, why: &str) -> Error {
+pub(super) fn at(root: &Path, file: &Path, why: &str) -> Error {
     let file = file.strip_prefix(root).unwrap_or(file);
     Error::msg(format!("{}: {why}", file.display()))
 }
@@ -108,7 +110,7 @@ fn entries(dir: &Path) -> Result<Vec<PathBuf>, Error> {
 }
 
 /// Every file under `dir` with the extension `ext`, sorted within a directory.
-fn files(dir: &Path, ext: &str) -> Result<Vec<PathBuf>, Error> {
+pub(super) fn files(dir: &Path, ext: &str) -> Result<Vec<PathBuf>, Error> {
     let mut out = Vec::new();
     for path in entries(dir)? {
         if path.is_dir() {
@@ -120,19 +122,20 @@ fn files(dir: &Path, ext: &str) -> Result<Vec<PathBuf>, Error> {
     Ok(out)
 }
 
-/// The struct names that the `import` lines of one page name. The name becomes
-/// a file name, so it has to be a Rust identifier.
-fn imports(page: &str) -> Result<Vec<String>, String> {
+/// The names that the `import` lines of one page take from the generated
+/// directory `dir`. A name becomes a file name, so it has to be a Rust
+/// identifier. `what` says in an error what the file is named after.
+pub(super) fn imports(page: &str, dir: &str, what: &str) -> Result<Vec<String>, String> {
     page.lines()
         .filter(|line| line.starts_with("import "))
-        .filter_map(|line| line.split_once("/_options/"))
+        .filter_map(|line| line.split_once(&format!("/{dir}/")))
         .map(|(_, rest)| {
             let target = rest.split(['\'', '"']).next().unwrap_or(rest);
             target
                 .strip_suffix(".mdx")
                 .filter(|name| syn::parse_str::<syn::Ident>(name).is_ok())
                 .map(str::to_owned)
-                .ok_or_else(|| format!("imports `_options/{target}`, which is not `<Struct>.mdx`"))
+                .ok_or_else(|| format!("imports `{dir}/{target}`, which is not `<{what}>.mdx`"))
         })
         .collect()
 }
@@ -895,7 +898,7 @@ fn serde_args(attrs: &[Attribute]) -> Result<Vec<(String, Option<String>)>, Stri
 }
 
 /// A field's doc comment as one table cell.
-fn description(attrs: &[Attribute]) -> Result<String, String> {
+pub(super) fn description(attrs: &[Attribute]) -> Result<String, String> {
     let mut lines = Vec::new();
     for attr in attrs.iter().filter(|a| a.path().is_ident("doc")) {
         let Meta::NameValue(meta) = &attr.meta else {
@@ -2264,12 +2267,16 @@ mod tests {
                     \x20 import D from '../_options/Indented.mdx';\n\
                     See /_options/Prose.mdx.";
         assert_eq!(
-            imports(page),
+            imports(page, "_options", "Struct"),
             Ok(vec!["Demo".to_owned(), "Other".to_owned()])
         );
         for target in ["../x.mdx", "a/B.mdx", "Demo.md", ".mdx"] {
             assert_eq!(
-                imports(&format!("import A from '../_options/{target}';")),
+                imports(
+                    &format!("import A from '../_options/{target}';"),
+                    "_options",
+                    "Struct"
+                ),
                 Err(format!(
                     "imports `_options/{target}`, which is not `<Struct>.mdx`"
                 ))
@@ -2411,7 +2418,7 @@ mod tests {
                 package["scripts"][script],
                 format!(
                     "node scripts/sync-benchmark-docs.mjs && cargo xtask option-docs && \
-                     docusaurus {script}"
+                     cargo xtask metric-docs && docusaurus {script}"
                 )
             );
         }

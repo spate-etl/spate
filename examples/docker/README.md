@@ -51,8 +51,9 @@ The admin server (`admin.listen`, default `:9090`) serves:
   watermark has stalled behind a failed batch for over 5 minutes while data
   flows. Wire this to `livenessProbe`; a wedged pipeline restarts instead of
   idling.
-- `GET /metrics` — Prometheus exposition (see `docs/user/07-reference/metrics.md` for the
-  taxonomy and alerting starting points). Scrape via PodMonitor or
+- `GET /metrics` — Prometheus exposition (see [the metrics
+  reference](https://spate.kainth.dev/docs/user/reference/metrics) for every
+  metric and alerting starting points). Scrape via PodMonitor or
   annotations.
 
 ```yaml

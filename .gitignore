@@ -40,5 +40,7 @@ website/.benchmarks
 website/.wrangler
 # Option tables that `cargo xtask option-docs` writes from the config structs
 docs/_options/
+# Metric tables that `cargo xtask metric-docs` writes from the metric declarations
+docs/_metrics/
 npm-debug.log*
 yarn-error.log

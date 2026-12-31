@@ -22,7 +22,7 @@ use crate::clock::deadline_after;
 use crate::clock::tokio::{Clock, SharedClock, Sleep, Stopwatch, before};
 use crate::error::ErrorClass;
 use crate::hash::FastMap;
-use crate::metrics::{AttemptOutcome, FlushReason, SinkShardMetrics};
+use crate::metrics::{FlushReason, Outcome, SinkShardMetrics};
 use crate::record::NO_EVENT_TIME_MS;
 use crate::rng::SplitMix64;
 use std::collections::VecDeque;
@@ -751,9 +751,9 @@ impl<W: ShardWriter> ShardWorker<W> {
                 let outcome = writer.write_batch(&endpoints[replica], &batch).await;
                 metrics.write_attempt(
                     if outcome.is_ok() {
-                        AttemptOutcome::Ok
+                        Outcome::Ok
                     } else {
-                        AttemptOutcome::Error
+                        Outcome::Error
                     },
                     attempt_at.elapsed(&*clock),
                 );

@@ -1,11 +1,26 @@
 //! Metric and label name constants, the single source of truth for the
 //! taxonomy documented in [the metrics reference].
 //!
-//! Every framework metric is registered through these constants; nothing
-//! else may hard-code a metric name. Names follow [the naming rules].
+//! Each framework metric is declared once, in `metric_families!`, with its
+//! name, its labels and its description. The description is the rustdoc of the
+//! name, the `HELP` text on `/metrics`, and the row in the metrics reference.
+//! Nothing else may hard-code a metric name. Names follow [the naming rules].
 //!
 //! [the metrics reference]: https://spate.kainth.dev/docs/user/reference/metrics
 //! [the naming rules]: https://spate.kainth.dev/docs/user/extending/instrumenting-connectors#contracts
+
+use super::deser::DeserDropReason;
+use super::family::{Partition, Queue, Replica, Shard, Version, metric_families};
+#[cfg(not(loom))]
+use super::feed::FeedOp;
+use super::labels::Outcome;
+use super::operator::{OperatorDropReason, OperatorErrorType};
+use super::pipeline::PipelineState;
+use super::sink::FlushReason;
+use super::source::{RebalanceEvent, SourceOp};
+use crate::error::ErrorClass;
+#[cfg(not(loom))]
+use crate::feed::FeedErrorKind;
 
 // Standard labels attached to every framework metric.
 
@@ -48,289 +63,261 @@ pub const L_VERSION: &str = "version";
 /// carries the source's (`poll`, `poll_events`).
 pub const L_OP: &str = "op";
 
-// Declares each name as a constant and builds the kind's list from the same entries.
-macro_rules! metric_names {
-    ($(#[$list_doc:meta])* $list:ident { $( $(#[$doc:meta])* $id:ident = $name:literal, )* }) => {
-        $( $(#[$doc])* pub const $id: &str = $name; )*
-        $(#[$list_doc])* pub const $list: &[&str] = &[$($id),*];
-    };
-}
-
-metric_names! {
+metric_families! {
     /// Every counter name (must end in `_total`).
-    COUNTERS {
+    COUNTERS: CounterFamily {
         // Source.
 
-        /// Records emitted by the source (post-poll, pre-deserialization).
-        SOURCE_RECORDS_TOTAL = "spate_source_records_total",
-        /// Payload bytes emitted by the source.
-        SOURCE_BYTES_TOTAL = "spate_source_bytes_total",
-        /// `LanesAssigned` and `LanesRevoked` events the source returned, one
-        /// count each, labeled by [`L_EVENT`].
-        SOURCE_REBALANCES_TOTAL = "spate_source_rebalances_total",
-        /// Errors `SourceLane::poll` and `Source::poll_events` returned, by
-        /// [`L_OP`] and [`L_ERROR_TYPE`].
-        SOURCE_ERRORS_TOTAL = "spate_source_errors_total",
-        /// Drains of live lanes, for a revocation or an assignment that
-        /// replaces them, that reached their deadline.
-        SOURCE_REVOCATION_TIMEOUTS_TOTAL = "spate_source_revocation_timeouts_total",
+        /// Records that the source returned, counted before deserialization.
+        SOURCE_RECORDS_TOTAL() = "spate_source_records_total",
+        /// Payload bytes that the source returned.
+        SOURCE_BYTES_TOTAL() = "spate_source_bytes_total",
+        /// Assignments and revocations that the source reported. Each one
+        /// counts once, however many lanes it carries.
+        SOURCE_REBALANCES_TOTAL(RebalanceEvent) = "spate_source_rebalances_total",
+        /// Errors that the source returned, by the call that returned them and
+        /// by class. A `fatal` error stops the pipeline, and the runtime polls
+        /// again after any other.
+        SOURCE_ERRORS_TOTAL(SourceOp, ErrorClass) = "spate_source_errors_total",
+        /// Drains of live lanes that reached their deadline. Records that were
+        /// not flushed by then replay on the next owner of the partition.
+        SOURCE_REVOCATION_TIMEOUTS_TOTAL() = "spate_source_revocation_timeouts_total",
 
         // Deserializer.
 
-        /// Deserialization outputs plus one `error` per failed payload, by
-        /// [`L_OUTCOME`].
-        DESER_RECORDS_TOTAL = "spate_deser_records_total",
-        /// Payloads dropped by the Skip error policy, by [`L_REASON`].
-        DESER_RECORDS_DROPPED_TOTAL = "spate_deser_records_dropped_total",
-        /// Payload replays awaiting an upstream dependency (e.g. a schema fetch),
-        /// one per `DeserErrorKind::NotReady` answer. Not an error and not
+        /// Records that the deserializer produced, as `ok`, and payloads that
+        /// it failed to read, as `error`.
+        DESER_RECORDS_TOTAL(Outcome) = "spate_deser_records_total",
+        /// Payloads that the `Skip` error policy dropped.
+        DESER_RECORDS_DROPPED_TOTAL(DeserDropReason) = "spate_deser_records_dropped_total",
+        /// Times a payload waited for an upstream dependency, such as a schema
+        /// fetch, and was tried again. A wait is neither an error nor
         /// backpressure.
-        DESER_NOT_READY_REPLAYS_TOTAL = "spate_deser_not_ready_replays_total",
+        DESER_NOT_READY_REPLAYS_TOTAL() = "spate_deser_not_ready_replays_total",
 
         // Operators.
 
-        /// Records entering the operator.
-        OPERATOR_RECORDS_IN_TOTAL = "spate_operator_records_in_total",
-        /// Records emitted downstream by the operator.
-        OPERATOR_RECORDS_OUT_TOTAL = "spate_operator_records_out_total",
-        /// Records intentionally removed, by [`L_REASON`].
-        OPERATOR_RECORDS_DROPPED_TOTAL = "spate_operator_records_dropped_total",
-        /// User-code errors by [`L_ERROR_TYPE`].
-        OPERATOR_ERRORS_TOTAL = "spate_operator_errors_total",
+        /// Records that entered the operator.
+        OPERATOR_RECORDS_IN_TOTAL() = "spate_operator_records_in_total",
+        /// Records that the operator emitted downstream.
+        OPERATOR_RECORDS_OUT_TOTAL() = "spate_operator_records_out_total",
+        /// Records that the operator removed on purpose: a filter removed them,
+        /// the `Skip` error policy dropped them, or they matched no split
+        /// branch.
+        OPERATOR_RECORDS_DROPPED_TOTAL(OperatorDropReason) = "spate_operator_records_dropped_total",
+        /// Operator errors by their effect: `record_level` dropped the record,
+        /// and `fatal` stopped the pipeline.
+        OPERATOR_ERRORS_TOTAL(OperatorErrorType) = "spate_operator_errors_total",
 
         // Queues.
 
-        /// `try_send` rejections, never a block.
-        QUEUE_FULL_EVENTS_TOTAL = "spate_queue_full_events_total",
+        /// Attempts to queue a chunk that found the queue full. A retry that
+        /// finds it still full counts again.
+        QUEUE_FULL_EVENTS_TOTAL(Queue) = "spate_queue_full_events_total",
 
         // Backpressure.
 
-        /// Pause transitions (flapping indicator when high).
-        BACKPRESSURE_PAUSE_EVENTS_TOTAL = "spate_backpressure_pause_events_total",
+        /// Times that backpressure paused the source.
+        BACKPRESSURE_PAUSE_EVENTS_TOTAL() = "spate_backpressure_pause_events_total",
 
         // Sink.
 
-        /// Records durably written (acknowledged flushes only), by [`L_SHARD`].
-        SINK_RECORDS_TOTAL = "spate_sink_records_total",
-        /// Bytes durably written, by [`L_SHARD`].
-        SINK_BYTES_TOTAL = "spate_sink_bytes_total",
-        /// Flushes by trigger, by [`L_SHARD`] and [`L_REASON`].
-        SINK_FLUSHES_TOTAL = "spate_sink_flushes_total",
-        /// Flush attempts beyond the first, by [`L_SHARD`].
-        SINK_RETRIES_TOTAL = "spate_sink_retries_total",
-        /// Write errors, by [`L_SHARD`] and [`L_ERROR_TYPE`].
-        SINK_ERRORS_TOTAL = "spate_sink_errors_total",
-        /// Circuit-breaker open transitions, by [`L_SHARD`] and [`L_REPLICA`].
-        SINK_BREAKER_OPENS_TOTAL = "spate_sink_breaker_opens_total",
-        /// Failed write attempts attributed to a replica, by [`L_SHARD`] and
-        /// [`L_REPLICA`]. Pinpoints which endpoint of a shard is erroring (the
-        /// shard-level [`SINK_ERRORS_TOTAL`] gives the class breakdown).
-        SINK_REPLICA_ERRORS_TOTAL = "spate_sink_replica_errors_total",
-        /// Batches abandoned at the drain deadline (replayed after restart).
-        SINK_ABANDONED_BATCHES_TOTAL = "spate_sink_abandoned_batches_total",
-        /// Shard workers force-aborted for failing to return by the drain deadline,
-        /// by [`L_SHARD`]. Non-zero is a framework bug, not an operating condition.
-        /// The drain still completed and the data still replays, but that shard's
-        /// contribution to the drain report was lost with it.
-        SINK_DRAIN_OVERRUNS_TOTAL = "spate_sink_drain_overruns_total",
+        /// Records that the sink durably wrote.
+        SINK_RECORDS_TOTAL(Shard) = "spate_sink_records_total",
+        /// Bytes that the sink durably wrote, counted before its frame codec.
+        SINK_BYTES_TOTAL(Shard) = "spate_sink_bytes_total",
+        /// Batches that the sink durably wrote, by the limit or event that
+        /// sealed them.
+        SINK_FLUSHES_TOTAL(Shard, FlushReason) = "spate_sink_flushes_total",
+        /// Write attempts beyond the first attempt of a batch.
+        SINK_RETRIES_TOTAL(Shard) = "spate_sink_retries_total",
+        /// Write attempts that failed, by error class.
+        SINK_ERRORS_TOTAL(Shard, ErrorClass) = "spate_sink_errors_total",
+        /// Times that the circuit breaker of the replica opened.
+        SINK_BREAKER_OPENS_TOTAL(Shard, Replica) = "spate_sink_breaker_opens_total",
+        /// Write attempts to the replica that failed.
+        SINK_REPLICA_ERRORS_TOTAL(Shard, Replica) = "spate_sink_replica_errors_total",
+        /// Batches that the sink gave up on, during a run or at the drain
+        /// deadline. Their records replay after a restart.
+        SINK_ABANDONED_BATCHES_TOTAL(Shard) = "spate_sink_abandoned_batches_total",
+        /// Shard workers that did not return by the drain deadline and were
+        /// aborted. A value above 0 is a defect in Spate.
+        SINK_DRAIN_OVERRUNS_TOTAL(Shard) = "spate_sink_drain_overruns_total",
 
         // Checkpointing.
 
-        /// Source commit calls, by [`L_OUTCOME`].
-        CHECKPOINT_COMMITS_TOTAL = "spate_checkpoint_commits_total",
-        /// Source commit flushes, by [`L_OUTCOME`]: one after each revocation
-        /// and one at the end of a run.
-        CHECKPOINT_COMMIT_FLUSHES_TOTAL = "spate_checkpoint_commit_flushes_total",
-        /// Times a partition held at `checkpoint.max_pending_batches` had its
-        /// lanes paused at the source.
-        CHECKPOINT_CEILING_PAUSES_TOTAL = "spate_checkpoint_ceiling_pauses_total",
+        /// Commit calls to the source.
+        CHECKPOINT_COMMITS_TOTAL(Outcome) = "spate_checkpoint_commits_total",
+        /// Flushes of the commits that the source stored: one after each
+        /// revocation and one at the end of a run. After an `error`, the
+        /// records past the last committed position replay.
+        CHECKPOINT_COMMIT_FLUSHES_TOTAL(Outcome) = "spate_checkpoint_commit_flushes_total",
+        /// Times that a partition had its lanes paused because it stayed at
+        /// `checkpoint.max_pending_batches`.
+        CHECKPOINT_CEILING_PAUSES_TOTAL() = "spate_checkpoint_ceiling_pauses_total",
 
         // Feed.
 
-        /// Deliveries the source received from the feed.
-        FEED_UNITS_RECEIVED_TOTAL = "spate_feed_units_received_total",
-        /// Acknowledges the feed accepted.
-        FEED_UNITS_ACKNOWLEDGED_TOTAL = "spate_feed_units_acknowledged_total",
-        /// Fails the feed accepted.
-        FEED_UNITS_FAILED_TOTAL = "spate_feed_units_failed_total",
-        /// Hand-backs the feed accepted.
-        FEED_UNITS_HANDED_BACK_TOTAL = "spate_feed_units_handed_back_total",
-        /// Publishes the feed confirmed it stored.
-        FEED_UNITS_PUBLISHED_TOTAL = "spate_feed_units_published_total",
-        /// Renewals the feed accepted.
-        FEED_RENEWALS_TOTAL = "spate_feed_renewals_total",
-        /// Feed calls answered with an error, and publishes that settled with
-        /// one, by [`L_OP`] and [`L_ERROR_TYPE`].
-        FEED_ERRORS_TOTAL = "spate_feed_errors_total",
+        /// Deliveries that the source received from the feed. A redelivery
+        /// counts again.
+        FEED_UNITS_RECEIVED_TOTAL() = "spate_feed_units_received_total",
+        /// Acknowledges that the feed accepted.
+        FEED_UNITS_ACKNOWLEDGED_TOTAL() = "spate_feed_units_acknowledged_total",
+        /// Fails that the feed accepted. The unit is delivered again or, at the
+        /// delivery cap of the feed, moves to the dead-letter destination.
+        FEED_UNITS_FAILED_TOTAL() = "spate_feed_units_failed_total",
+        /// Hand-backs that the feed accepted.
+        FEED_UNITS_HANDED_BACK_TOTAL() = "spate_feed_units_handed_back_total",
+        /// Publishes that the feed confirmed it stored.
+        FEED_UNITS_PUBLISHED_TOTAL() = "spate_feed_units_published_total",
+        /// Renewals that the feed accepted.
+        FEED_RENEWALS_TOTAL() = "spate_feed_renewals_total",
+        /// Feed calls that returned an error, and publishes that settled with
+        /// one.
+        #[cfg(not(loom))]
+        FEED_ERRORS_TOTAL(FeedOp, FeedErrorKind) = "spate_feed_errors_total",
     }
-}
 
-metric_names! {
     /// Every gauge name.
-    GAUGES {
+    GAUGES: GaugeFamily {
         // Source.
 
-        /// Consumer lag, always labeled by [`L_PARTITION`]. There is no aggregate
-        /// series; aggregate with `sum`/`max` in the query layer. A partition whose
-        /// lag has never been measured is absent rather than `0`.
-        SOURCE_LAG_RECORDS = "spate_source_lag_records",
-        /// Currently assigned lanes (partitions).
-        SOURCE_ACTIVE_LANES = "spate_source_active_lanes",
+        /// Records between the committed position of the partition and the end
+        /// of what the source can read. A partition has no series until its lag
+        /// is measured.
+        SOURCE_LAG_RECORDS(Partition) = "spate_source_lag_records",
+        /// Lanes that this instance is assigned.
+        SOURCE_ACTIVE_LANES() = "spate_source_active_lanes",
 
         // Queues.
 
-        /// Chunks currently queued, by [`L_QUEUE`]. Sampled by the senders after
-        /// each send and by the shard worker after each intake pass; a closed
-        /// queue keeps its last reading.
-        QUEUE_DEPTH = "spate_queue_depth",
-        /// Configured queue bound, by [`L_QUEUE`].
-        QUEUE_CAPACITY = "spate_queue_capacity",
+        /// Chunks in the queue at the last sample.
+        QUEUE_DEPTH(Queue) = "spate_queue_depth",
+        /// Chunks that the queue can hold.
+        QUEUE_CAPACITY(Queue) = "spate_queue_capacity",
 
         // Backpressure.
 
-        /// 1 while the source is paused by the watermark controller.
-        BACKPRESSURE_PAUSED = "spate_backpressure_paused",
-        /// Cumulative paused time in seconds. Monotonically increasing; exported
-        /// as a gauge because the `metrics` counter type is integer-only.
-        BACKPRESSURE_PAUSED_SECONDS_TOTAL = "spate_backpressure_paused_seconds_total",
-        /// Current global in-flight byte budget usage.
-        BACKPRESSURE_INFLIGHT_BYTES = "spate_backpressure_inflight_bytes",
+        /// 1 while backpressure pauses the source, and 0 otherwise.
+        BACKPRESSURE_PAUSED() = "spate_backpressure_paused",
+        /// Seconds that backpressure paused the source, added as each pause
+        /// ends. The value only rises, so query it as a counter.
+        BACKPRESSURE_PAUSED_SECONDS_TOTAL() = "spate_backpressure_paused_seconds_total",
+        /// Bytes of the in-flight budget of the pipeline that are in use.
+        BACKPRESSURE_INFLIGHT_BYTES() = "spate_backpressure_inflight_bytes",
 
         // Sink.
 
-        /// Sealed batches not yet settled, by [`L_SHARD`]: those being written plus
-        /// any sealed batch still queueing for an `inflight.max_per_shard` slot. It
-        /// can therefore read above the cap while a batch waits; compare it to the
-        /// cap for saturation, not for equality.
-        SINK_INFLIGHT_BATCHES = "spate_sink_inflight_batches",
-        /// Current retry backoff step of the shard's longest-sleeping in-flight
-        /// batch, by [`L_SHARD`]; `0` when no write is backing off. The step being
-        /// served, not the time left in it; the value does not count down.
-        SINK_RETRY_BACKOFF_SECONDS = "spate_sink_retry_backoff_seconds",
-        /// 1 = circuit closed, 0 = open, by [`L_SHARD`] and [`L_REPLICA`].
-        SINK_REPLICA_HEALTHY = "spate_sink_replica_healthy",
-        /// 1 = the shard has at least one circuit-closed replica, 0 = none is
-        /// circuit-closed (every replica quarantined or half-open probing), by
-        /// [`L_SHARD`]. At 0, intake stalls and the shard back-pressures the source
-        /// while recovery probes continue. The whole-shard escalation of
-        /// [`SINK_REPLICA_HEALTHY`].
-        SINK_SHARD_HEALTHY = "spate_sink_shard_healthy",
-        /// 1 while the replica fails the readiness probe, by [`L_SHARD`] and
-        /// [`L_REPLICA`]; 0 once it answers, or once a probe round skips its
-        /// shard because writes reach it. [`SINK_REPLICA_HEALTHY`] covers a
-        /// shard that writes. Only a sink with a probe publishes it.
-        SINK_REPLICA_PROBE_FAILING = "spate_sink_replica_probe_failing",
-        /// 1 while the sink's check cannot tell whether the sink can still write
-        /// correctly without a restart, 0 once a round passes. Only a sink that
-        /// attaches a check publishes it.
-        SINK_CHECK_FAILING = "spate_sink_check_failing",
+        /// Sealed batches that are not settled: those being written, and those
+        /// that wait for an `inflight.max_per_shard` slot.
+        SINK_INFLIGHT_BATCHES(Shard) = "spate_sink_inflight_batches",
+        /// Longest retry delay that a batch of the shard is waiting out, or 0
+        /// when no write is backing off. The value is the whole delay and does
+        /// not count down.
+        SINK_RETRY_BACKOFF_SECONDS(Shard) = "spate_sink_retry_backoff_seconds",
+        /// 1 while the circuit breaker of the replica is closed, and 0 while it
+        /// is open or half-open.
+        SINK_REPLICA_HEALTHY(Shard, Replica) = "spate_sink_replica_healthy",
+        /// 1 while at least one replica of the shard has a closed circuit
+        /// breaker. At 0, intake stalls and the shard applies backpressure to
+        /// the source.
+        SINK_SHARD_HEALTHY(Shard) = "spate_sink_shard_healthy",
+        /// 1 while the replica fails the readiness probe of the sink. At 0, the
+        /// replica answered its last probe, or no probe asks it.
+        SINK_REPLICA_PROBE_FAILING(Shard, Replica) = "spate_sink_replica_probe_failing",
+        /// 1 while the check of the sink cannot tell whether the sink needs a
+        /// restart to write correctly, and 0 once a check passes.
+        SINK_CHECK_FAILING() = "spate_sink_check_failing",
 
         // Checkpointing.
 
-        /// Unacknowledged batches tracked. The unlabeled series is the max across
-        /// partitions; one series per tracked partition carries [`L_PARTITION`] when
-        /// `per_partition_detail` is set, so a sum over the bare name adds the max to
-        /// the partitions themselves.
-        CHECKPOINT_PENDING_BATCHES = "spate_checkpoint_pending_batches",
-        /// How long the longest-waiting partition watermark has waited on its
-        /// head batch, pending or failed; it restarts when the watermark moves.
-        /// A partition revoked with batches still in flight keeps counting
-        /// until they resolve. The primary "stuck pipeline" alert signal.
-        CHECKPOINT_WATERMARK_AGE_SECONDS = "spate_checkpoint_watermark_age_seconds",
+        /// Batches that are not acknowledged. The series without a `partition`
+        /// label is the maximum across partitions.
+        CHECKPOINT_PENDING_BATCHES(Option<Partition>) = "spate_checkpoint_pending_batches",
+        /// Longest time that the watermark of a partition has waited on one
+        /// batch, or 0 when nothing is pending. A value that keeps rising means
+        /// that the pipeline is stuck.
+        CHECKPOINT_WATERMARK_AGE_SECONDS() = "spate_checkpoint_watermark_age_seconds",
 
         // Feed.
 
-        /// Deliveries the source holds: received and not yet acknowledged,
-        /// failed, handed back or answered Gone.
-        FEED_HELD_UNITS = "spate_feed_held_units",
-        /// Units in the feed's dead-letter destination at the last reading.
-        /// Absent until the first reading settles.
-        FEED_DEAD_LETTER_UNITS = "spate_feed_dead_letter_units",
-
+        /// Deliveries that the source holds and has not settled.
+        FEED_HELD_UNITS() = "spate_feed_held_units",
+        /// Units in the dead-letter destination of the feed at the last
+        /// reading. The series is absent until the first reading.
+        FEED_DEAD_LETTER_UNITS() = "spate_feed_dead_letter_units",
 
         // Pipeline.
 
-        /// Constant 1; carries build metadata via [`L_VERSION`].
-        PIPELINE_INFO = "spate_pipeline_info",
-        /// 1 for the current state, 0 otherwise, by [`L_STATE`].
-        PIPELINE_STATE = "spate_pipeline_state",
-        /// Pipeline thread count.
-        PIPELINE_THREADS = "spate_pipeline_threads",
-        /// Mean busy fraction of the I/O runtime's async workers over the
-        /// trailing 5 minutes (since start while shorter), 0 to 1.
-        PIPELINE_IO_BUSY_RATIO = "spate_pipeline_io_busy_ratio",
+        /// Always 1. The `version` label carries the build version.
+        PIPELINE_INFO(Version) = "spate_pipeline_info",
+        /// 1 for the current state of the pipeline, and 0 for every other
+        /// state.
+        PIPELINE_STATE(PipelineState) = "spate_pipeline_state",
+        /// Number of pipeline threads.
+        PIPELINE_THREADS() = "spate_pipeline_threads",
+        /// Mean fraction of time that the workers of the I/O runtime were busy
+        /// over the last 5 minutes, from 0 to 1.
+        PIPELINE_IO_BUSY_RATIO() = "spate_pipeline_io_busy_ratio",
     }
-}
 
-metric_names! {
     /// Every histogram name (must carry a unit suffix).
-    HISTOGRAMS {
+    HISTOGRAMS: HistogramFamily {
         // Source.
 
-        /// Time spent inside `poll` per call.
-        SOURCE_POLL_DURATION_SECONDS = "spate_source_poll_duration_seconds",
+        /// Time that one call to `poll` took.
+        SOURCE_POLL_DURATION_SECONDS() = "spate_source_poll_duration_seconds",
 
         // Deserializer.
 
-        /// Deserialization time per source batch.
-        DESER_BATCH_DURATION_SECONDS = "spate_deser_batch_duration_seconds",
+        /// Time that the whole chain took for one source batch, from
+        /// deserialization to the handoff to the sink.
+        DESER_BATCH_DURATION_SECONDS() = "spate_deser_batch_duration_seconds",
 
         // Operators.
 
-        /// Processing time per batch through this operator.
-        OPERATOR_BATCH_DURATION_SECONDS = "spate_operator_batch_duration_seconds",
+        /// Time that the whole chain took for one source batch. Every operator
+        /// of a chain reports the same time.
+        OPERATOR_BATCH_DURATION_SECONDS() = "spate_operator_batch_duration_seconds",
 
         // Sink.
 
-        /// Rows per sealed batch. Counted in rows, as `batch.max_rows` is, so a
-        /// reading compares directly with that limit and the `rows` flush reason.
-        SINK_BATCH_ROWS = "spate_sink_batch_rows",
-        /// Bytes per sealed batch.
-        SINK_BATCH_BYTES = "spate_sink_batch_bytes",
-        /// Seal-to-settle time of one durably written batch, by [`L_SHARD`]: the
-        /// in-flight permit wait, every attempt, every backoff sleep and probe wait,
-        /// and the write that finally succeeded. This is the commit-lag input,
-        /// **not** a measure of how fast the sink is; for that use
-        /// [`SINK_WRITE_DURATION_SECONDS`], and for the queueing component
-        /// [`SINK_PERMIT_WAIT_DURATION_SECONDS`]. Only settled batches are observed.
-        /// An abandoned batch (at the drain deadline or, with no drain in sight, on a
-        /// fatal class, exhausted attempts, a panicking write task or a sink check
-        /// that stopped the sink) is counted by [`SINK_ABANDONED_BATCHES_TOTAL`].
-        SINK_FLUSH_DURATION_SECONDS = "spate_sink_flush_duration_seconds",
-        /// One write attempt, by [`L_SHARD`] and [`L_OUTCOME`] (`ok`, `error`). This
-        /// is the sink system's round-trip, with the framework's own scheduling
-        /// around the call (the permit wait, the retry backoff, the probe wait) left
-        /// out. A connector that sleeps *inside* its write puts that sleep in here.
-        /// Labeled by outcome because a fast fatal reject and a slow timeout are
-        /// both attempts; the error *class* stays on [`SINK_ERRORS_TOTAL`].
-        SINK_WRITE_DURATION_SECONDS = "spate_sink_write_duration_seconds",
-        /// Time a sealed batch waited for one of its shard's `inflight.max_per_shard`
-        /// slots before its first write attempt, by [`L_SHARD`]. This is the
-        /// queueing component of [`SINK_FLUSH_DURATION_SECONDS`]. Observed for every
-        /// sealed batch that starts a write, the healthy near-zero case included; a
-        /// batch the drain deadline drops before it ever gets a permit is not.
-        SINK_PERMIT_WAIT_DURATION_SECONDS = "spate_sink_permit_wait_duration_seconds",
+        /// Rows in each batch that the sink durably wrote.
+        SINK_BATCH_ROWS() = "spate_sink_batch_rows",
+        /// Bytes in each batch that the sink durably wrote, counted before its
+        /// frame codec.
+        SINK_BATCH_BYTES() = "spate_sink_batch_bytes",
+        /// Time from the seal of a batch to its durable write, with every wait
+        /// and retry. `spate_sink_write_duration_seconds` shows how fast the
+        /// sink itself is.
+        SINK_FLUSH_DURATION_SECONDS(Shard) = "spate_sink_flush_duration_seconds",
+        /// Time that one write attempt took, whether it succeeded or failed.
+        SINK_WRITE_DURATION_SECONDS(Shard, Outcome) = "spate_sink_write_duration_seconds",
+        /// Time that a sealed batch waited for an `inflight.max_per_shard` slot
+        /// before its first write attempt.
+        SINK_PERMIT_WAIT_DURATION_SECONDS(Shard) = "spate_sink_permit_wait_duration_seconds",
 
         // Checkpointing.
 
-        /// Commit round-trip time.
-        CHECKPOINT_COMMIT_DURATION_SECONDS = "spate_checkpoint_commit_duration_seconds",
+        /// Time that one commit call to the source took.
+        CHECKPOINT_COMMIT_DURATION_SECONDS() = "spate_checkpoint_commit_duration_seconds",
 
         // Feed.
 
-        /// Time spent inside one feed call, by [`L_OP`]. A feed call never
-        /// waits on I/O, so a reading past a millisecond is a backend that
-        /// blocks the caller.
-        FEED_CALL_DURATION_SECONDS = "spate_feed_call_duration_seconds",
-        /// Time from a publish to the first check that found it settled,
+        /// Time that one feed call took. A feed call never waits on I/O, so a
+        /// slow one means that the backend blocks its caller.
+        #[cfg(not(loom))]
+        FEED_CALL_DURATION_SECONDS(FeedOp) = "spate_feed_call_duration_seconds",
+        /// Time from a publish to the first check that found it settled, with
         /// either outcome.
-        FEED_PUBLISH_DURATION_SECONDS = "spate_feed_publish_duration_seconds",
-
+        FEED_PUBLISH_DURATION_SECONDS() = "spate_feed_publish_duration_seconds",
 
         // End to end.
 
-        /// Source-to-durable-write latency, observed per acknowledged batch.
-        E2E_LATENCY_SECONDS = "spate_e2e_latency_seconds",
+        /// Age of the oldest record in each batch at its durable write.
+        /// `metrics.e2e_basis` sets whether the age counts from ingest or from
+        /// the event time.
+        E2E_LATENCY_SECONDS() = "spate_e2e_latency_seconds",
     }
 }
 

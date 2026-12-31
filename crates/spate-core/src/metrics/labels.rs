@@ -1,26 +1,23 @@
 //! Shared building blocks for the per-stage handle structs: the standard
-//! label set, its typed `Counter`/`Gauge`/`Histogram` constructors, and the
+//! label set, the constructors that register a series under it, and the
 //! dynamic per-partition gauge family.
 //!
-//! The stage constructors (`counter`, `counter1`, ...) are `pub(crate)` so
-//! each stage module (`source`, `sink`, `checkpoint`, ...) resolves its
-//! handles through one code path that always attaches the three standard
-//! labels. The dynamic-arity `register_*` path backing the public
-//! [`Meter`](super::Meter) lives here too (also `pub(crate)`), so
-//! connector- and user-owned metric families inherit the same labels.
+//! Each stage module (`source`, `sink`, `checkpoint`, ...) resolves its
+//! handles through [`ComponentLabels::counter`] and its siblings. They describe
+//! the metric to the recorder and always attach the three standard labels.
+//! The `register_*` methods below them also back the public
+//! [`Meter`](super::Meter), so connector- and user-owned metric families carry
+//! the same labels.
 
-#![expect(
-    clippy::disallowed_macros,
-    reason = "the stage constructors are the sanctioned path to the facade"
-)]
-
+use super::family::{
+    CounterFamily, GaugeFamily, HistogramFamily, LabelSet, MetricLabel, Partition,
+};
 use super::names;
 use crate::error::ErrorClass;
 use crate::hash::FastMap;
 use crate::record::PartitionId;
 use metrics::{
-    Counter, Gauge, Histogram, Key, Label, Level, Metadata, SharedString, counter, gauge,
-    histogram, with_recorder,
+    Counter, Gauge, Histogram, Key, Label, Level, Metadata, SharedString, with_recorder,
 };
 use std::sync::Mutex;
 
@@ -49,132 +46,37 @@ impl ComponentLabels {
         }
     }
 
-    pub(crate) fn counter(&self, name: &'static str) -> Counter {
-        counter!(name,
-            names::L_PIPELINE => self.pipeline.clone(),
-            names::L_COMPONENT => self.component.clone(),
-            names::L_COMPONENT_TYPE => self.component_type.clone(),
-        )
+    /// Describe the counter `family` and resolve its series for `labels`.
+    pub(crate) fn counter<L: LabelSet>(&self, family: &CounterFamily<L>, labels: L) -> Counter {
+        with_recorder(|recorder| {
+            recorder.describe_counter(family.name.into(), None, family.help.into());
+        });
+        self.register_counter(family.name.into(), &label_pairs(labels))
     }
 
-    pub(crate) fn counter1(
+    /// Describe the gauge `family` and resolve its series for `labels`.
+    pub(crate) fn gauge<L: LabelSet>(&self, family: &GaugeFamily<L>, labels: L) -> Gauge {
+        with_recorder(|recorder| {
+            recorder.describe_gauge(family.name.into(), None, family.help.into());
+        });
+        self.register_gauge(family.name.into(), &label_pairs(labels))
+    }
+
+    /// Describe the histogram `family` and resolve its series for `labels`.
+    pub(crate) fn histogram<L: LabelSet>(
         &self,
-        name: &'static str,
-        k: &'static str,
-        v: impl Into<SharedString>,
-    ) -> Counter {
-        counter!(name,
-            names::L_PIPELINE => self.pipeline.clone(),
-            names::L_COMPONENT => self.component.clone(),
-            names::L_COMPONENT_TYPE => self.component_type.clone(),
-            k => v.into(),
-        )
-    }
-
-    pub(crate) fn counter2(
-        &self,
-        name: &'static str,
-        k1: &'static str,
-        v1: impl Into<SharedString>,
-        k2: &'static str,
-        v2: impl Into<SharedString>,
-    ) -> Counter {
-        counter!(name,
-            names::L_PIPELINE => self.pipeline.clone(),
-            names::L_COMPONENT => self.component.clone(),
-            names::L_COMPONENT_TYPE => self.component_type.clone(),
-            k1 => v1.into(),
-            k2 => v2.into(),
-        )
-    }
-
-    pub(crate) fn gauge(&self, name: &'static str) -> Gauge {
-        gauge!(name,
-            names::L_PIPELINE => self.pipeline.clone(),
-            names::L_COMPONENT => self.component.clone(),
-            names::L_COMPONENT_TYPE => self.component_type.clone(),
-        )
-    }
-
-    pub(crate) fn gauge1(
-        &self,
-        name: &'static str,
-        k: &'static str,
-        v: impl Into<SharedString>,
-    ) -> Gauge {
-        gauge!(name,
-            names::L_PIPELINE => self.pipeline.clone(),
-            names::L_COMPONENT => self.component.clone(),
-            names::L_COMPONENT_TYPE => self.component_type.clone(),
-            k => v.into(),
-        )
-    }
-
-    pub(crate) fn gauge2(
-        &self,
-        name: &'static str,
-        k1: &'static str,
-        v1: impl Into<SharedString>,
-        k2: &'static str,
-        v2: impl Into<SharedString>,
-    ) -> Gauge {
-        gauge!(name,
-            names::L_PIPELINE => self.pipeline.clone(),
-            names::L_COMPONENT => self.component.clone(),
-            names::L_COMPONENT_TYPE => self.component_type.clone(),
-            k1 => v1.into(),
-            k2 => v2.into(),
-        )
-    }
-
-    pub(crate) fn histogram(&self, name: &'static str) -> Histogram {
-        histogram!(name,
-            names::L_PIPELINE => self.pipeline.clone(),
-            names::L_COMPONENT => self.component.clone(),
-            names::L_COMPONENT_TYPE => self.component_type.clone(),
-        )
-    }
-
-    pub(crate) fn histogram1(
-        &self,
-        name: &'static str,
-        k: &'static str,
-        v: impl Into<SharedString>,
+        family: &HistogramFamily<L>,
+        labels: L,
     ) -> Histogram {
-        histogram!(name,
-            names::L_PIPELINE => self.pipeline.clone(),
-            names::L_COMPONENT => self.component.clone(),
-            names::L_COMPONENT_TYPE => self.component_type.clone(),
-            k => v.into(),
-        )
-    }
-
-    pub(crate) fn histogram2(
-        &self,
-        name: &'static str,
-        k1: &'static str,
-        v1: impl Into<SharedString>,
-        k2: &'static str,
-        v2: impl Into<SharedString>,
-    ) -> Histogram {
-        histogram!(name,
-            names::L_PIPELINE => self.pipeline.clone(),
-            names::L_COMPONENT => self.component.clone(),
-            names::L_COMPONENT_TYPE => self.component_type.clone(),
-            k1 => v1.into(),
-            k2 => v2.into(),
-        )
+        with_recorder(|recorder| {
+            recorder.describe_histogram(family.name.into(), None, family.help.into());
+        });
+        self.register_histogram(family.name.into(), &label_pairs(labels))
     }
 
     /// Build the metric key for a dynamic-arity family. The three standard
     /// labels come first (so every family joins cleanly against the
     /// framework's series), then the caller's `extra` labels in order.
-    ///
-    /// This mirrors what the `counter!`/`gauge!`/`histogram!` macros lower to
-    /// for runtime label values (`Key::from_parts` over a `Vec<Label>`). The
-    /// stage constructors above use the macro form; [`Meter`](super::Meter)
-    /// needs a runtime-sized slice and a name assembled from its namespace at
-    /// build time.
     fn family_key(&self, name: SharedString, extra: &[(&'static str, SharedString)]) -> Key {
         validate_extra_labels(&name, extra);
         let mut labels = Vec::with_capacity(3 + extra.len());
@@ -191,8 +93,8 @@ impl ComponentLabels {
     }
 
     /// Resolve a counter carrying the three standard labels plus `extra`.
-    /// `name` is the fully-qualified `spate_<namespace>_...` name the
-    /// [`Meter`](super::Meter) assembled. Build-time (cold path) only.
+    /// `name` is the fully-qualified `spate_...` name. Build-time (cold path)
+    /// only.
     pub(crate) fn register_counter(
         &self,
         name: SharedString,
@@ -260,11 +162,16 @@ impl OwnedGauge {
     }
 }
 
-/// Metadata attached to connector- and user-owned metric families. The
-/// framework's own stage metrics register through the `metrics` macros, which
-/// stamp `module_path!()` here; families registered through
-/// [`Meter`](super::Meter) inherit this module's path. The exporters this
-/// framework installs do not surface metadata.
+/// The key and value of each label in `labels`.
+fn label_pairs(labels: impl LabelSet) -> Vec<(&'static str, SharedString)> {
+    let mut pairs = Vec::new();
+    labels.push(&mut pairs);
+    pairs
+}
+
+/// Metadata attached to every metric family, the framework's and those that a
+/// [`Meter`](super::Meter) registers. The exporters this framework installs do
+/// not surface metadata.
 const FAMILY_METADATA: Metadata<'static> =
     Metadata::new(module_path!(), Level::INFO, Some(module_path!()));
 
@@ -420,6 +327,40 @@ impl ErrorClass {
     }
 }
 
+impl MetricLabel for ErrorClass {
+    const KEY: &'static str = names::L_ERROR_TYPE;
+
+    fn value(&self) -> SharedString {
+        self.label().into()
+    }
+}
+
+/// Whether the thing that a series counts or times succeeded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Outcome {
+    /// It succeeded.
+    Ok,
+    /// It failed.
+    Error,
+}
+
+impl Outcome {
+    fn label(self) -> &'static str {
+        match self {
+            Outcome::Ok => "ok",
+            Outcome::Error => "error",
+        }
+    }
+}
+
+impl MetricLabel for Outcome {
+    const KEY: &'static str = names::L_OUTCOME;
+
+    fn value(&self) -> SharedString {
+        self.label().into()
+    }
+}
+
 /// One error family's counters for one value of its other label, by
 /// [`L_ERROR_TYPE`](names::L_ERROR_TYPE).
 #[derive(Debug)]
@@ -430,15 +371,12 @@ pub(crate) struct ErrorClassCounters {
 }
 
 impl ErrorClassCounters {
-    pub(crate) fn new(
+    pub(crate) fn new<L: MetricLabel + Clone>(
         labels: &ComponentLabels,
-        name: &'static str,
-        key: &'static str,
-        value: SharedString,
+        family: &CounterFamily<(L, ErrorClass)>,
+        label: L,
     ) -> Self {
-        let class = |class: ErrorClass| {
-            labels.counter2(name, key, value.clone(), names::L_ERROR_TYPE, class.label())
-        };
+        let class = |class: ErrorClass| labels.counter(family, (label.clone(), class));
         ErrorClassCounters {
             retryable: class(ErrorClass::Retryable),
             record_level: class(ErrorClass::RecordLevel),
@@ -460,16 +398,29 @@ impl ErrorClassCounters {
 /// Registration happens on the control plane (rebalance/commit paths); the hot
 /// path never touches this.
 #[derive(Debug)]
-pub(crate) struct PartitionGauges {
-    pub(crate) name: &'static str,
-    pub(crate) labels: ComponentLabels,
-    pub(crate) gauges: Mutex<FastMap<u32, Gauge>>,
+pub(crate) struct PartitionGauges<L: 'static> {
+    family: &'static GaugeFamily<L>,
+    labels: ComponentLabels,
+    gauges: Mutex<FastMap<u32, Gauge>>,
     /// Whether the owning handle set owns this series (see [`OwnedGauge`]).
     /// A shadow registers nothing here and publishes nothing.
     pub(crate) owned: bool,
 }
 
-impl PartitionGauges {
+impl<L: LabelSet + From<Partition>> PartitionGauges<L> {
+    pub(crate) fn new(
+        family: &'static GaugeFamily<L>,
+        labels: ComponentLabels,
+        owned: bool,
+    ) -> Self {
+        PartitionGauges {
+            family,
+            labels,
+            gauges: Mutex::new(FastMap::default()),
+            owned,
+        }
+    }
+
     pub(crate) fn set(&self, partition: PartitionId, value: f64) {
         if !self.owned {
             return;
@@ -478,8 +429,8 @@ impl PartitionGauges {
         gauges
             .entry(partition.0)
             .or_insert_with(|| {
-                self.labels
-                    .gauge1(self.name, names::L_PARTITION, partition.0.to_string())
+                let label = Partition::new(partition.0.to_string());
+                self.labels.gauge(self.family, label.into())
             })
             .set(value);
     }

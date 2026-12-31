@@ -1,13 +1,12 @@
 //! Checkpointer handles (`spate_checkpoint_*`).
 
 use super::MetricsError;
-use super::labels::{ComponentLabels, OwnedGauge, PartitionGauges};
-use super::names;
+use super::family::Partition;
+use super::labels::{ComponentLabels, Outcome, OwnedGauge, PartitionGauges};
+use super::names::families;
 use super::ownership::{SeriesClaim, series_key};
-use crate::hash::FastMap;
 use crate::record::PartitionId;
 use metrics::{Counter, Histogram};
-use std::sync::Mutex;
 use std::time::Duration;
 
 /// Checkpointer handles (`spate_checkpoint_*`).
@@ -21,7 +20,7 @@ pub struct CheckpointMetrics {
     commit_duration: Histogram,
     ceiling_pauses: Counter,
     watermark_age: OwnedGauge,
-    partition_pending: Option<PartitionGauges>,
+    partition_pending: Option<PartitionGauges<Option<Partition>>>,
     _claim: Option<SeriesClaim>,
 }
 
@@ -60,35 +59,27 @@ impl CheckpointMetrics {
         claim: Option<SeriesClaim>,
     ) -> Self {
         let owned = claim.is_some();
+        let commits =
+            |outcome: Outcome| labels.counter(&families::CHECKPOINT_COMMITS_TOTAL, outcome);
+        let commit_flushes =
+            |outcome: Outcome| labels.counter(&families::CHECKPOINT_COMMIT_FLUSHES_TOTAL, outcome);
         CheckpointMetrics {
-            pending_max: OwnedGauge::new(labels.gauge(names::CHECKPOINT_PENDING_BATCHES), owned),
-            commits_ok: labels.counter1(names::CHECKPOINT_COMMITS_TOTAL, names::L_OUTCOME, "ok"),
-            commits_err: labels.counter1(
-                names::CHECKPOINT_COMMITS_TOTAL,
-                names::L_OUTCOME,
-                "error",
+            pending_max: OwnedGauge::new(
+                labels.gauge(&families::CHECKPOINT_PENDING_BATCHES, None),
+                owned,
             ),
-            commit_flushes_ok: labels.counter1(
-                names::CHECKPOINT_COMMIT_FLUSHES_TOTAL,
-                names::L_OUTCOME,
-                "ok",
-            ),
-            commit_flushes_err: labels.counter1(
-                names::CHECKPOINT_COMMIT_FLUSHES_TOTAL,
-                names::L_OUTCOME,
-                "error",
-            ),
-            commit_duration: labels.histogram(names::CHECKPOINT_COMMIT_DURATION_SECONDS),
-            ceiling_pauses: labels.counter(names::CHECKPOINT_CEILING_PAUSES_TOTAL),
+            commits_ok: commits(Outcome::Ok),
+            commits_err: commits(Outcome::Error),
+            commit_flushes_ok: commit_flushes(Outcome::Ok),
+            commit_flushes_err: commit_flushes(Outcome::Error),
+            commit_duration: labels.histogram(&families::CHECKPOINT_COMMIT_DURATION_SECONDS, ()),
+            ceiling_pauses: labels.counter(&families::CHECKPOINT_CEILING_PAUSES_TOTAL, ()),
             watermark_age: OwnedGauge::new(
-                labels.gauge(names::CHECKPOINT_WATERMARK_AGE_SECONDS),
+                labels.gauge(&families::CHECKPOINT_WATERMARK_AGE_SECONDS, ()),
                 owned,
             ),
-            partition_pending: per_partition_detail.then(|| PartitionGauges {
-                name: names::CHECKPOINT_PENDING_BATCHES,
-                labels: labels.clone(),
-                gauges: Mutex::new(FastMap::default()),
-                owned,
+            partition_pending: per_partition_detail.then(|| {
+                PartitionGauges::new(&families::CHECKPOINT_PENDING_BATCHES, labels.clone(), owned)
             }),
             _claim: claim,
         }

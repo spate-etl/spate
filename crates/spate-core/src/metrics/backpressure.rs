@@ -2,7 +2,7 @@
 
 use super::MetricsError;
 use super::labels::{ComponentLabels, OwnedGauge};
-use super::names;
+use super::names::families;
 use super::ownership::{SeriesClaim, series_key};
 use metrics::{Counter, Gauge};
 use std::time::Duration;
@@ -45,12 +45,12 @@ impl BackpressureMetrics {
     fn build(labels: &ComponentLabels, claim: Option<SeriesClaim>) -> Self {
         let owned = claim.is_some();
         BackpressureMetrics {
-            paused: OwnedGauge::new(labels.gauge(names::BACKPRESSURE_PAUSED), owned),
+            paused: OwnedGauge::new(labels.gauge(&families::BACKPRESSURE_PAUSED, ()), owned),
             paused_seconds: OwnedGauge::new(
-                labels.gauge(names::BACKPRESSURE_PAUSED_SECONDS_TOTAL),
+                labels.gauge(&families::BACKPRESSURE_PAUSED_SECONDS_TOTAL, ()),
                 owned,
             ),
-            pause_events: labels.counter(names::BACKPRESSURE_PAUSE_EVENTS_TOTAL),
+            pause_events: labels.counter(&families::BACKPRESSURE_PAUSE_EVENTS_TOTAL, ()),
             _claim: claim,
         }
     }
@@ -97,7 +97,7 @@ impl InflightBudgetMetrics {
         // `BackpressureMetrics` claim on the same labels.
         let claim = SeriesClaim::try_claim(series_key("backpressure", labels, "budget"))?;
         Ok(InflightBudgetMetrics {
-            inflight_bytes: labels.gauge(names::BACKPRESSURE_INFLIGHT_BYTES),
+            inflight_bytes: labels.gauge(&families::BACKPRESSURE_INFLIGHT_BYTES, ()),
             _claim: claim,
         })
     }

@@ -1,8 +1,9 @@
 //! Sink-shard handles (`spate_sink_*`), one struct per shard worker, plus the
 //! end-to-end latency histogram observed at the terminal stage.
 
-use super::labels::{ComponentLabels, ErrorClassCounters, OwnedGauge};
-use super::names;
+use super::family::{MetricLabel, Replica, Shard};
+use super::labels::{ComponentLabels, ErrorClassCounters, Outcome, OwnedGauge};
+use super::names::{self, families};
 use super::ownership::{SeriesClaim, series_key};
 use super::queue::QueueMetrics;
 use super::{E2eBasis, MetricsError};
@@ -38,21 +39,12 @@ impl FlushReason {
     }
 }
 
-/// Outcome of one sink write attempt (the `outcome` label on
-/// `spate_sink_write_duration_seconds`).
-///
-/// One family with a label rather than two names, matching `outcome` on the
-/// three counter families that already use it. Both outcomes are the same
-/// measurement (time inside `write_batch`) over the same population
-/// (attempts), so the aggregate is well-defined.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub(crate) enum AttemptOutcome {
-    /// The write was accepted.
-    Ok,
-    /// The write failed; its taxonomy class goes to
-    /// [`SinkShardMetrics::errors`].
-    Error,
+impl MetricLabel for FlushReason {
+    const KEY: &'static str = names::L_REASON;
+
+    fn value(&self) -> SharedString {
+        self.label().into()
+    }
 }
 
 /// Per-replica handles inside one shard.
@@ -159,34 +151,25 @@ impl SinkShardMetrics {
         // Resolved before any handle is written. The initial publishes below
         // are the writes that would clobber a live owner's reading.
         let owned = claim.is_some();
-        let shard: SharedString = shard.to_string().into();
+        let shard = Shard::new(shard.to_string());
         let replicas = replicas
             .iter()
             .map(|replica| {
                 let m = ReplicaMetrics {
                     healthy: OwnedGauge::new(
-                        labels.gauge2(
-                            names::SINK_REPLICA_HEALTHY,
-                            names::L_SHARD,
-                            shard.clone(),
-                            names::L_REPLICA,
-                            replica.clone(),
+                        labels.gauge(
+                            &families::SINK_REPLICA_HEALTHY,
+                            (shard.clone(), Replica::new(replica.clone())),
                         ),
                         owned,
                     ),
-                    breaker_opens: labels.counter2(
-                        names::SINK_BREAKER_OPENS_TOTAL,
-                        names::L_SHARD,
-                        shard.clone(),
-                        names::L_REPLICA,
-                        replica.clone(),
+                    breaker_opens: labels.counter(
+                        &families::SINK_BREAKER_OPENS_TOTAL,
+                        (shard.clone(), Replica::new(replica.clone())),
                     ),
-                    errors: labels.counter2(
-                        names::SINK_REPLICA_ERRORS_TOTAL,
-                        names::L_SHARD,
-                        shard.clone(),
-                        names::L_REPLICA,
-                        replica.clone(),
+                    errors: labels.counter(
+                        &families::SINK_REPLICA_ERRORS_TOTAL,
+                        (shard.clone(), Replica::new(replica.clone())),
                     ),
                 };
                 m.healthy.set(1.0);
@@ -194,7 +177,7 @@ impl SinkShardMetrics {
             })
             .collect();
         let shard_healthy = OwnedGauge::new(
-            labels.gauge1(names::SINK_SHARD_HEALTHY, names::L_SHARD, shard.clone()),
+            labels.gauge(&families::SINK_SHARD_HEALTHY, shard.clone()),
             owned,
         );
         shard_healthy.set(1.0);
@@ -204,92 +187,45 @@ impl SinkShardMetrics {
         // absence carries information; see the "Absent, zero, and stale"
         // section of `docs/user/07-reference/metrics.md`.)
         let retry_backoff = OwnedGauge::new(
-            labels.gauge1(
-                names::SINK_RETRY_BACKOFF_SECONDS,
-                names::L_SHARD,
-                shard.clone(),
-            ),
+            labels.gauge(&families::SINK_RETRY_BACKOFF_SECONDS, shard.clone()),
             owned,
         );
         retry_backoff.set(0.0);
+        let flushes = |reason: FlushReason| {
+            labels.counter(&families::SINK_FLUSHES_TOTAL, (shard.clone(), reason))
+        };
+        let writes = |outcome: Outcome| {
+            labels.histogram(
+                &families::SINK_WRITE_DURATION_SECONDS,
+                (shard.clone(), outcome),
+            )
+        };
         SinkShardMetrics {
-            records: labels.counter1(names::SINK_RECORDS_TOTAL, names::L_SHARD, shard.clone()),
-            bytes: labels.counter1(names::SINK_BYTES_TOTAL, names::L_SHARD, shard.clone()),
-            batch_rows: labels.histogram(names::SINK_BATCH_ROWS),
-            batch_bytes: labels.histogram(names::SINK_BATCH_BYTES),
-            flush_rows: labels.counter2(
-                names::SINK_FLUSHES_TOTAL,
-                names::L_SHARD,
-                shard.clone(),
-                names::L_REASON,
-                FlushReason::Rows.label(),
-            ),
-            flush_bytes: labels.counter2(
-                names::SINK_FLUSHES_TOTAL,
-                names::L_SHARD,
-                shard.clone(),
-                names::L_REASON,
-                FlushReason::Bytes.label(),
-            ),
-            flush_linger: labels.counter2(
-                names::SINK_FLUSHES_TOTAL,
-                names::L_SHARD,
-                shard.clone(),
-                names::L_REASON,
-                FlushReason::Linger.label(),
-            ),
-            flush_drain: labels.counter2(
-                names::SINK_FLUSHES_TOTAL,
-                names::L_SHARD,
-                shard.clone(),
-                names::L_REASON,
-                FlushReason::Drain.label(),
-            ),
-            flush_duration: labels.histogram1(
-                names::SINK_FLUSH_DURATION_SECONDS,
-                names::L_SHARD,
-                shard.clone(),
-            ),
-            write_ok: labels.histogram2(
-                names::SINK_WRITE_DURATION_SECONDS,
-                names::L_SHARD,
-                shard.clone(),
-                names::L_OUTCOME,
-                "ok",
-            ),
-            write_err: labels.histogram2(
-                names::SINK_WRITE_DURATION_SECONDS,
-                names::L_SHARD,
-                shard.clone(),
-                names::L_OUTCOME,
-                "error",
-            ),
-            permit_wait: labels.histogram1(
-                names::SINK_PERMIT_WAIT_DURATION_SECONDS,
-                names::L_SHARD,
-                shard.clone(),
-            ),
-            retries: labels.counter1(names::SINK_RETRIES_TOTAL, names::L_SHARD, shard.clone()),
+            records: labels.counter(&families::SINK_RECORDS_TOTAL, shard.clone()),
+            bytes: labels.counter(&families::SINK_BYTES_TOTAL, shard.clone()),
+            batch_rows: labels.histogram(&families::SINK_BATCH_ROWS, ()),
+            batch_bytes: labels.histogram(&families::SINK_BATCH_BYTES, ()),
+            flush_rows: flushes(FlushReason::Rows),
+            flush_bytes: flushes(FlushReason::Bytes),
+            flush_linger: flushes(FlushReason::Linger),
+            flush_drain: flushes(FlushReason::Drain),
+            flush_duration: labels.histogram(&families::SINK_FLUSH_DURATION_SECONDS, shard.clone()),
+            write_ok: writes(Outcome::Ok),
+            write_err: writes(Outcome::Error),
+            permit_wait: labels
+                .histogram(&families::SINK_PERMIT_WAIT_DURATION_SECONDS, shard.clone()),
+            retries: labels.counter(&families::SINK_RETRIES_TOTAL, shard.clone()),
             retry_backoff,
             backoff_steps: Mutex::new(FastMap::default()),
-            errors: ErrorClassCounters::new(
-                labels,
-                names::SINK_ERRORS_TOTAL,
-                names::L_SHARD,
-                shard.clone(),
-            ),
+            errors: ErrorClassCounters::new(labels, &families::SINK_ERRORS_TOTAL, shard.clone()),
             inflight: OwnedGauge::new(
-                labels.gauge1(names::SINK_INFLIGHT_BATCHES, names::L_SHARD, shard.clone()),
+                labels.gauge(&families::SINK_INFLIGHT_BATCHES, shard.clone()),
                 owned,
             ),
-            abandoned: labels.counter1(
-                names::SINK_ABANDONED_BATCHES_TOTAL,
-                names::L_SHARD,
-                shard.clone(),
-            ),
-            drain_overrun: labels.counter1(names::SINK_DRAIN_OVERRUNS_TOTAL, names::L_SHARD, shard),
+            abandoned: labels.counter(&families::SINK_ABANDONED_BATCHES_TOTAL, shard.clone()),
+            drain_overrun: labels.counter(&families::SINK_DRAIN_OVERRUNS_TOTAL, shard.clone()),
             shard_healthy,
-            e2e: labels.histogram(names::E2E_LATENCY_SECONDS),
+            e2e: labels.histogram(&families::E2E_LATENCY_SECONDS, ()),
             e2e_basis,
             replicas,
             queue: None,
@@ -381,10 +317,10 @@ impl SinkShardMetrics {
     /// observed as usual, so an abandoned batch can leave `error`
     /// observations here with no matching flush.
     #[inline]
-    pub(crate) fn write_attempt(&self, outcome: AttemptOutcome, d: Duration) {
+    pub(crate) fn write_attempt(&self, outcome: Outcome, d: Duration) {
         let h = match outcome {
-            AttemptOutcome::Ok => &self.write_ok,
-            AttemptOutcome::Error => &self.write_err,
+            Outcome::Ok => &self.write_ok,
+            Outcome::Error => &self.write_err,
         };
         h.record(d.as_secs_f64());
     }
@@ -578,7 +514,7 @@ impl SinkCheckMetrics {
     /// the series.
     pub(crate) fn try_new(labels: &ComponentLabels) -> Result<Self, MetricsError> {
         let claim = SeriesClaim::try_claim(series_key("sink", labels, "check"))?;
-        let failing = labels.gauge(names::SINK_CHECK_FAILING);
+        let failing = labels.gauge(&families::SINK_CHECK_FAILING, ());
         failing.set(0.0);
         Ok(SinkCheckMetrics {
             failing,
@@ -619,16 +555,13 @@ impl SinkProbeMetrics {
             .iter()
             .enumerate()
             .map(|(shard, replicas)| {
-                let shard = SharedString::from(shard.to_string());
+                let shard = Shard::new(shard.to_string());
                 replicas
                     .iter()
                     .map(|replica| {
-                        let failing = labels.gauge2(
-                            names::SINK_REPLICA_PROBE_FAILING,
-                            names::L_SHARD,
-                            shard.clone(),
-                            names::L_REPLICA,
-                            replica.clone(),
+                        let failing = labels.gauge(
+                            &families::SINK_REPLICA_PROBE_FAILING,
+                            (shard.clone(), Replica::new(replica.clone())),
                         );
                         failing.set(0.0);
                         (replica.clone(), failing)

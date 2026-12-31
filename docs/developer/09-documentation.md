@@ -418,6 +418,32 @@ When you convert a table, convert all of it, and never mix the two forms for one
 
 **Why:** a table written by hand repeats the struct, and one of the two copies goes stale.
 
+### Render the framework metric tables from their declarations
+
+`metric_families!` in [`names.rs`](repo:crates/spate-core/src/metrics/names.rs) declares each framework metric once, with its name, labels and description.
+The rustdoc of the name, the `HELP` text on `/metrics` and the row on [the metrics reference](../user/07-reference/metrics.md) come from that declaration.
+
+The reference imports one table for each root, such as `sink` for the `spate_sink_*` metrics:
+
+```markdown
+import SinkMetrics from '../../_metrics/sink.mdx';
+
+<SinkMetrics />
+```
+
+The command `cargo xtask metric-docs` writes the files, which git ignores.
+The site build runs the command first.
+The command fails if no page imports a root that `names.rs` declares.
+
+- To change a description, edit the doc comment in `names.rs`, by [the rules for its rustdoc](08-code-and-comments.md#write-the-rustdoc-of-a-rendered-config-field-for-the-user).
+- To change the values of a label, edit the `label` method of its type.
+- To explain a metric in more than two sentences, write prose under its table.
+
+The metrics of a connector are not declared this way.
+Write their table by hand on the page of the connector.
+
+**Why:** the description of a metric was written in the rustdoc and in the table, and the two disagreed.
+
 ## Add a code example
 
 A snippet is the part of a page a reader pastes, so it is the part where an error costs most.

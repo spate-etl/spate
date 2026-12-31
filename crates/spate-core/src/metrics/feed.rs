@@ -7,11 +7,12 @@
 //! `component_type`.
 
 use super::MetricsError;
+use super::family::MetricLabel;
 use super::labels::ComponentLabels;
-use super::names;
+use super::names::{self, families};
 use super::ownership::{SeriesClaim, series_key};
 use crate::feed::{FeedError, FeedErrorKind};
-use metrics::{Counter, Gauge, Histogram};
+use metrics::{Counter, Gauge, Histogram, SharedString};
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -73,15 +74,39 @@ impl FeedOp {
     }
 }
 
-/// The `error_type` label values, in the order [`kind_index`] numbers them.
-const ERROR_TYPES: [&str; 4] = ["gone", "refused", "retryable", "fatal"];
+impl MetricLabel for FeedOp {
+    const KEY: &'static str = names::L_OP;
 
-fn kind_index(kind: FeedErrorKind) -> usize {
-    match kind {
-        FeedErrorKind::Gone => 0,
-        FeedErrorKind::Refused => 1,
-        FeedErrorKind::Retryable => 2,
-        FeedErrorKind::Fatal => 3,
+    fn value(&self) -> SharedString {
+        self.label().into()
+    }
+}
+
+impl FeedErrorKind {
+    /// Every kind, in discriminant order, so `kind as usize` indexes a table
+    /// built from it.
+    const ALL: [FeedErrorKind; 4] = [
+        FeedErrorKind::Gone,
+        FeedErrorKind::Refused,
+        FeedErrorKind::Retryable,
+        FeedErrorKind::Fatal,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            FeedErrorKind::Gone => "gone",
+            FeedErrorKind::Refused => "refused",
+            FeedErrorKind::Retryable => "retryable",
+            FeedErrorKind::Fatal => "fatal",
+        }
+    }
+}
+
+impl MetricLabel for FeedErrorKind {
+    const KEY: &'static str = names::L_ERROR_TYPE;
+
+    fn value(&self) -> SharedString {
+        self.label().into()
     }
 }
 
@@ -95,7 +120,7 @@ pub(crate) struct FeedMetrics {
     handed_back: Counter,
     published: Counter,
     renewals: Counter,
-    errors: [[Counter; ERROR_TYPES.len()]; FeedOp::ALL.len()],
+    errors: [[Counter; FeedErrorKind::ALL.len()]; FeedOp::ALL.len()],
     call_duration: [Histogram; FeedOp::ALL.len()],
     publish_duration: Histogram,
     held_units: Gauge,
@@ -114,31 +139,23 @@ impl FeedMetrics {
     /// [`MetricsError::DuplicateSeries`] on a collision.
     pub(crate) fn try_new(labels: &ComponentLabels) -> Result<Self, MetricsError> {
         let claim = SeriesClaim::try_claim(series_key("feed", labels, ""))?;
-        let held_units = labels.gauge(names::FEED_HELD_UNITS);
+        let held_units = labels.gauge(&families::FEED_HELD_UNITS, ());
         held_units.set(0.0);
         Ok(FeedMetrics {
             labels: labels.clone(),
-            received: labels.counter(names::FEED_UNITS_RECEIVED_TOTAL),
-            acknowledged: labels.counter(names::FEED_UNITS_ACKNOWLEDGED_TOTAL),
-            failed: labels.counter(names::FEED_UNITS_FAILED_TOTAL),
-            handed_back: labels.counter(names::FEED_UNITS_HANDED_BACK_TOTAL),
-            published: labels.counter(names::FEED_UNITS_PUBLISHED_TOTAL),
-            renewals: labels.counter(names::FEED_RENEWALS_TOTAL),
+            received: labels.counter(&families::FEED_UNITS_RECEIVED_TOTAL, ()),
+            acknowledged: labels.counter(&families::FEED_UNITS_ACKNOWLEDGED_TOTAL, ()),
+            failed: labels.counter(&families::FEED_UNITS_FAILED_TOTAL, ()),
+            handed_back: labels.counter(&families::FEED_UNITS_HANDED_BACK_TOTAL, ()),
+            published: labels.counter(&families::FEED_UNITS_PUBLISHED_TOTAL, ()),
+            renewals: labels.counter(&families::FEED_RENEWALS_TOTAL, ()),
             errors: FeedOp::ALL.map(|op| {
-                ERROR_TYPES.map(|error_type| {
-                    labels.counter2(
-                        names::FEED_ERRORS_TOTAL,
-                        names::L_OP,
-                        op.label(),
-                        names::L_ERROR_TYPE,
-                        error_type,
-                    )
-                })
+                FeedErrorKind::ALL
+                    .map(|kind| labels.counter(&families::FEED_ERRORS_TOTAL, (op, kind)))
             }),
-            call_duration: FeedOp::ALL.map(|op| {
-                labels.histogram1(names::FEED_CALL_DURATION_SECONDS, names::L_OP, op.label())
-            }),
-            publish_duration: labels.histogram(names::FEED_PUBLISH_DURATION_SECONDS),
+            call_duration: FeedOp::ALL
+                .map(|op| labels.histogram(&families::FEED_CALL_DURATION_SECONDS, op)),
+            publish_duration: labels.histogram(&families::FEED_PUBLISH_DURATION_SECONDS, ()),
             held_units,
             dead_letter_units: OnceLock::new(),
             _claim: claim,
@@ -157,7 +174,7 @@ impl FeedMetrics {
 
     pub(crate) fn set_dead_letters(&self, units: u64) {
         self.dead_letter_units
-            .get_or_init(|| self.labels.gauge(names::FEED_DEAD_LETTER_UNITS))
+            .get_or_init(|| self.labels.gauge(&families::FEED_DEAD_LETTER_UNITS, ()))
             .set(units as f64);
     }
 
@@ -178,7 +195,7 @@ impl FeedMetrics {
     }
 
     pub(crate) fn error(&self, op: FeedOp, kind: FeedErrorKind) {
-        self.errors[op as usize][kind_index(kind)].increment(1);
+        self.errors[op as usize][kind as usize].increment(1);
     }
 
     pub(crate) fn call(&self, op: FeedOp, elapsed: Duration) {
@@ -205,6 +222,14 @@ mod tests {
     fn every_feed_op_sits_at_its_discriminant() {
         for (i, op) in FeedOp::ALL.into_iter().enumerate() {
             assert_eq!(op as usize, i, "{op:?}");
+        }
+    }
+
+    /// Pins the same for the error kinds.
+    #[test]
+    fn every_feed_error_kind_sits_at_its_discriminant() {
+        for (i, kind) in FeedErrorKind::ALL.into_iter().enumerate() {
+            assert_eq!(kind as usize, i, "{kind:?}");
         }
     }
 

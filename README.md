@@ -213,7 +213,7 @@ The user guide is published at **<https://spate.kainth.dev/>** (source in
   engine is arranged around.
 - [docs/adr/](docs/adr/README.mdx) — one record per architectural decision,
   with the alternatives that were rejected and why.
-- [docs/user/07-reference/metrics.md](docs/user/07-reference/metrics.md) — every metric, its labels, and
+- [The metrics reference](https://spate.kainth.dev/docs/user/reference/metrics) — every metric, its labels, and
   alerting starting points.
 - [examples/docker](examples/docker) — containers and Kubernetes.
 - [examples/lambda-s3](examples/lambda-s3) — AWS Lambda, one SQS batch of S3

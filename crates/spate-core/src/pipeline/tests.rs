@@ -3906,9 +3906,6 @@ fn a_failed_dead_letter_read_warns() {
 
 /// The in-process feed under `key`, passing the metrics context it is handed to
 /// `attach`.
-// Redundant for the compiler. cargo-mutants skips an item under exactly
-// `cfg(test)`, and these tests never call most of the forwarding methods.
-#[cfg(test)]
 fn keyed_feed(
     key: &'static str,
     attach: impl Fn(crate::feed::FeedMetricsCtx) + Send + Sync + 'static,
@@ -5196,10 +5193,6 @@ fn start_stuck_with(
     }
 }
 
-// Redundant for the compiler. cargo-mutants skips an item under exactly
-// `cfg(test)`, and a mutant here only empties or hangs the waits of the tests
-// that call it.
-#[cfg(test)]
 impl StuckRun {
     /// Wait for a thread with no lane to flush on its `Shutdown`. On a frozen
     /// clock no other flush runs, and the drivers' deadline was read before
@@ -6836,10 +6829,6 @@ fn start_holding_acks(
 /// the hint's flush requests, and a test may move the clock.
 // The fake logs the hint as it hands it over, before the controller reads the
 // clock for the window's end. Advancing earlier would move that end.
-//
-// `cfg(test)` is redundant for the compiler. cargo-mutants skips an item under
-// exactly `cfg(test)`, and a mutant here only reopens that race.
-#[cfg(test)]
 fn hint(h: &Harness, partition: PartitionId) {
     let before = h.shared.lock().unwrap().hinted_at;
     h.script
@@ -6863,9 +6852,6 @@ fn last_poll(h: &Harness) -> Duration {
 /// Asserts that a hinted partition is polled at the tightened cadence until
 /// `window` has passed on the pipeline's clock, and at the ordinary cadence
 /// after.
-// Redundant for the compiler. cargo-mutants skips an item under exactly
-// `cfg(test)`, and a mutant here only empties the tests that call it.
-#[cfg(test)]
 fn assert_chase_closes_after(
     window: Duration,
     cfg: PipelineConfig,
@@ -9171,9 +9157,6 @@ impl HeldRun {
     }
 }
 
-// Redundant for the compiler. cargo-mutants skips an item under exactly
-// `cfg(test)`, and a mutant here only reopens the race the wait closes.
-#[cfg(test)]
 impl HeldRun {
     /// Wait until `run` has read the instant its teardown's grace counts from.
     /// It stops the sink probe just before that read, so two reads after the
@@ -9911,9 +9894,6 @@ fn holding(source: FakeSource, hold: Slot) -> (HookedSource, mpsc::Receiver<()>,
     (source, entered, release)
 }
 
-// Redundant for the compiler. cargo-mutants skips an item under exactly
-// `cfg(test)`, and a mutant here only reopens the race the wait closes.
-#[cfg(test)]
 impl HeldRun {
     /// Wait until `run` has handled every report the held controller sent. It
     /// reads the clock at most twice for those, then once on each tick.

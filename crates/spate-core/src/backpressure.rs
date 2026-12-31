@@ -3,11 +3,11 @@
 //!
 //! Invariant (INV-2): source threads never block on sends. The poll loop
 //! pauses its source lanes and *keeps polling* when the in-flight budget
-//! crosses its high watermark, or when a `try_send` is rejected while a shard
+//! reaches its high watermark, or when a `try_send` is rejected while a shard
 //! worker waits for a write permit. A rejection while every worker can take
 //! work pauses only once rejections have lasted `min_pause` with no push
-//! completing. The loop resumes only under hysteresis: usage back below the
-//! low watermark, downstream queues drained, and a minimum pause elapsed. A
+//! completing. The loop resumes only under hysteresis: usage back at or below
+//! the low watermark, downstream queues drained, and a minimum pause elapsed. A
 //! pause a queue rejection raised while a shard worker waited for a permit,
 //! with usage under the high watermark, skips the minimum once no worker
 //! waits, so it cycles with the sink's permits. Every other pause/resume cycle
@@ -34,7 +34,7 @@
 //! let params = BackpressureParams::from_budget(
 //!     256 * 1024 * 1024, // max in-flight bytes
 //!     0.8,               // pause at 80%
-//!     0.5,               // resume below 50%
+//!     0.5,               // resume at or below 50%
 //!     Duration::from_millis(500),
 //! );
 //! let mut controller = WatermarkController::new(params);

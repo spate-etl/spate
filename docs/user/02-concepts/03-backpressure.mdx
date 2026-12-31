@@ -70,9 +70,9 @@ counter climbs while a queue is busy even when nothing pauses.
 
 Pausing a lane is not free for every source, so the pause controller applies
 hysteresis. It releases a lane only once both pressure signals have cleared
-(the budget back below its **low watermark**, the queues back below their
-fill threshold) and a minimum pause, `backpressure.min_pause`, has elapsed on
-top of that. The next paragraph describes the one pause that can end without
+(the budget back at or below its **low watermark**, the queues back at or below
+their fill threshold) and a minimum pause, `backpressure.min_pause`, has elapsed
+on top of that. The next paragraph describes the one pause that can end without
 the minimum. A rejection
 arriving while paused restarts that timer, since
 it is proof the downstream is still congested. Without the delay, a budget

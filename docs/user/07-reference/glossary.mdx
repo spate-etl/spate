@@ -35,8 +35,8 @@ commit of unwritten data.
 ### Backpressure watermarks (high / low)
 
 The hysteresis thresholds on the in-flight byte
-[budget](#budget--in-flight-bytes): sources pause when usage crosses
-`high_ratio` × budget and may resume once it falls below `low_ratio` × budget
+[budget](#budget--in-flight-bytes): sources pause when usage reaches
+`high_ratio` × budget and may resume once it falls to `low_ratio` × budget
 and at least `min_pause` has elapsed. Unrelated to the
 [checkpoint watermark](#watermark), which is the same word for a different
 mechanism. See [Backpressure](../02-concepts/03-backpressure.mdx).

@@ -116,7 +116,7 @@ export default function BackpressureDiagram(): React.JSX.Element {
       steps={[
         <>
           A full shard queue refuses <code>try_send</code> while a shard waits for a write permit, or the
-          in-flight byte budget crosses its high watermark. A queue refused while every shard can take
+          in-flight byte budget reaches its high watermark. A queue refused while every shard can take
           work is retried, and counts here only once refusals have lasted <code>min_pause</code>.
         </>,
         <>The pipeline thread sends a pause request for its lanes to the controller. It never blocks on a channel send.</>,
@@ -130,7 +130,7 @@ export default function BackpressureDiagram(): React.JSX.Element {
         </>,
         <>
           The pipeline thread sends a resume request once three things hold: in-flight bytes are at or
-          below the low watermark, every shard queue has drained below its low mark, and at least{' '}
+          below the low watermark, every shard queue has drained to its low mark, and at least{' '}
           <code>min_pause</code> has passed since the later of the pause and the last refused{' '}
           <code>try_send</code>. A pause a refused <code>try_send</code> raised while a shard worker
           waited for a write permit, with in-flight bytes under the high watermark, skips{' '}

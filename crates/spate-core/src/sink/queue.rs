@@ -119,8 +119,8 @@ impl ShardQueues {
         Ok(())
     }
 
-    /// Whether every shard queue is below `ratio` of its capacity, the resume
-    /// condition the backpressure controller asks about.
+    /// Whether every shard queue is at or below `ratio` of its capacity, the
+    /// resume condition the backpressure controller asks about.
     #[must_use]
     pub fn all_below(&self, ratio: f64) -> bool {
         let threshold = (self.capacity as f64 * ratio) as usize;

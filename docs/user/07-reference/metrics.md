@@ -348,6 +348,8 @@ series carry its name as the `component` label (a single sink uses
 - `spate_sink_permit_wait_duration_seconds` is observed for every sealed batch
   that starts a write, so a sink with free slots shows waits near zero. A batch
   that the drain deadline drops before it gets a slot is not observed.
+- `spate_sink_write_duration_seconds` leaves out an attempt that the drain
+  deadline aborts. Attempts that ended before the deadline are observed.
 - `spate_sink_drain_overruns_total` counts workers that lost their part of the
   drain report. The shutdown still ends and the records still replay, but
   `spate_sink_abandoned_batches_total` and the drain counts of the `ExitReport`

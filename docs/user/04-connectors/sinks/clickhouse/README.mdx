@@ -476,7 +476,7 @@ describes the metrics that all sinks have, such as
 
 With a [`distributed`](./distributed-parity.mdx#changes-to-the-cluster) block,
 the sink also has `spate_sink_check_failing`. This metric is 1 while the sink
-cannot read the `Distributed` table again.
+cannot check the `Distributed` table and the cluster for changes.
 
 Set an alert for each of these conditions:
 

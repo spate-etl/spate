@@ -190,8 +190,8 @@ A `long` that does not fit an `int` is an error, and the record does not decode.
 ## Metrics
 
 The format has no metrics of its own. The
-[metrics of the framework](../../../07-reference/metrics.md), such as
-`spate_deser_records_total`, have `component_type="avro"`.
+[metrics of the framework](../../../07-reference/metrics.md) for the
+deserializer, such as `spate_deser_records_total`, have `component_type="avro"`.
 
 While a payload waits for a schema from the registry,
 `spate_deser_not_ready_replays_total` increases.

@@ -98,7 +98,8 @@ The framework counts drops and errors for each stage:
 
 - Drops are in `spate_deser_records_dropped_total` and
   `spate_operator_records_dropped_total`. The `reason` label gives the reason
-  for each drop. A drop by a Skip policy has `reason="skip_policy"`.
+  for each drop. A drop by a Skip policy has `reason="skip_policy"`, except when
+  a record matches no branch of a split. That drop has `reason="unrouted"`.
 - Errors are in `spate_source_errors_total`, `spate_operator_errors_total`,
   `spate_sink_errors_total` and `spate_feed_errors_total`. Each of these metrics
   has an `error_type` label.

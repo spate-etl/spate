@@ -1,6 +1,6 @@
 use super::*;
 use crate::source::config::ObjectCompression;
-use crate::source::lane_ctx::PoisonKind;
+use crate::source::metrics::PoisonKind;
 use crate::source::s3_source::DEFAULT_RE_ENQUEUE_CAP;
 use crate::source::split::{DescriptorObject, SplitDescriptor};
 use crate::source::testutil::{scope, source_metrics};

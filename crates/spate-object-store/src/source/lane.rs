@@ -31,8 +31,8 @@
 use crate::source::config::ObjectCompression;
 use crate::source::fetch::{ChunkMsg, SplitFailure};
 use crate::source::framer::{Codec, FramerFactory, ObjectFramer};
-use crate::source::lane_ctx::{PoisonKind, PoisonReport, SplitTracker};
-use crate::source::metrics::S3SourceMetrics;
+use crate::source::lane_ctx::{PoisonReport, SplitTracker};
+use crate::source::metrics::{PoisonKind, S3SourceMetrics};
 use crate::source::offset::{MAX_RECORD_INDEX, Position};
 use spate_core::checkpoint::{AckIssuer, AckRef};
 use spate_core::clock::deadline_after;

@@ -250,8 +250,8 @@ fn range_not_satisfiable(e: &object_store::Error) -> bool {
 
 /// Classify an object-level (non-pipeline-fatal, non-retryable) failure
 /// into the bounded poison taxonomy.
-pub(crate) fn classify_poison(e: &object_store::Error) -> super::lane_ctx::PoisonKind {
-    use crate::source::lane_ctx::PoisonKind;
+pub(crate) fn classify_poison(e: &object_store::Error) -> super::metrics::PoisonKind {
+    use crate::source::metrics::PoisonKind;
     use object_store::Error as E;
     match e {
         E::NotFound { .. } => PoisonKind::NotFound,
@@ -266,7 +266,7 @@ pub(crate) fn classify_poison(e: &object_store::Error) -> super::lane_ctx::Poiso
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::source::{lane_ctx, test_servers};
+    use crate::source::{metrics, test_servers};
     use object_store::client::{
         HttpClient, HttpConnector, HttpError, HttpRequest, HttpResponse, HttpService,
     };
@@ -356,7 +356,7 @@ mod tests {
     /// hand.
     #[tokio::test]
     async fn each_store_error_is_retried_poison_or_pipeline_fatal() {
-        use lane_ctx::PoisonKind::{EtagDrift, NotFound};
+        use metrics::PoisonKind::{EtagDrift, NotFound};
         use object_store::Error as E;
         let source = || "boom".into();
         let path = || "k".to_owned();
@@ -1252,7 +1252,7 @@ mod tests {
         assert_eq!(classify_store_error(&e), ErrorClass::Fatal);
         assert!(!is_pipeline_fatal(&e));
         assert!(!is_overwrite(&e, &notification(None)));
-        assert_eq!(classify_poison(&e), lane_ctx::PoisonKind::NotFound);
+        assert_eq!(classify_poison(&e), metrics::PoisonKind::NotFound);
     }
 
     /// Pins that a 403 on a notification unit's read fails the pipeline, as

@@ -356,6 +356,9 @@ sources and feeds have. The S3 source adds these:
 [An overwrite can be lost](bucket-notifications.mdx#objects-that-change-before-the-read)
 gives the limit for an overwritten object.
 
+`spate_s3_source_objects_failed_total` does not count a notification that the
+source refuses before a read. `spate_feed_units_failed_total` counts it.
+
 Set an alert for each of these conditions:
 
 - `spate_s3_source_objects_failed_total` increases.

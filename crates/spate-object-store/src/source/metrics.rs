@@ -7,9 +7,26 @@
 //! hot-path discipline.
 
 use crate::source::config::COMPONENT_TYPE;
-use crate::source::lane_ctx::PoisonKind;
-use spate_core::metric;
+use spate_core::metrics::names::L_REASON;
 use spate_core::metrics::{Counter, Gauge, Meter};
+use spate_core::{metric, metric_label};
+
+metric_label! {
+    /// What kind of object-level poison a unit hit.
+    pub(crate) enum PoisonKind: L_REASON {
+        /// A read of an object the unit names answered `404` (deleted after it
+        /// was listed or announced), or a listed key is not a valid object path.
+        NotFound = "not_found",
+        /// The object's content changed under its pin: a failed `If-Match`
+        /// precondition, or content that no longer matches committed progress.
+        EtagDrift = "etag_drift",
+        /// The object's content cannot be decoded (corrupt, truncated, over
+        /// the per-object record limit, or unverifiable without an ETag).
+        Undecodable = "undecodable",
+        /// Reads kept failing past the attempt budget.
+        RetriesExhausted = "retries_exhausted",
+    }
+}
 
 metric! {
     in COMPONENT_TYPE.source;
@@ -32,8 +49,8 @@ metric! {
     /// failure. The retries inside the S3 client do not count.
     GET_RETRIES_TOTAL: CounterFamily<()> = "get_retries_total";
 
-    /// Objects that the source could not read. An object that is cut counts
-    /// once for each range that fails.
+    /// Objects that the source tried to read and could not. An object that is
+    /// cut counts once for each range that fails.
     OBJECTS_FAILED_TOTAL: CounterFamily<PoisonKind> = "objects_failed_total";
 
     /// Objects that were overwritten before or during the read. It counts only
@@ -116,8 +133,7 @@ impl S3SourceMetrics {
         self.bytes_decoded.increment(bytes);
     }
 
-    /// Count one overwritten key. The caller calls this once for each key and
-    /// delivery.
+    /// Count one key whose read an overwrite cut short.
     pub(crate) fn object_overwritten(&self) {
         self.objects_overwritten.increment(1);
     }

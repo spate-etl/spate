@@ -39,8 +39,8 @@
 //! [`SplitFailure::Overwritten`], so the reader can re-enqueue the key.
 
 use crate::source::error::classify_store_error;
-use crate::source::lane_ctx::{LaneLabel, PoisonKind};
-use crate::source::metrics::FetchCounters;
+use crate::source::lane_ctx::LaneLabel;
+use crate::source::metrics::{FetchCounters, PoisonKind};
 use crate::source::split::SplitRange;
 use crate::source::trim::RangeTrim;
 use crate::source::unit::{Origin, quoted};

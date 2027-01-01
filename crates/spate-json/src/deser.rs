@@ -13,7 +13,7 @@
 
 use crate::backend;
 use crate::config::{COMPONENT_TYPE, JsonFraming, refusal_path};
-use crate::metrics::JsonDeserMetrics;
+use crate::metrics::{DropReason, JsonDeserMetrics};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use spate_core::checkpoint::AckRef;
@@ -21,6 +21,7 @@ use spate_core::config::{ConfigError, SectionPath};
 use spate_core::deser::{DeserMetricsCtx, Deserializer, EmitRecord, Owned, emit_all_or_none};
 use spate_core::error::{DeserError, ErrorPolicy};
 use spate_core::framing::FramingContract;
+use spate_core::metrics::MetricLabel;
 use spate_core::record::{RawPayload, Record, RecordMeta};
 use spate_core::telemetry::RateLimit;
 use std::marker::PhantomData;
@@ -30,32 +31,16 @@ use std::marker::PhantomData;
 /// `spate_json_deser_records_dropped_total`.
 static SKIP_WARN: RateLimit = RateLimit::hot_path();
 
-/// Why a record was dropped, for the metric label and log field.
-#[derive(Clone, Copy)]
-enum Reason {
-    Malformed,
-    DuplicateKey,
-}
-
-impl Reason {
-    fn label(self) -> &'static str {
-        match self {
-            Reason::Malformed => "malformed",
-            Reason::DuplicateKey => "duplicate_key",
-        }
-    }
-}
-
 /// Classify an error returned by the duplicate-key structural pass.
 /// [`DupGuard`](backend) accepts every JSON shape, so a *data* error is our
 /// injected duplicate-key rejection, while a *syntax*/EOF error is just
 /// malformed input the structural pass happened to reach before the decode
 /// did, which must still be reported as `malformed`, not `duplicate_key`.
-fn dup_check_reason(e: &backend::DecodeError) -> Reason {
+fn dup_check_reason(e: &backend::DecodeError) -> DropReason {
     if e.is_data {
-        Reason::DuplicateKey
+        DropReason::DuplicateKey
     } else {
-        Reason::Malformed
+        DropReason::Malformed
     }
 }
 
@@ -196,7 +181,7 @@ impl DecoderCore {
                 }
                 Ok(())
             }
-            Err(e) => self.on_item_error(&e, Reason::Malformed, &meta),
+            Err(e) => self.on_item_error(&e, DropReason::Malformed, &meta),
         }
     }
 
@@ -217,7 +202,7 @@ impl DecoderCore {
         match self.backend.decode::<P>(bytes) {
             Ok(payload) => Ok(Some(payload)),
             Err(e) => {
-                self.on_item_error(&e, Reason::Malformed, meta)?;
+                self.on_item_error(&e, DropReason::Malformed, meta)?;
                 Ok(None)
             }
         }
@@ -229,20 +214,20 @@ impl DecoderCore {
     fn on_item_error(
         &self,
         e: &backend::DecodeError,
-        reason: Reason,
+        reason: DropReason,
         meta: &RecordMeta,
     ) -> Result<(), DeserError> {
         match self.on_error {
             ErrorPolicy::Skip => {
                 if let Some(m) = &self.metrics {
                     match reason {
-                        Reason::Malformed => m.dropped_malformed(),
-                        Reason::DuplicateKey => m.dropped_duplicate_key(),
+                        DropReason::Malformed => m.dropped_malformed(),
+                        DropReason::DuplicateKey => m.dropped_duplicate_key(),
                     }
                 }
                 spate_core::rate_limited_warn!(
                     SKIP_WARN,
-                    reason = reason.label(),
+                    reason = &*reason.value(),
                     partition = meta.partition.0,
                     offset = meta.offset,
                     error = %e,
@@ -250,7 +235,7 @@ impl DecoderCore {
                 );
                 Ok(())
             }
-            _ => Err(DeserError::malformed(format!("{}: {e}", reason.label()))),
+            _ => Err(DeserError::malformed(format!("{}: {e}", reason.value()))),
         }
     }
 }

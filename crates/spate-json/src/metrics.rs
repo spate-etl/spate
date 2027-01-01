@@ -21,7 +21,7 @@ use spate_core::{metric, metric_label};
 // ANCHOR: declaration
 metric_label! {
     /// Why a record was dropped.
-    enum DropReason: L_REASON {
+    pub(crate) enum DropReason: L_REASON {
         Malformed = "malformed",
         DuplicateKey = "duplicate_key",
     }

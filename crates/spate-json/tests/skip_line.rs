@@ -131,11 +131,13 @@ fn the_skip_line_locates_the_record_and_omits_its_content() {
     let lines = logs.lines();
     let skipped: Vec<&String> = lines.iter().filter(|l| l.contains(SKIPPED)).collect();
     assert_eq!(skipped.len(), 4, "one skip line per case: {lines:#?}");
-    for line in skipped {
+    let reasons = ["malformed", "malformed", "malformed", "duplicate_key"];
+    for (line, reason) in skipped.into_iter().zip(reasons) {
         assert!(
             line.contains("partition=3 offset=1"),
             "the skip line does not locate the record: {line}"
         );
+        assert!(line.contains(&format!("reason=\"{reason}\"")), "{line}");
     }
     let quoted: Vec<&String> = lines.iter().filter(|l| l.contains("hunter2")).collect();
     assert!(

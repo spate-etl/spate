@@ -470,22 +470,21 @@ The pipeline threads encode and compress the rows.
 
 ## Metrics
 
-The sink has no metrics of its own.
-[Metrics](../../../07-reference/metrics.md) describes the metrics that all sinks
-have. These ones are the most useful for ClickHouse:
+The sink has no metrics of its own. [Metrics](../../../07-reference/metrics.md)
+describes the metrics that all sinks have, such as
+`spate_sink_write_duration_seconds`.
 
-| Metric | What it shows |
-|---|---|
-| `spate_sink_shard_healthy` | 0 when no replica of a shard accepts writes. |
-| `spate_sink_replica_errors_total` | Failed inserts for each replica. |
-| `spate_sink_replica_probe_failing` | 1 when a replica of a shard with no recent writes does not answer. |
-| `spate_sink_write_duration_seconds` | The time of each insert. |
-| `spate_sink_batch_rows` | The rows in each insert. |
-| `spate_sink_check_failing` | 1 when the sink cannot read its [`distributed`](./distributed-parity.mdx#changes-to-the-cluster) table again. |
+With a [`distributed`](./distributed-parity.mdx#changes-to-the-cluster) block,
+the sink also has `spate_sink_check_failing`. This metric is 1 while the sink
+cannot read the `Distributed` table again.
 
 Set an alert for each of these conditions:
 
 - `spate_sink_shard_healthy` stays at 0.
+- `spate_sink_replica_healthy` stays at 0. A replica fails while its shard
+  writes.
+- `spate_sink_replica_probe_failing` stays at 1. A replica of a shard with no
+  recent writes does not answer.
 - `spate_sink_replica_errors_total` increases continuously.
 - `spate_operator_records_dropped_total` with `reason="skip_policy"` increases.
 - `spate_sink_check_failing` stays at 1.

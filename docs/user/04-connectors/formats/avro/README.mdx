@@ -189,15 +189,12 @@ A `long` that does not fit an `int` is an error, and the record does not decode.
 
 ## Metrics
 
-The format has no metrics of its own. These
-[metrics of the framework](../../../07-reference/metrics.md) have
-`component_type="avro"`:
+The format has no metrics of its own. The
+[metrics of the framework](../../../07-reference/metrics.md), such as
+`spate_deser_records_total`, have `component_type="avro"`.
 
-| Metric | Type | Extra labels | Description |
-|---|---|---|---|
-| `spate_deser_records_total` | counter | `outcome` (`ok`\|`error`) | Records that were decoded, and payloads that were not. |
-| `spate_deser_records_dropped_total` | counter | `reason` (`skip_policy`) | Payloads that the policy `Skip` dropped. |
-| `spate_deser_not_ready_replays_total` | counter | | How often a thread looked for a schema that the registry had not sent yet. |
+While a payload waits for a schema from the registry,
+`spate_deser_not_ready_replays_total` increases.
 
 Set an alert for these conditions:
 

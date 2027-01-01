@@ -1119,6 +1119,7 @@ mod tests {
                 "backpressure",
                 "checkpoint",
                 "csv_deser",
+                "datagen_source",
                 "deser",
                 "e2e",
                 "feed",

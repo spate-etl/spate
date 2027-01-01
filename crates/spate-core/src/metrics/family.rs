@@ -443,7 +443,7 @@ impl<L> HistogramFamily<L> {
 
 crate::metric_label! {
     /// The source partition.
-    pub(crate) struct Partition: L_PARTITION;
+    pub struct Partition: L_PARTITION;
 }
 crate::metric_label! {
     /// The sink shard.

@@ -18,17 +18,45 @@
 //! infinite, so the series would exist or not depending on whether `count` was
 //! set.
 
+use crate::config::COMPONENT_TYPE;
 use crate::events::StorefrontEvent;
-use spate_core::metrics::names::L_PARTITION;
-use spate_core::metrics::{Counter, Gauge, Meter};
+use spate_core::metrics::{Counter, Gauge, Meter, Partition};
+use spate_core::{metric, metric_label};
 
-const EVENTS_GENERATED_TOTAL: &str = "events_generated_total";
-const TICKS_TOTAL: &str = "ticks_total";
-const TICK_OVERRUNS_TOTAL: &str = "tick_overruns_total";
-const REMAINING_EVENTS: &str = "remaining_events";
-const OPEN_ORDERS: &str = "open_orders";
-const COMMITTED_OFFSET: &str = "committed_offset";
-const L_EVENT_TYPE: &str = "event_type";
+metric_label! {
+    /// The kind of a generated event.
+    enum EventType: "event_type" {
+        OrderPlaced = "order_placed",
+        PaymentCaptured = "payment_captured",
+        RefundIssued = "refund_issued",
+    }
+}
+
+metric! {
+    in COMPONENT_TYPE.source;
+
+    /// Events that the source generated.
+    EVENTS_GENERATED_TOTAL: CounterFamily<EventType> = "events_generated_total";
+
+    /// Intervals in which a partition released events. It stays at 0 with
+    /// `tick_interval: 0s`.
+    TICKS_TOTAL: CounterFamily<()> = "ticks_total";
+
+    /// How often a partition was late by one interval or more. It stays at 0
+    /// with `tick_interval: 0s`.
+    TICK_OVERRUNS_TOTAL: CounterFamily<()> = "tick_overruns_total";
+
+    /// Events that a run with `count` still has to generate. It is 0 without
+    /// `count`.
+    REMAINING_EVENTS: GaugeFamily<()> = "remaining_events";
+
+    /// Orders with no payment. It increases for as long as the pipeline runs.
+    OPEN_ORDERS: GaugeFamily<()> = "open_orders";
+
+    /// The offset after the last event that was committed. It needs
+    /// `metrics.per_partition_detail: true`.
+    COMMITTED_OFFSET: GaugeFamily<Partition> = "committed_offset";
+}
 
 /// The counters a lane increments. Cloned into every lane; `metrics` handles
 /// are `Arc`-backed, so every clone feeds the same series.
@@ -105,24 +133,20 @@ impl DatagenSourceMetrics {
         partitions: u32,
         per_partition_detail: bool,
     ) -> DatagenSourceMetrics {
-        let generated = |event: &'static str| {
-            meter.counter_named(EVENTS_GENERATED_TOTAL, &[(L_EVENT_TYPE, event.into())])
-        };
+        let generated = |event| meter.counter(&EVENTS_GENERATED_TOTAL, event);
         DatagenSourceMetrics {
             counters: LaneCounters {
-                order_placed: generated("order_placed"),
-                payment_captured: generated("payment_captured"),
-                refund_issued: generated("refund_issued"),
-                ticks: meter.counter_named(TICKS_TOTAL, &[]),
-                tick_overruns: meter.counter_named(TICK_OVERRUNS_TOTAL, &[]),
+                order_placed: generated(EventType::OrderPlaced),
+                payment_captured: generated(EventType::PaymentCaptured),
+                refund_issued: generated(EventType::RefundIssued),
+                ticks: meter.counter(&TICKS_TOTAL, ()),
+                tick_overruns: meter.counter(&TICK_OVERRUNS_TOTAL, ()),
             },
-            remaining_events: meter.gauge_named(REMAINING_EVENTS, &[]),
-            open_orders: meter.gauge_named(OPEN_ORDERS, &[]),
+            remaining_events: meter.gauge(&REMAINING_EVENTS, ()),
+            open_orders: meter.gauge(&OPEN_ORDERS, ()),
             committed_offset: if per_partition_detail {
                 (0..partitions)
-                    .map(|p| {
-                        meter.gauge_named(COMMITTED_OFFSET, &[(L_PARTITION, p.to_string().into())])
-                    })
+                    .map(|p| meter.gauge(&COMMITTED_OFFSET, Partition::new(p.to_string())))
                     .collect()
             } else {
                 Vec::new()
@@ -155,7 +179,6 @@ impl DatagenSourceMetrics {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::config::COMPONENT_TYPE;
     use crate::events::{OrderPlaced, PaymentCaptured, RefundIssued};
     use spate_core::metrics::MetricRole;
     use spate_test::render_metrics;
@@ -278,5 +301,29 @@ pub(crate) mod tests {
             assert!(on.contains(&want), "missing {want} in:\n{on}");
         }
         assert!(!on.contains(r#"partition="7""#), "{on}");
+    }
+
+    /// Pins that `/metrics` describes each metric of the source.
+    #[test]
+    fn each_metric_has_a_description() {
+        let rendered = render_metrics(|| {
+            DatagenSourceMetrics::new(&meter("described"), 1, true);
+        });
+        let mut help: Vec<&str> = rendered
+            .lines()
+            .filter_map(|l| l.strip_prefix("# HELP spate_datagen_source_"))
+            .collect();
+        help.sort_unstable();
+        assert_eq!(
+            help,
+            [
+                "committed_offset The offset after the last event that was committed. It needs `metrics.per_partition_detail: true`.",
+                "events_generated_total Events that the source generated.",
+                "open_orders Orders with no payment. It increases for as long as the pipeline runs.",
+                "remaining_events Events that a run with `count` still has to generate. It is 0 without `count`.",
+                "tick_overruns_total How often a partition was late by one interval or more. It stays at 0 with `tick_interval: 0s`.",
+                "ticks_total Intervals in which a partition released events. It stays at 0 with `tick_interval: 0s`.",
+            ]
+        );
     }
 }

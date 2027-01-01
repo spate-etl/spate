@@ -78,7 +78,7 @@ pub use deser::DeserMetrics;
 // its pipeline starting, so this stays crate-internal.
 #[doc(hidden)]
 pub use family::Scopes;
-pub use family::{CounterFamily, GaugeFamily, HistogramFamily, LabelSet, MetricLabel};
+pub use family::{CounterFamily, GaugeFamily, HistogramFamily, LabelSet, MetricLabel, Partition};
 #[cfg(not(loom))]
 pub(crate) use feed::FeedMetrics;
 #[cfg(not(loom))]

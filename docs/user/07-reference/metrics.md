@@ -107,7 +107,7 @@ shows an example.
   reporting nothing.
 - `/metrics` carries the description of each framework metric as its `HELP`
   text. It does the same for a metric that a connector or a pipeline declares
-  with `metric!`. The metrics of the Kafka, S3 and SQS connectors have no `HELP`
+  with `metric!`. The metrics of the Kafka and S3 connectors have no `HELP`
   text.
 - Hot-path discipline: all handles are pre-registered at pipeline build time;
   counters are incremented at **batch** boundaries; per-record duration

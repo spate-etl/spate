@@ -5,35 +5,44 @@
 //! feed's tasks select one by `match` at each batch call. Nothing resolves a
 //! name per event.
 
+use crate::config::COMPONENT_TYPE;
 use crate::error::code_is;
-use spate_core::metrics::names::L_OP;
-use spate_core::metrics::{Counter, FeedOp, Meter};
+use spate_core::metrics::{Counter, FeedOp, Meter, MetricLabel};
+use spate_core::{metric, metric_label};
 
-const EXTENSIONS_REFUSED_TOTAL: &str = "extensions_refused_total";
-const FAILS_DROPPED_TOTAL: &str = "fails_dropped_total";
-const RETRIES_TOTAL: &str = "retries_total";
-const L_CODE: &str = "code";
+metric_label! {
+    /// Why SQS refused to extend one entry.
+    pub(crate) enum Refusal: "code" {
+        ReceiptHandleIsInvalid = "ReceiptHandleIsInvalid",
+        MessageNotInflight = "MessageNotInflight",
+        /// Any other code, an empty one included.
+        Other = "other",
+    }
+}
 
-/// Why SQS refused to extend one entry, as the `code` label names it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Refusal {
-    ReceiptHandleIsInvalid,
-    MessageNotInflight,
-    /// Any other code, an empty one included.
-    Other,
+metric! {
+    in COMPONENT_TYPE.feed;
+
+    /// Renewals that SQS refused, one for each unit. With a code other than
+    /// `other`, the worker lost the unit, and SQS can give it to another
+    /// worker.
+    EXTENSIONS_REFUSED_TOTAL: CounterFamily<Refusal> = "extensions_refused_total";
+    /// Failed units that the feed stopped trying to return to the queue,
+    /// because their `visibility` was ending. SQS returns them when it ends.
+    FAILS_DROPPED_TOTAL: CounterFamily<()> = "fails_dropped_total";
+    /// Calls that the feed sent again. The retries of the AWS SDK are not
+    /// counted.
+    RETRIES_TOTAL: CounterFamily<FeedOp> = "retries_total";
 }
 
 impl Refusal {
     /// The refusal SQS's `code` names, bare or with its
     /// `AWS.SimpleQueueService.` prefix.
     pub(crate) fn of(code: &str) -> Refusal {
-        if code_is(code, "ReceiptHandleIsInvalid") {
-            Refusal::ReceiptHandleIsInvalid
-        } else if code_is(code, "MessageNotInflight") {
-            Refusal::MessageNotInflight
-        } else {
-            Refusal::Other
-        }
+        [Refusal::ReceiptHandleIsInvalid, Refusal::MessageNotInflight]
+            .into_iter()
+            .find(|refusal| code_is(code, &refusal.value()))
+            .unwrap_or(Refusal::Other)
     }
 
     /// Whether the receipt no longer holds the message.
@@ -57,16 +66,13 @@ pub(crate) struct SqsFeedMetrics {
 impl SqsFeedMetrics {
     /// Resolve every family under `meter`.
     pub(crate) fn new(meter: &Meter) -> SqsFeedMetrics {
-        let refused = |code: &'static str| {
-            meter.counter_named(EXTENSIONS_REFUSED_TOTAL, &[(L_CODE, code.into())])
-        };
+        let refused = |refusal| meter.counter(&EXTENSIONS_REFUSED_TOTAL, refusal);
         SqsFeedMetrics {
-            refused_receipt_handle_is_invalid: refused("ReceiptHandleIsInvalid"),
-            refused_message_not_inflight: refused("MessageNotInflight"),
-            refused_other: refused("other"),
-            fails_dropped: meter.counter_named(FAILS_DROPPED_TOTAL, &[]),
-            retried: FeedOp::ALL
-                .map(|op| meter.counter_named(RETRIES_TOTAL, &[(L_OP, op.label().into())])),
+            refused_receipt_handle_is_invalid: refused(Refusal::ReceiptHandleIsInvalid),
+            refused_message_not_inflight: refused(Refusal::MessageNotInflight),
+            refused_other: refused(Refusal::Other),
+            fails_dropped: meter.counter(&FAILS_DROPPED_TOTAL, ()),
+            retried: FeedOp::ALL.map(|op| meter.counter(&RETRIES_TOTAL, op)),
         }
     }
 

@@ -38,6 +38,33 @@ fn every_series_is_registered_at_attach() {
     );
 }
 
+/// Pins that `/metrics` describes each of the feed's metrics.
+#[test]
+fn each_metric_has_a_description() {
+    let rendered = counted(|meter| async move {
+        let (feed, _queue) = start(MINUTE);
+        feed.attach_metrics(FeedMetricsCtx::new(Some(meter)));
+    });
+    let mut help: Vec<&str> = rendered
+        .lines()
+        .filter(|l| l.starts_with("# HELP"))
+        .collect();
+    help.sort_unstable();
+    assert_eq!(
+        help,
+        [
+            "# HELP spate_sqs_feed_extensions_refused_total Renewals that SQS refused, one for \
+             each unit. With a code other than `other`, the worker lost the unit, and SQS can \
+             give it to another worker.",
+            "# HELP spate_sqs_feed_fails_dropped_total Failed units that the feed stopped trying \
+             to return to the queue, because their `visibility` was ending. SQS returns them \
+             when it ends.",
+            "# HELP spate_sqs_feed_retries_total Calls that the feed sent again. The retries of \
+             the AWS SDK are not counted.",
+        ]
+    );
+}
+
 /// Pins `extensions_refused_total` by code: either spelling of the two codes
 /// that take a unit counts under its bare name and makes the unit `Gone`, and
 /// any other code, an empty one included, counts as `other` and leaves the

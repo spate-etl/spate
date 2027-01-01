@@ -1129,6 +1129,7 @@ mod tests {
                 "queue",
                 "sink",
                 "source",
+                "sqs_feed",
                 "tsv_deser"
             ]
         );

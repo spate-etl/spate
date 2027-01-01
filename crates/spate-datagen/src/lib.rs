@@ -39,9 +39,9 @@
 //!
 //! Each lane owns a **disjoint** slice of the order-id space
 //! (`order_id = n × partitions + lane_index`) and keeps two bounded rings of its
-//! own. One holds the orders it has placed, and the other holds the orders it
-//! has captured. A payment is drawn from the first ring and a refund from the
-//! second, so each always references an order:
+//! own. One holds the orders that it placed, and the other holds the orders
+//! that it captured. A payment is drawn from the first ring and a refund from
+//! the second, so each always references an order:
 //!
 //! - the same lane minted, and therefore the **same partition**;
 //! - at a **strictly greater offset**, because the lane released the order

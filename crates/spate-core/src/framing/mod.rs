@@ -30,7 +30,7 @@
 
 use std::io::{self, Write};
 
-/// Says whether a source has already divided a payload into records.
+/// Says whether each payload from a source is one record.
 ///
 /// The framework uses it to pair a source with a deserializer, so the two need
 /// no coordination by hand.

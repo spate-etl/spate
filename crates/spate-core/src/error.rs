@@ -42,9 +42,10 @@ pub enum ErrorClass {
 
 /// An error that stops the pipeline.
 ///
-/// An invariant was violated, or a stage with the `Fail` policy failed. The
-/// pipeline moves to `Failed`, the partition watermarks stop advancing, and
-/// the process exits non-zero.
+/// Some causes are a violated invariant, a failed record in a stage with the
+/// `Fail` policy, and a fatal error from the source. The pipeline moves to
+/// `Failed`, the partition watermarks stop advancing, and the process exits
+/// non-zero.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("fatal error in {component}: {reason}")]
 #[non_exhaustive]

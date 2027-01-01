@@ -6,6 +6,7 @@ description: "The Amazon SQS feed shares work units between workers through a st
 
 import FeedOptions from '../../../../_options/SqsFeedConfig.mdx';
 import StoreOptions from '../../../../_options/SqsStoreConfig.mdx';
+import FeedMetrics from '../../../../_metrics/sqs_feed.mdx';
 
 The Amazon SQS feed gives each worker of a pipeline
 [work units](../../../07-reference/glossary.mdx#work-unit) from an SQS queue,
@@ -405,11 +406,7 @@ It also reads the dead-letter queue once a minute.
 have, such as `spate_feed_units_failed_total`. The SQS feed adds the metrics in
 this list.
 
-| Metric | Type | Extra labels | Description |
-|---|---|---|---|
-| `spate_sqs_feed_extensions_refused_total` | counter | `code` (`ReceiptHandleIsInvalid`\|`MessageNotInflight`\|`other`) | Units that SQS did not renew. For the first two codes, the worker no longer holds the unit, and SQS can give it to another worker. |
-| `spate_sqs_feed_fails_dropped_total` | counter | | Failed units that the feed did not return to the queue in time. They return when their `visibility` ends. |
-| `spate_sqs_feed_retries_total` | counter | `op` (`receive`\|`renew`\|`acknowledge`\|`fail`\|`hand_back`\|`publish`) | Calls that the feed sent again. The retries of the AWS SDK are not counted. |
+<FeedMetrics />
 
 Set an alert for each of these conditions:
 

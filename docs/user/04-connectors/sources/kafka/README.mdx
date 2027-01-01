@@ -7,6 +7,7 @@ description: "The Kafka source reads one topic as a consumer group member, with 
 import SourceOptions from '../../../../_options/KafkaSourceConfig.mdx';
 import StoreOptions from '../../../../_options/KafkaStoreConfig.mdx';
 import KafkaAuthentication from '../../_shared/kafka/authentication.mdx';
+import KafkaSourceMetrics from '../../../../_metrics/kafka_source.mdx';
 
 The Kafka source reads records from one Kafka topic as a member of a consumer
 group.
@@ -220,38 +221,14 @@ in all replicas, at or below the number of partitions.
 
 Consumer lag is `spate_source_lag_records`, which
 [Metrics](../../../07-reference/metrics.md) describes with the other metrics
-that all sources have. The Kafka source adds these metrics. If `consumers` is
-more than 1, each metric has a `client` label.
+that all sources have. The Kafka source adds these metrics. They have the
+`client` label only if `consumers` is more than 1.
 
-| Metric | Type | Extra labels | Description |
-|---|---|---|---|
-| `spate_kafka_source_group_healthy` | gauge | | 1 when the consumer is a stable member of the group. 0 during a rebalance. |
-| `spate_kafka_source_group_assignment_size` | gauge | | Partitions assigned to the consumer. |
-| `spate_kafka_source_group_rebalances_total` | counter | | Group rebalances that the client counted. |
-| `spate_kafka_source_fetch_queue_messages` | gauge | | Messages in the client's queue. |
-| `spate_kafka_source_fetch_queue_bytes` | gauge | | Bytes in the client's queue, without keys and headers. |
-| `spate_kafka_source_reply_queue_depth` | gauge | | Client events that wait for the source. |
-| `spate_kafka_source_rx_messages_total` | counter | | Messages received. |
-| `spate_kafka_source_rx_message_bytes_total` | counter | | Message bytes received. |
-| `spate_kafka_source_rx_responses_total` | counter | | Responses received from brokers. |
-| `spate_kafka_source_rx_bytes_total` | counter | | Bytes received from brokers. |
-| `spate_kafka_source_tx_requests_total` | counter | | Requests sent to brokers. |
-| `spate_kafka_source_tx_bytes_total` | counter | | Bytes sent to brokers. |
-| `spate_kafka_source_broker_up` | gauge | `broker` | 1 when the consumer has a connection to the broker. A broker that the consumer does not need also shows 0. |
-| `spate_kafka_source_broker_tx_errors_total` | counter | `broker` | Failed transmissions to the broker. |
-| `spate_kafka_source_broker_rtt_avg_seconds` | gauge | `broker` | Mean round-trip time. |
-| `spate_kafka_source_broker_rtt_p99_seconds` | gauge | `broker` | 99th percentile round-trip time. |
-| `spate_kafka_source_broker_throttle_avg_seconds` | gauge | `broker` | Mean throttle time. |
-| `spate_kafka_source_broker_throttle_p99_seconds` | gauge | `broker` | 99th percentile throttle time. |
-| `spate_kafka_source_broker_tx_retries_total` | counter | | Requests sent again. |
-| `spate_kafka_source_broker_req_timeouts_total` | counter | | Requests that timed out. |
-| `spate_kafka_source_broker_connects_total` | counter | | Connection attempts. |
-| `spate_kafka_source_broker_disconnects_total` | counter | | Closed connections. |
-| `spate_kafka_source_partition_not_fetching` | gauge | `partition` ⚠ | 1 when the consumer has the partition but does not read it. |
-| `spate_kafka_source_partition_fetch_queue_messages` | gauge | `partition` ⚠ | Messages in the client's queue for the partition. |
-| `spate_kafka_source_partition_lag_stored_records` | gauge | `partition` ⚠ | Lag from the last finished record, which can be ahead of the last commit. |
+<KafkaSourceMetrics />
 
-Metrics with ⚠ need `metrics.per_partition_detail: true`.
+These counters do not include the connection to the group coordinator:
+`broker_connects_total`, `broker_disconnects_total`, `broker_tx_retries_total`
+and `broker_req_timeouts_total`.
 
 The lag of a partition appears after its first commit. With `earliest`, this
 takes up to 10 seconds at the default intervals. If the client cannot measure

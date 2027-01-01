@@ -7,22 +7,48 @@
 use super::Topics;
 use super::inflight::Tp;
 use super::write::{Destination, Move};
-use crate::metrics::L_TOPIC;
+use crate::client::COMPONENT_TYPE;
+use crate::metrics::FeedTopic;
 use spate_core::clock::Clock;
 use spate_core::metrics::names::L_REASON;
-use spate_core::metrics::{Counter, Histogram, Meter};
+use spate_core::metrics::{Counter, Histogram, Meter, MetricLabel as _};
+use spate_core::{metric, metric_label};
 use std::time::Duration;
 
-const ATTEMPT_WRITE_DURATION_SECONDS: &str = "attempt_write_duration_seconds";
-const RETRY_WRITES_TOTAL: &str = "retry_writes_total";
-const DEAD_LETTER_WRITES_TOTAL: &str = "dead_letter_writes_total";
-const OFFSETS_SKIPPED_TOTAL: &str = "offsets_skipped_total";
+metric_label! {
+    /// Why a message went to the dead-letter topic.
+    pub(crate) enum Cause: L_REASON {
+        /// A unit failed on a delivery at or past the attempt cap, or a unit
+        /// whose recorded attempts had reached the cap, moved without being
+        /// read.
+        AttemptCap = "attempt_cap",
+        /// A message whose key is not UTF-8.
+        NoUnit = "no_unit",
+    }
+}
+
+metric! {
+    in COMPONENT_TYPE.feed;
+
+    /// Time to record an attempt, with retries. Its `_count` is the number of
+    /// attempts recorded.
+    ATTEMPT_WRITE_DURATION_SECONDS: HistogramFamily<()> = "attempt_write_duration_seconds";
+
+    /// Units written to the retry topic.
+    RETRY_WRITES_TOTAL: CounterFamily<()> = "retry_writes_total";
+
+    /// Messages written to the dead-letter topic. `attempt_cap` is a unit that
+    /// reached the limit, and `no_unit` is a message with a key that is not
+    /// UTF-8.
+    DEAD_LETTER_WRITES_TOTAL: CounterFamily<Cause> = "dead_letter_writes_total";
+
+    /// Offsets that retention deleted before the group finished them.
+    OFFSETS_SKIPPED_TOTAL: CounterFamily<FeedTopic> = "offsets_skipped_total";
+}
 
 /// The feed's own write families, resolved once from the feed's `Meter`.
 #[derive(Debug)]
 pub(crate) struct KafkaFeedMetrics {
-    /// From an attempt record's first send to its confirmation; its count is
-    /// the attempt records written.
     attempt_write_duration: Histogram,
     retry_writes: Counter,
     dead_letter_attempt_cap: Counter,
@@ -36,18 +62,12 @@ impl KafkaFeedMetrics {
     /// skipped-offsets series per topic the feed reads, so each renders from
     /// the attach on.
     pub(crate) fn new(meter: &Meter, topics: &Topics) -> Self {
-        let skipped = |topic: &str| {
-            meter.counter_named(OFFSETS_SKIPPED_TOTAL, &[(L_TOPIC, topic.to_owned().into())])
-        };
-        let dead_letter = |cause: Cause| {
-            meter.counter_named(
-                DEAD_LETTER_WRITES_TOTAL,
-                &[(L_REASON, cause.label().into())],
-            )
-        };
+        let skipped =
+            |topic: &str| meter.counter(&OFFSETS_SKIPPED_TOTAL, FeedTopic::new(topic.to_owned()));
+        let dead_letter = |cause| meter.counter(&DEAD_LETTER_WRITES_TOTAL, cause);
         KafkaFeedMetrics {
-            attempt_write_duration: meter.histogram_named(ATTEMPT_WRITE_DURATION_SECONDS, &[]),
-            retry_writes: meter.counter_named(RETRY_WRITES_TOTAL, &[]),
+            attempt_write_duration: meter.histogram(&ATTEMPT_WRITE_DURATION_SECONDS, ()),
+            retry_writes: meter.counter(&RETRY_WRITES_TOTAL, ()),
             dead_letter_attempt_cap: dead_letter(Cause::AttemptCap),
             dead_letter_no_unit: dead_letter(Cause::NoUnit),
             offsets_skipped_work: skipped(&topics.work),
@@ -67,26 +87,6 @@ impl KafkaFeedMetrics {
         match cause {
             Cause::AttemptCap => &self.dead_letter_attempt_cap,
             Cause::NoUnit => &self.dead_letter_no_unit,
-        }
-    }
-}
-
-/// Why a message went to the dead-letter topic.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Cause {
-    /// A unit failed on a delivery at or past the attempt cap, or a unit
-    /// whose recorded attempts had reached the cap, moved without being
-    /// read.
-    AttemptCap,
-    /// A message whose key is not UTF-8.
-    NoUnit,
-}
-
-impl Cause {
-    fn label(self) -> &'static str {
-        match self {
-            Cause::AttemptCap => "attempt_cap",
-            Cause::NoUnit => "no_unit",
         }
     }
 }
@@ -199,7 +199,7 @@ fn dead_lettered(
     tracing::info!(
         unit = moving.shown_unit(),
         deliveries = moving.deliveries,
-        cause = cause.label(),
+        cause = &*cause.value(),
         ?confirmed_in,
         "a message was written to the dead-letter topic"
     );

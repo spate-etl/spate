@@ -5,7 +5,7 @@ description: "A metric is declared once, with its name, labels and description, 
 # ADR-0139 — A metric is declared once, and a `Meter` takes only a declaration
 
 - **Status:** accepted
-- **Date:** 2026-12-31
+- **Date:** 2027-01-01
 - **Supersedes:** [ADR-0008](0008-metrics-facade.md), for the consequence that a
   connector registers a family with ordinary `metrics` code
 - **Superseded by:** —
@@ -43,8 +43,13 @@ holds the component type, and the role. The runtime builds the full name of a
 metric from the same constant and role, and the site's generator reads them from
 the declaration. A scope written as text would be a second copy of the type.
 
+Several roles of a connector can share one metric, and a label can apply to some
+of them only. Such a label lists the roles that set it, and the site leaves it
+out of the other tables. The alternative was one declaration for each role, which
+repeats the name and the description.
+
 Only a `Meter` from `Meter::runtime_scope`, which tests use, compares the scope
-with its own. A deserializer that wraps another one can report a type of its
+and the roles of each label with its own. A deserializer that wraps another one can report a type of its
 own. A check in production would stop its pipeline over a line that only the
 documentation needs.
 
@@ -62,6 +67,8 @@ The `metrics` facade stays the instrumentation API, as ADR-0008 decided. A
   prefix.
 - Bad, because a connector with no test that calls `Meter::runtime_scope` can
   declare a wrong scope, and the site then shows a name that is never exported.
+- Bad, because the compiler accepts a label in a role that the label does not
+  list. Only a test with `Meter::runtime_scope` finds it.
 
 ### Confirmation
 

@@ -6,6 +6,7 @@ description: "The Kafka sink writes records to one topic, with at-least-once del
 
 import SinkOptions from '../../../../_options/KafkaSinkConfig.mdx';
 import KafkaAuthentication from '../../_shared/kafka/authentication.mdx';
+import KafkaSinkMetrics from '../../../../_metrics/kafka_sink.mdx';
 
 The Kafka sink writes records to one Kafka topic.
 
@@ -209,26 +210,7 @@ source pauses.
 have, such as `spate_sink_write_duration_seconds`. The Kafka sink adds these
 metrics:
 
-| Metric | Type | Extra labels | Description |
-|---|---|---|---|
-| `spate_kafka_sink_produce_queue_messages` | gauge | | Messages in the producer's queue. |
-| `spate_kafka_sink_produce_queue_bytes` | gauge | | Bytes in the producer's queue. |
-| `spate_kafka_sink_tx_messages_total` | counter | | Messages that the brokers confirmed. |
-| `spate_kafka_sink_tx_message_bytes_total` | counter | | Bytes of messages that the brokers confirmed. |
-| `spate_kafka_sink_tx_requests_total` | counter | | Requests sent to brokers. |
-| `spate_kafka_sink_tx_bytes_total` | counter | | Bytes sent to brokers. |
-| `spate_kafka_sink_rx_responses_total` | counter | | Responses received from brokers. |
-| `spate_kafka_sink_rx_bytes_total` | counter | | Bytes received from brokers. |
-| `spate_kafka_sink_broker_up` | gauge | `broker` | 1 when the producer has a connection to the broker. |
-| `spate_kafka_sink_broker_tx_errors_total` | counter | `broker` | Failed transmissions to the broker. |
-| `spate_kafka_sink_broker_rtt_avg_seconds` | gauge | `broker` | Mean round-trip time. |
-| `spate_kafka_sink_broker_rtt_p99_seconds` | gauge | `broker` | 99th percentile round-trip time. |
-| `spate_kafka_sink_broker_int_latency_avg_seconds` | gauge | `broker` | Mean time that a message waits in the producer's queue. |
-| `spate_kafka_sink_broker_int_latency_p99_seconds` | gauge | `broker` | 99th percentile time that a message waits in the producer's queue. |
-| `spate_kafka_sink_broker_outbuf_latency_avg_seconds` | gauge | `broker` | Mean time that a request waits before the client sends it. |
-| `spate_kafka_sink_broker_outbuf_latency_p99_seconds` | gauge | `broker` | 99th percentile time that a request waits before the client sends it. |
-| `spate_kafka_sink_broker_tx_retries_total` | counter | | Requests sent again. |
-| `spate_kafka_sink_broker_req_timeouts_total` | counter | | Requests that timed out. |
+<KafkaSinkMetrics />
 
 The time metrics cover the last `statistics_interval`. Do not add or average
 them across brokers or replicas. Use `max()` instead.

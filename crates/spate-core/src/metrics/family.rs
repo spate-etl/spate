@@ -6,7 +6,8 @@
 //! [`metric!`](crate::metric). A series is registered by passing the family and
 //! its label values to [`ComponentLabels`](super::ComponentLabels) or to a
 //! [`Meter`](super::Meter), so a wrong, a missing or a swapped label does not
-//! compile.
+//! compile. A label that the role of a `Meter` does not set compiles, and only a
+//! `Meter` from `Meter::runtime_scope` refuses it.
 
 use super::labels::is_name_byte;
 use super::names::{self, L_PARTITION, L_QUEUE, L_REPLICA, L_SHARD, L_VERSION};
@@ -173,6 +174,39 @@ macro_rules! metric {
 /// assert_eq!(&*Topic::new("orders").value(), "orders");
 /// # let _ = DropReason::Malformed;
 /// ```
+///
+/// # Roles
+///
+/// Several roles of a connector can register one metric, and a label can apply
+/// to some of them only. The `struct` form then lists the roles that set it:
+/// `source`, `sink`, `feed` or `deser`. Spate's documentation shows the label
+/// for those roles, and `Meter::runtime_scope` refuses it in any other. Put the
+/// label in an `Option`, so that the other roles can leave it out.
+///
+/// ```
+/// const COMPONENT_TYPE: &str = "acme";
+///
+/// spate_core::metric_label! {
+///     /// The client that sent the request.
+///     struct Client: "client" in source, feed;
+/// }
+/// spate_core::metric! {
+///     in COMPONENT_TYPE.source, COMPONENT_TYPE.sink, COMPONENT_TYPE.feed;
+///
+///     /// Requests that the client sent.
+///     pub REQUESTS_TOTAL: CounterFamily<Option<Client>> = "requests_total";
+/// }
+/// # let _ = Client::new("a");
+/// ```
+///
+/// A role that does not exist does not compile:
+///
+/// ```compile_fail,E0080
+/// spate_core::metric_label! {
+///     /// The client that sent the request.
+///     pub struct Client: "client" in source, reader;
+/// }
+/// ```
 #[macro_export]
 macro_rules! metric_label {
     (
@@ -195,7 +229,7 @@ macro_rules! metric_label {
             }
         }
     };
-    ($(#[$meta:meta])* $vis:vis struct $label:ident: $key:tt;) => {
+    ($(#[$meta:meta])* $vis:vis struct $label:ident: $key:tt $(in $($role:ident),+)?;) => {
         $(#[$meta])*
         #[derive(Clone, Debug)]
         $vis struct $label($crate::metrics::SharedString);
@@ -209,11 +243,16 @@ macro_rules! metric_label {
 
         impl $crate::metrics::MetricLabel for $label {
             const KEY: &'static str = $key;
+            $(const ROLES: &'static [&'static str] = &[$(stringify!($role)),+];)?
 
             fn value(&self) -> $crate::metrics::SharedString {
                 self.0.clone()
             }
         }
+
+        // The compiler evaluates this for a label that no metric uses, and
+        // `ROLES` only where a test registers the label.
+        $(const _: () = $crate::metrics::check_roles(&[$(stringify!($role)),+]);)?
     };
 }
 
@@ -227,6 +266,10 @@ pub trait MetricLabel {
     /// The label key.
     const KEY: &'static str;
 
+    /// The roles that set the label. It is empty when every role does.
+    #[doc(hidden)]
+    const ROLES: &'static [&'static str] = &[];
+
     /// The label value.
     fn value(&self) -> SharedString;
 }
@@ -237,15 +280,27 @@ pub trait LabelSet {
     /// Append each key and value, in declaration order.
     #[doc(hidden)]
     fn push(self, out: &mut Vec<(&'static str, SharedString)>);
+
+    /// The key of the first label here that `role` does not set.
+    #[doc(hidden)]
+    fn foreign(&self, role: &str) -> Option<&'static str>;
 }
 
 impl LabelSet for () {
     fn push(self, _out: &mut Vec<(&'static str, SharedString)>) {}
+
+    fn foreign(&self, _role: &str) -> Option<&'static str> {
+        None
+    }
 }
 
 impl<L: MetricLabel> LabelSet for L {
     fn push(self, out: &mut Vec<(&'static str, SharedString)>) {
         out.push((L::KEY, self.value()));
+    }
+
+    fn foreign(&self, role: &str) -> Option<&'static str> {
+        (!L::ROLES.is_empty() && !L::ROLES.contains(&role)).then_some(L::KEY)
     }
 }
 
@@ -255,12 +310,20 @@ impl<L: MetricLabel> LabelSet for Option<L> {
             label.push(out);
         }
     }
+
+    fn foreign(&self, role: &str) -> Option<&'static str> {
+        self.as_ref().and_then(|label| label.foreign(role))
+    }
 }
 
 impl<A: LabelSet, B: LabelSet> LabelSet for (A, B) {
     fn push(self, out: &mut Vec<(&'static str, SharedString)>) {
         self.0.push(out);
         self.1.push(out);
+    }
+
+    fn foreign(&self, role: &str) -> Option<&'static str> {
+        self.0.foreign(role).or_else(|| self.1.foreign(role))
     }
 }
 
@@ -269,6 +332,13 @@ impl<A: LabelSet, B: LabelSet, C: LabelSet> LabelSet for (A, B, C) {
         self.0.push(out);
         self.1.push(out);
         self.2.push(out);
+    }
+
+    fn foreign(&self, role: &str) -> Option<&'static str> {
+        self.0
+            .foreign(role)
+            .or_else(|| self.1.foreign(role))
+            .or_else(|| self.2.foreign(role))
     }
 }
 
@@ -324,6 +394,19 @@ const fn check_declaration(name: &str, help: &str, scopes: Scopes) {
         assert!(
             is_role(scopes[i].1.as_bytes()),
             "the role of a scope is `source`, `sink`, `feed` or `deser`"
+        );
+        i += 1;
+    }
+}
+
+/// Refuses a role that does not exist in the list of a label.
+#[doc(hidden)]
+pub const fn check_roles(roles: &[&str]) {
+    let mut i = 0;
+    while i < roles.len() {
+        assert!(
+            is_role(roles[i].as_bytes()),
+            "the role of a label is `source`, `sink`, `feed` or `deser`"
         );
         i += 1;
     }

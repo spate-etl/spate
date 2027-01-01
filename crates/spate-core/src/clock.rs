@@ -1,5 +1,5 @@
-//! Injectable time, so a test controls the clock that time-dependent code
-//! reads.
+//! Supplies the time to code that depends on it, so a test can control the
+//! clock.
 //!
 //! Code whose behaviour depends on time reads it from an injected clock:
 //! [`Clock`] on OS threads, and [`tokio::Clock`] on the tokio runtime, whose

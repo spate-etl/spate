@@ -1,4 +1,4 @@
-//! Hash map and set aliases over seeded fast hashers.
+//! Fast hash maps and hash sets with seeded hashers.
 //!
 //! A map takes one of two hashers. [`FastMap`] and [`FastSet`] are for keys
 //! Spate produces: partitions, sequence numbers, metric labels.

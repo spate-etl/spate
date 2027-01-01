@@ -1,6 +1,8 @@
-//! Pipeline configuration: typed framework sections plus opaque
-//! per-component passthrough, loaded from YAML with `${VAR:-default}`
-//! environment interpolation and `${file:/path}` file reads.
+//! Reads the configuration of a pipeline from YAML.
+//!
+//! The sections of the framework are typed, and each component reads its own
+//! section. A value can come from an environment variable, as
+//! `${VAR:-default}`, or from a file, as `${file:/path}`.
 //!
 //! The framework owns the typed sections (`admin`, `backpressure`,
 //! `checkpoint`, `metrics`, `pipeline`) and validates them strictly

@@ -1,5 +1,4 @@
-//! Metrics: exporter installation and pre-registered handle structs for
-//! every pipeline stage.
+//! Registers the metrics of a pipeline and exports them.
 //!
 //! Spate instruments through the [`metrics`] facade; pipeline authors
 //! register custom metrics with the same macros and they are exported

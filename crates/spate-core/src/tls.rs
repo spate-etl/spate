@@ -1,6 +1,8 @@
-//! A connector's `tls:` section, and the trust roots its TLS client verifies
-//! a server against: the system trust store and the certificates in the
-//! section's `root_ca`.
+//! Reads the `tls:` section of a connector, and loads the certificates that it
+//! trusts.
+//!
+//! A TLS client verifies a server against these trust roots. They are the
+//! system trust store and the certificates in the `root_ca` of the section.
 //!
 //! [`TlsSection`] is always available. The loader needs the `tls-roots`
 //! feature.

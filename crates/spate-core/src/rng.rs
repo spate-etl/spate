@@ -1,7 +1,8 @@
-//! A seeded SplitMix64 stream, for draws that must replay from a seed: retry
-//! jitter, generated data, test corpora. [`fresh_seed`] gives a seed that
-//! differs between calls and between processes, for draws that must not
-//! line up across replicas.
+//! Random numbers that repeat for the same seed.
+//!
+//! Retry jitter, generated data and test corpora use this SplitMix64 stream.
+//! [`fresh_seed`] gives a seed that differs between calls and between
+//! processes, so the draws of two replicas do not match.
 //!
 //! This is not a cryptographic generator and must not be used as one.
 

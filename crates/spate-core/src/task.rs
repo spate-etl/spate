@@ -1,4 +1,4 @@
-//! Spawning tokio tasks and OS threads through handles that own them.
+//! Starts tasks and threads through handles that own them.
 //!
 //! [`spawn`] and [`spawn_on`] start a tokio task and return a [`TaskHandle`],
 //! which aborts the task when dropped. [`spawn_thread`] starts a named OS

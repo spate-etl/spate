@@ -192,9 +192,10 @@
 
 pub use spate_core::*;
 
-/// Curated imports for pipeline assemblies: one `use spate::prelude::*;`
-/// brings in the builder, chain entry points, and the types every
-/// assembly touches.
+/// The imports that most pipelines need.
+///
+/// `use spate::prelude::*;` brings in the builder, the entry points of a chain,
+/// and the types that every pipeline uses.
 ///
 /// Connector constructors are excluded; import those from their
 /// feature-gated modules ([`avro`], [`csv`], [`json`], [`kafka`], [`clickhouse`],

@@ -1,5 +1,4 @@
-//! Streaming record framing: the seam that cuts a decoded byte stream into
-//! records.
+//! Divides a stream of bytes into records.
 //!
 //! Framing is a **transport- and format-agnostic seam**. Any streaming or pull
 //! source (object-storage backfills in the S3 source, HTTP chunked bodies,
@@ -31,8 +30,10 @@
 
 use std::io::{self, Write};
 
-/// What one payload emitted by a source represents, so the framework can pair
-/// a source with a deserializer without the two being coordinated by hand.
+/// Says whether a source has already divided a payload into records.
+///
+/// The framework uses it to pair a source with a deserializer, so the two need
+/// no coordination by hand.
 ///
 /// - [`PerRecord`](FramingContract::PerRecord): the source already framed one
 ///   record per payload, having run a [`RecordFramer`] over its byte stream

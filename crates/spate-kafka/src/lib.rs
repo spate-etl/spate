@@ -1,4 +1,4 @@
-//! Kafka source, producer sink and work feed for the Spate framework.
+//! A source, a sink and a work feed for Kafka.
 //!
 //! # Source
 //!

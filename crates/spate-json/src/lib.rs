@@ -1,4 +1,4 @@
-//! JSON for the Spate framework.
+//! Decodes and encodes JSON.
 //!
 //! Decodes JSON payloads carried by a source (a Kafka message, a file line,
 //! an HTTP body) into either your own serde types ([`JsonSerdeDeserializer`])

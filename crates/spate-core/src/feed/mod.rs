@@ -1,4 +1,4 @@
-//! The work feed: the contract a queue-fed source reads its work through.
+//! Tells a source which work to read.
 //!
 //! A [`Feed`] carries [`Unit`]s from receipt to acknowledgement. A source
 //! [`receive`](Feed::receive)s units, reads each one, and

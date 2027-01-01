@@ -1,5 +1,7 @@
-//! Spate's object-storage sources, and the `object_store` client builder
-//! they share.
+//! The types that the object-storage sources share.
+//!
+//! The crate also holds the `object_store` client builder that those sources
+//! use.
 //!
 //! Applications depend on the [`spate`](https://crates.io/crates/spate) facade
 //! with feature `s3`, which turns on this crate's `s3` and `source` features.

@@ -1,4 +1,4 @@
-//! CSV and TSV for the Spate framework.
+//! Decodes and encodes CSV and TSV.
 //!
 //! Two sections, `csv:` and `tsv:`, each read by a format: [`CsvFormat`] or
 //! [`TsvFormat`]. A format hands out a deserializer that decodes the records

@@ -1,5 +1,7 @@
-//! Operator chain: statically composed push stages behind one type-erasure
-//! boundary per batch.
+//! The operators that transform records, such as `map` and `filter`.
+//!
+//! The operators of a pipeline form one chain. The chain is composed at
+//! compile time, and each batch crosses one type-erased boundary.
 //!
 //! Stages compose via [`Collector`] (monomorphized, so a whole chain compiles
 //! to one loop); the only virtual call on the data path is

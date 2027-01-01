@@ -11,6 +11,7 @@ use std::sync::Arc;
 use url::Url;
 
 /// What a connector builds a store from.
+#[doc(hidden)]
 #[derive(Clone, Copy)]
 pub struct StoreSpec<'a> {
     /// The store's URL: its scheme picks the client, and its host or path the
@@ -63,6 +64,7 @@ impl std::fmt::Debug for StoreSpec<'_> {
 }
 
 /// What [`build`] returns.
+#[doc(hidden)]
 pub struct BuiltStore {
     /// The store.
     pub store: Box<dyn ObjectStore>,
@@ -112,6 +114,7 @@ impl std::fmt::Debug for BuiltStore {
 ///   names what set the endpoint in the same way.
 /// - The text of `object_store`'s error, or of a `store_roots` failure
 ///   anchored at `root_ca` under `store_at`.
+#[doc(hidden)]
 pub fn build(
     spec: &StoreSpec<'_>,
     system: impl FnOnce() -> SystemRoots,

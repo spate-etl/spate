@@ -36,6 +36,7 @@ pub(crate) fn addressable(key: &str) -> bool {
 }
 
 /// One object a listing page named, as the page gave it.
+#[doc(hidden)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ListedObject {
     /// The object's key.
@@ -50,6 +51,7 @@ pub struct ListedObject {
 
 /// The objects the HTTP connector took out of listing pages, in page
 /// order. Shared between the connector and the caller that drains it.
+#[doc(hidden)]
 #[derive(Clone, Debug, Default)]
 pub struct UnaddressableKeys(Arc<Mutex<Vec<ListedObject>>>);
 
@@ -113,6 +115,7 @@ impl StoreConnector {
 
 /// Where a client's trusted CAs come from, which the hint for a rejected
 /// certificate names.
+#[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TrustHint {
     /// The key that adds a CA, when the source accepts one.
@@ -123,6 +126,7 @@ pub struct TrustHint {
 
 /// A failed request, with the [`TrustHint`] of the client that made it. Its
 /// text and source are the failure's own.
+#[doc(hidden)]
 #[derive(Debug)]
 pub struct Hinted {
     /// Where the client that made the request trusts a CA from.
@@ -279,6 +283,7 @@ async fn bounded_failure(response: HttpResponse) -> HttpResponse {
 /// A listing page named, as the token for the next page, the token of the
 /// request that fetched it. `object_store` follows any token that is not
 /// empty, so such a store would be asked for the same page without end.
+#[doc(hidden)]
 #[derive(Debug)]
 pub struct ListingStalled;
 

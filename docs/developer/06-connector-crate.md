@@ -584,15 +584,17 @@ Add the crate to [`crates/spate/Cargo.toml`](repo:crates/spate/Cargo.toml) as an
 Then make two changes in [`crates/spate/src/lib.rs`](repo:crates/spate/src/lib.rs):
 
 - Re-export the crate behind its feature, with `#[doc(inline)]` and no comment of its own.
+  If the crate hides an item, put `#[doc(hidden)]` on the definition of the item and on its re-export.
 - Add a row to the table of each role that the crate has.
   Put a feature that only adds to the connector in the table under "Other features".
 
 **Why:** docs.rs then lists the connector with its description, and a search in the `spate` docs finds its types.
 If the re-export has a comment, rustdoc shows it before the crate's own description, so the page describes the connector twice.
+If only the re-export of an item is hidden, the `spate` docs still list the item.
 
 **Follow:** the re-export of `spate-sqs` in the same file.
 
-**Checked by:** the test `every_feature_has_a_table_row` in [`crates/spate/tests/manifest.rs`](repo:crates/spate/tests/manifest.rs) for the row, and review for the rest.
+**Checked by:** the test `every_feature_has_a_table_row` in [`crates/spate/tests/manifest.rs`](repo:crates/spate/tests/manifest.rs) for at least one row for each feature, and review for the rest.
 
 ### Write the README
 

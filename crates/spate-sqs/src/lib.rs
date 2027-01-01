@@ -1,4 +1,4 @@
-//! Amazon SQS work-feed backend for Spate.
+//! Uses an Amazon SQS queue as a work feed.
 //!
 //! [`SqsFeed`] is a [`Feed`](spate_core::feed::Feed) over one SQS standard
 //! queue. A pipeline names it in its `feed:` section, beside the `sqs` store

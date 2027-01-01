@@ -1,5 +1,7 @@
-//! The S3 client, the `s3` store it is built from, and, with the `source`
-//! feature, the S3 source reading through a work feed.
+//! The S3 client and its settings, and the source that reads objects from S3.
+//!
+//! The source needs the `source` feature of `spate-object-store`, which the
+//! `s3` feature of `spate` turns on. The source reads through a work feed.
 //!
 //! [`S3StoreConfig`] is an `s3` store's settings: the client's `object_store`
 //! options and its trust roots, read from a `stores:` entry or built in code.

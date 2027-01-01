@@ -1,5 +1,6 @@
-//! Source abstraction: a control plane ([`Source`]) and a data plane
-//! ([`SourceLane`]).
+//! Reads records from an external system.
+//!
+//! [`Source`] is the control plane, and [`SourceLane`] is the data plane.
 //!
 //! A source is poll-based rather than a `futures::Stream`. The control plane
 //! surfaces lane assignment and revocation as events and owns commits and

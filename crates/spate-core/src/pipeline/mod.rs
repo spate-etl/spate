@@ -1,5 +1,7 @@
-//! Pipeline runtime: driver threads, the source controller, and process
-//! assembly. Driver threads run unpinned unless `pipeline.pinning` is
+//! Builds a pipeline and runs it.
+//!
+//! The module assembles the process and starts the driver threads and the
+//! source controller. Driver threads run unpinned unless `pipeline.pinning` is
 //! [`compact`](crate::config::PinningMode::Compact).
 //!
 //! Thread anatomy:

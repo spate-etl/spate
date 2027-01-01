@@ -1,5 +1,7 @@
-//! Structured logging: `tracing` initialization (JSON for Kubernetes) and
-//! rate-limited hot-path logging helpers.
+//! Sets up structured logs, and limits how often a log line repeats.
+//!
+//! [`init`] sets up `tracing`, and [`LogFormat::Json`] is the format for
+//! Kubernetes. [`RateLimit`] is for log lines on the hot path.
 //!
 //! # Levels
 //!
@@ -444,9 +446,11 @@ impl RateLimit {
     }
 }
 
-/// `tracing::warn!` behind a [`RateLimit`]. When events were suppressed
-/// since the last allowed one, the emitted line carries a `suppressed`
-/// field with the count.
+/// Logs a warning, and limits how often the line repeats.
+///
+/// The macro is `tracing::warn!` behind a [`RateLimit`]. When events were
+/// suppressed since the last allowed one, the emitted line carries a
+/// `suppressed` field with the count.
 ///
 /// `rate_limited_warn!(LIMIT, fields.., "message")` decides on the system
 /// clock. `rate_limited_warn!(LIMIT, at: now, fields.., "message")` decides

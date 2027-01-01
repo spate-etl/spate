@@ -1,4 +1,4 @@
-//! Core record types: payloads, metadata, and the flow-control signal.
+//! A record, its payload and its metadata.
 //!
 //! A [`Record`] is what moves through an operator chain: a payload (which
 //! may borrow from the source's buffers), a [`Copy`] metadata struct, and a
@@ -15,7 +15,7 @@ use std::panic::RefUnwindSafe;
 
 use crate::checkpoint::AckRef;
 
-/// Flow-control result of pushing one record downstream.
+/// Says whether the chain can take another record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Flow {
     /// Keep pushing.
@@ -31,7 +31,9 @@ pub enum Flow {
     Blocked,
 }
 
-/// Identifier of a source partition (dense, source-assigned).
+/// The number of a source partition.
+///
+/// The source assigns the numbers, and they are dense.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PartitionId(pub u32);
 
@@ -42,8 +44,10 @@ pub struct PartitionId(pub u32);
 /// chunk from ingest when its minimum is this value.
 pub const NO_EVENT_TIME_MS: i64 = i64::MAX;
 
-/// Per-record metadata. `Copy`, no drop glue, so it moves through operators
-/// for free and never touches the heap.
+/// The partition, offset, event time and key hash of a record.
+///
+/// The type is `Copy` and has no drop glue, so operators move it at no cost
+/// and it never touches the heap.
 #[derive(Clone, Copy, Debug)]
 pub struct RecordMeta {
     /// Source partition this record was read from.
@@ -59,7 +63,7 @@ pub struct RecordMeta {
     pub key_hash: Option<u64>,
 }
 
-/// A record flowing through the chain.
+/// One record as it moves through the chain.
 #[derive(Debug)]
 pub struct Record<T> {
     /// The payload; may borrow from the source's buffers.
@@ -84,7 +88,9 @@ impl<T> Record<T> {
     }
 }
 
-/// A raw payload borrowed from the source's buffers, valid for `'buf`.
+/// The bytes and the position of one payload, borrowed from the source.
+///
+/// The payload is valid for `'buf`.
 ///
 /// A source outside this crate builds one with [`RawPayload::new`] and the
 /// `with_*` methods, because the struct is `#[non_exhaustive]`.
@@ -167,9 +173,11 @@ impl<'buf> RawPayload<'buf> {
     }
 }
 
-/// One header of a payload. A header name is bytes, because a producer can
-/// write a name that is not UTF-8. A value is absent when the producer sent
-/// a null, which is distinct from an empty value.
+/// One header of a payload.
+///
+/// A header name is bytes, because a producer can write a name that is not
+/// UTF-8. A value is absent when the producer sent a null, which is distinct
+/// from an empty value.
 ///
 /// `Debug` shows lengths only, never the name or value.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -189,8 +197,11 @@ impl fmt::Debug for Header<'_> {
     }
 }
 
-/// What a source knows about a payload beyond its bytes and position,
-/// implemented by the source and read through [`Attributes`].
+/// Supplies what a source knows about a payload, such as its headers and its
+/// topic.
+///
+/// A source implements the trait, and code reads the values through
+/// [`Attributes`].
 ///
 /// Every method defaults to none. Reads run on the pipeline thread for each
 /// record that asks, so a read does no I/O and never blocks. A read may do
@@ -232,8 +243,10 @@ pub trait AttributeSource: Sync + RefUnwindSafe {
     }
 }
 
-/// The attributes of one payload, valid for `'buf`. `Copy`, two words wide
-/// (a trait object reference), and empty unless the source set them.
+/// What a source knows about one payload, such as its headers and its topic.
+///
+/// The attributes are valid for `'buf`. The type is `Copy` and two words wide
+/// (a trait object reference). It is empty unless the source set it.
 ///
 /// `Debug` shows the header count and whether the topic, bucket and object
 /// are set, never their content.
@@ -304,7 +317,7 @@ impl fmt::Debug for Attributes<'_> {
     }
 }
 
-/// Iterator over a payload's headers, from [`Attributes::headers`].
+/// An iterator over the headers of a payload, from [`Attributes::headers`].
 ///
 /// `Debug` shows how many indexes are left, never header content.
 #[derive(Clone)]
@@ -342,9 +355,10 @@ impl fmt::Debug for Headers<'_> {
     }
 }
 
-/// An owned copy of a payload's attributes, for a payload kept past its
-/// batch and for tests. Build one with the `with_*` methods, or copy one
-/// with `OwnedAttributes::from(attributes)`.
+/// An owned copy of the attributes of a payload.
+///
+/// Use it for a payload kept past its batch, and in tests. Build one with the
+/// `with_*` methods, or copy one with `OwnedAttributes::from(attributes)`.
 ///
 /// `Debug` shows the header count and whether the topic, bucket and object
 /// are set, never their content.

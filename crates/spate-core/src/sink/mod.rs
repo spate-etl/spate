@@ -1,5 +1,7 @@
-//! Sink abstraction: pipeline threads encode, shard workers batch and
-//! write.
+//! Writes records to a destination in batches.
+//!
+//! Pipeline threads encode the records. Shard workers collect them into
+//! batches and write the batches.
 //!
 //! The division of labour (ADR-0006):
 //!

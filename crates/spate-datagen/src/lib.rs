@@ -1,5 +1,5 @@
-//! Synthetic commerce-event source for Spate, giving a pipeline you can run
-//! with nothing installed.
+//! Makes synthetic storefront events, so a pipeline can run with nothing
+//! installed.
 //!
 //! Every other source in this workspace needs infrastructure before it says
 //! anything: a broker or a bucket. That prerequisite is the first thing
@@ -38,9 +38,10 @@
 //! # Referential integrity without coordination
 //!
 //! Each lane owns a **disjoint** slice of the order-id space
-//! (`order_id = n × partitions + lane_index`) and keeps its own bounded ring
-//! of the orders it has placed and captured. A payment or a refund is drawn
-//! from that ring, so it always references an order:
+//! (`order_id = n × partitions + lane_index`) and keeps two bounded rings of its
+//! own. One holds the orders that it placed, and the other holds the orders
+//! that it captured. A payment is drawn from the first ring and a refund from
+//! the second, so each always references an order:
 //!
 //! - the same lane minted, and therefore the **same partition**;
 //! - at a **strictly greater offset**, because the lane released the order

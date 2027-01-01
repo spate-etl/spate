@@ -1,4 +1,4 @@
-//! Admin HTTP server: `/metrics`, `/healthz`, and `/readyz`.
+//! Serves `/metrics`, `/healthz` and `/readyz` over HTTP.
 //!
 //! One small hyper server per process, running on the I/O runtime. Probe
 //! semantics:

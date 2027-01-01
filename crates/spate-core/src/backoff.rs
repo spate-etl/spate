@@ -1,5 +1,8 @@
-//! Capped exponential backoff with seeded pseudo-jitter, for retry
-//! loops in the engine and in connectors.
+//! Calculates how long to wait before each retry.
+//!
+//! The wait grows exponentially up to a limit. Jitter from a seeded generator
+//! can shorten it. Retry loops in the engine and in connectors use this
+//! module.
 
 use crate::rng::SplitMix64;
 use std::time::Duration;

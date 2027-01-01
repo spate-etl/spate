@@ -1,5 +1,7 @@
-//! Backpressure: the global in-flight byte budget and the watermark
-//! pause/resume controller with hysteresis.
+//! Limits the data in memory, and pauses the source when the sink is slow.
+//!
+//! The module holds the global in-flight byte budget and the controller that
+//! pauses and resumes the source.
 //!
 //! Invariant (INV-2): source threads never block on sends. The poll loop
 //! pauses its source lanes and *keeps polling* when the in-flight budget

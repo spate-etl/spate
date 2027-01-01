@@ -1,4 +1,4 @@
-//! Avro deserialization for the Spate framework.
+//! Decodes Avro, with a fixed schema or with schemas from a schema registry.
 //!
 //! Decodes bare Avro datums as carried by Kafka messages (Confluent wire
 //! format of magic byte + schema id + datum, Avro single-object encoding,

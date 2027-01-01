@@ -1,4 +1,4 @@
-//! Error taxonomy and per-stage error policies.
+//! The errors of a pipeline, and the policies for a record that fails.
 //!
 //! A pipeline failure falls into one of three classes (ADR-0010):
 //! *retryable* (transient I/O, handled by the sink retry layer),
@@ -26,8 +26,9 @@ pub enum ErrorPolicy {
     Fail,
 }
 
-/// Broad classification used in metrics labels (`error_type`) and by the
-/// retry layer.
+/// The class of an error: retryable, record-level or fatal.
+///
+/// Metrics carry it in the `error_type` label, and the retry layer uses it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ErrorClass {
@@ -39,9 +40,12 @@ pub enum ErrorClass {
     Fatal,
 }
 
-/// An unrecoverable pipeline failure: an invariant was violated or a
-/// `Fail`-policy stage tripped. The pipeline transitions to `Failed`, the
-/// partition watermarks stop advancing, and the process exits non-zero.
+/// An error that stops the pipeline.
+///
+/// Some causes are a violated invariant, a failed record in a stage with the
+/// `Fail` policy, and a fatal error from the source. The pipeline moves to
+/// `Failed`, the partition watermarks stop advancing, and the process exits
+/// non-zero.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("fatal error in {component}: {reason}")]
 #[non_exhaustive]
@@ -200,7 +204,7 @@ impl DeserErrorKind {
     }
 }
 
-/// A payload could not be deserialized.
+/// The error when a payload cannot be deserialized.
 ///
 /// The chain logs the reason for a skipped payload and uses it as the
 /// pipeline's failure reason, so a deserializer keeps the payload's content
@@ -371,7 +375,7 @@ pub enum SourceErrorKind {
     Fatal,
 }
 
-/// A source failed to poll, commit, or manage its assignment.
+/// The error when a source cannot poll, commit or manage its assignment.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct SourceError {
@@ -416,7 +420,7 @@ pub enum SinkErrorKind {
     Fatal,
 }
 
-/// A sink failed to write a batch.
+/// The error when a sink cannot encode or write records.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct SinkError {
@@ -515,11 +519,14 @@ pub fn chain(err: &(dyn std::error::Error + 'static)) -> String {
     rendered
 }
 
-/// The TLS rejection in an error's source chain, as an
-/// `Option<&rustls::Error>`: a certificate the client failed to verify, an
-/// alert in [`TLS_REJECTION_ALERTS`](crate::error::TLS_REJECTION_ALERTS), or a
-/// peer that shares no protocol version, cipher suite or other handshake
-/// parameter with the client (`PeerIncompatible`).
+/// Finds the TLS rejection in the source chain of an error.
+///
+/// The result is an `Option<&rustls::Error>`. Each of these is a rejection:
+///
+/// - A certificate that the client failed to verify.
+/// - An alert in [`TLS_REJECTION_ALERTS`](crate::error::TLS_REJECTION_ALERTS).
+/// - A peer that shares no protocol version, cipher suite or other handshake
+///   parameter with the client (`PeerIncompatible`).
 ///
 /// The first argument is the path to the caller's `rustls` crate, such as
 /// `rustls`, or the path a crate re-exports it under, and the second an
@@ -543,9 +550,11 @@ macro_rules! tls_rejection {
     };
 }
 
-/// The reason text for a TLS error, as a `String`: the error's own text, and
-/// for a certificate from an issuer the client does not trust, how to trust
-/// it.
+/// Makes the reason text for a TLS error.
+///
+/// The result is a `String` with the error's own text. For a certificate from
+/// an issuer that the client does not trust, it also says how to trust the
+/// issuer.
 ///
 /// The first argument is the path to the caller's `rustls` crate, as for
 /// [`tls_rejection!`], the second an `&rustls::Error`, and the third an
@@ -564,9 +573,10 @@ macro_rules! tls_reason {
     }};
 }
 
-/// How to trust the issuer of a certificate the client rejected, as an
-/// `Option<String>`: `Some` for a certificate from an issuer the client does
-/// not trust, and `None` for any other TLS error.
+/// Says how to trust the issuer of a certificate that the client rejected.
+///
+/// The result is an `Option<String>`. It is `Some` for a certificate from an
+/// issuer that the client does not trust, and `None` for any other TLS error.
 ///
 /// A connector puts the hint in its error's reason and attaches the client's
 /// error as the source, which already carries the TLS error's text. The

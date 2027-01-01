@@ -1,4 +1,4 @@
-//! Checkpointing: acknowledgment tracking and watermark commits.
+//! Tracks which records are complete, and saves the position of the source.
 //!
 //! One [`AckRef`] is created per source poll batch (by an [`AckIssuer`] on
 //! the polling thread) and cloned into every record derived from that batch.

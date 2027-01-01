@@ -1,5 +1,7 @@
-//! Deserialization contract: one borrowed payload in, 0..N records out,
-//! push-style.
+//! Decodes a payload into records.
+//!
+//! A [`Deserializer`] borrows one payload and pushes each record that it
+//! decodes. One payload can hold any number of records, or none.
 //!
 //! The [`RecFamily`] lifetime→type family lets a lifetime-parameterized
 //! record type cross generic and dyn boundaries (ADR-0013). Deserializers

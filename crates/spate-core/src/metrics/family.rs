@@ -839,4 +839,19 @@ mod tests {
             assert_eq!(refusal("items", "D.", vec![("kafka", *role)].leak()), None);
         }
     }
+
+    /// Pins that a label refuses an unknown role at any position of its list.
+    #[test]
+    fn a_label_refuses_a_role_that_does_not_exist() {
+        for roles in [&["reader"][..], &["source", "sinks"], &["", "feed"]] {
+            let refused = std::panic::catch_unwind(|| check_roles(roles));
+            let payload = refused.expect_err("a refused role");
+            assert_eq!(
+                payload.downcast_ref::<&str>(),
+                Some(&"the role of a label is `source`, `sink`, `feed` or `deser`"),
+                "{roles:?}"
+            );
+        }
+        check_roles(names::ROLE_SEGMENTS);
+    }
 }

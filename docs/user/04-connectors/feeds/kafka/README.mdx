@@ -6,6 +6,7 @@ description: "The Kafka feed shares work units between workers through Kafka top
 
 import FeedOptions from '../../../../_options/KafkaFeedConfig.mdx';
 import KafkaAuthentication from '../../_shared/kafka/authentication.mdx';
+import KafkaFeedMetrics from '../../../../_metrics/kafka_feed.mdx';
 
 The Kafka feed gives each worker of a pipeline
 [work units](../../../07-reference/glossary.mdx#work-unit) from a Kafka topic,
@@ -398,45 +399,15 @@ Each worker reads the whole attempt topic before its first unit.
 have, such as `spate_feed_units_failed_total`. The Kafka feed adds the metrics
 in this list. The `client` label is `consumer` or `producer`.
 
-| Metric | Type | Extra labels | Description |
-|---|---|---|---|
-| `spate_kafka_feed_attempt_write_duration_seconds` | histogram | | Time to record an attempt, with retries. Its `_count` is the number of attempts recorded. |
-| `spate_kafka_feed_retry_writes_total` | counter | | Units written to the retry topic. |
-| `spate_kafka_feed_dead_letter_writes_total` | counter | `reason` (`attempt_cap`\|`no_unit`) | Messages written to the dead-letter topic. `attempt_cap` is a unit that reached the limit. `no_unit` is a message with a key that is not UTF-8. |
-| `spate_kafka_feed_offsets_skipped_total` | counter | `topic` | Offsets that retention deleted before the group finished them. See [When retention deletes a unit's message](#when-retention-deletes-a-units-message). |
-| `spate_kafka_feed_group_healthy` | gauge | `client="consumer"` | 1 when the worker is a stable member of the group. 0 during a rebalance. |
-| `spate_kafka_feed_group_assignment_size` | gauge | `client="consumer"` | Partitions assigned to the worker. |
-| `spate_kafka_feed_group_rebalances_total` | counter | `client="consumer"` | Group rebalances that the client counted. |
-| `spate_kafka_feed_rx_messages_total` | counter | `client="consumer"` | Messages received. |
-| `spate_kafka_feed_rx_message_bytes_total` | counter | `client="consumer"` | Message bytes received. |
-| `spate_kafka_feed_fetch_queue_messages` | gauge | `client="consumer"` | Messages in the client's queue, for the work and retry topics together. |
-| `spate_kafka_feed_fetch_queue_bytes` | gauge | `client="consumer"` | Bytes in the client's queue, without keys and headers. |
-| `spate_kafka_feed_reply_queue_depth` | gauge | `client="consumer"` | Client events that wait for the feed. |
-| `spate_kafka_feed_broker_connects_total` | counter | `client="consumer"` | Connection attempts. |
-| `spate_kafka_feed_broker_disconnects_total` | counter | `client="consumer"` | Closed connections. |
-| `spate_kafka_feed_partition_not_fetching` | gauge | `client="consumer"`, `topic`, `partition` ⚠ | 1 when the worker has the partition but does not read it. |
-| `spate_kafka_feed_broker_throttle_avg_seconds` | gauge | `client="consumer"`, `broker` | Mean throttle time. |
-| `spate_kafka_feed_broker_throttle_p99_seconds` | gauge | `client="consumer"`, `broker` | 99th percentile throttle time. |
-| `spate_kafka_feed_produce_queue_messages` | gauge | `client="producer"` | Messages in the producer's queue. |
-| `spate_kafka_feed_produce_queue_bytes` | gauge | `client="producer"` | Bytes in the producer's queue. |
-| `spate_kafka_feed_tx_messages_total` | counter | `client="producer"` | Messages that the brokers confirmed. |
-| `spate_kafka_feed_tx_message_bytes_total` | counter | `client="producer"` | Bytes of messages that the brokers confirmed. |
-| `spate_kafka_feed_broker_int_latency_avg_seconds` | gauge | `client="producer"`, `broker` | Mean time that a message waits in the producer's queue. |
-| `spate_kafka_feed_broker_int_latency_p99_seconds` | gauge | `client="producer"`, `broker` | 99th percentile time that a message waits in the producer's queue. |
-| `spate_kafka_feed_broker_outbuf_latency_avg_seconds` | gauge | `client="producer"`, `broker` | Mean time that a request waits before the client sends it. |
-| `spate_kafka_feed_broker_outbuf_latency_p99_seconds` | gauge | `client="producer"`, `broker` | 99th percentile time that a request waits before the client sends it. |
-| `spate_kafka_feed_tx_requests_total` | counter | `client` | Requests sent to brokers. |
-| `spate_kafka_feed_tx_bytes_total` | counter | `client` | Bytes sent to brokers. |
-| `spate_kafka_feed_rx_responses_total` | counter | `client` | Responses received from brokers. |
-| `spate_kafka_feed_rx_bytes_total` | counter | `client` | Bytes received from brokers. |
-| `spate_kafka_feed_broker_tx_retries_total` | counter | `client` | Requests sent again. |
-| `spate_kafka_feed_broker_req_timeouts_total` | counter | `client` | Requests that timed out. |
-| `spate_kafka_feed_broker_up` | gauge | `client`, `broker` | 1 when the client has a connection to the broker. |
-| `spate_kafka_feed_broker_tx_errors_total` | counter | `client`, `broker` | Failed transmissions to the broker. |
-| `spate_kafka_feed_broker_rtt_avg_seconds` | gauge | `client`, `broker` | Mean round-trip time. |
-| `spate_kafka_feed_broker_rtt_p99_seconds` | gauge | `client`, `broker` | 99th percentile round-trip time. |
+<KafkaFeedMetrics />
 
-Metrics with ⚠ need `metrics.per_partition_detail: true`.
+The fetch queue holds the messages of the work topic and the retry topic
+together.
+[When retention deletes a unit's message](#when-retention-deletes-a-units-message)
+explains the skipped offsets.
+
+The `spate_kafka_feed_broker_*_total` counters do not include the consumer's
+connection to the group coordinator.
 
 The time metrics with a `broker` label cover the last `statistics_interval`. Do
 not add or average them across brokers or workers. Use `max()` instead.

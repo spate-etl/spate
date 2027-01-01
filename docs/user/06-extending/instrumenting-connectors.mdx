@@ -197,13 +197,19 @@ author leaves the line out. A pipeline never checks the scope. A test that takes
 its `Meter` from `Meter::runtime_scope` panics when the declaration does not
 list the scope of that `Meter`.
 
+A label can apply to some of those roles only. Its `struct` form then lists the
+roles that set it, such as `struct StatsClient: "client" in source, feed;`. The
+documentation shows the label for those roles. Put the label in an `Option`, so
+that the other roles can leave it out. A test that takes its `Meter` from
+`Meter::runtime_scope` panics when a role sets a label that does not list it.
+
 The compiler refuses a declaration in these cases:
 
 - The description is missing or empty.
 - The name of a counter does not end in `_total`.
 - The name starts with `spate_` or a role segment, or holds a character outside
   lowercase `[a-z0-9_]`.
-- The role of a scope does not exist.
+- The role of a scope or of a label does not exist.
 
 A call with a wrong, a missing or a swapped label does not compile either.
 

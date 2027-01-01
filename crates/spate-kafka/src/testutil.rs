@@ -104,6 +104,18 @@ pub(crate) fn window(avg: i64, p99: i64, cnt: i64) -> Window {
     }
 }
 
+/// A connected broker that sampled every latency window.
+pub(crate) fn sampled_broker() -> Broker {
+    let sampled = || Some(window(1, 2, 1));
+    Broker {
+        rtt: sampled(),
+        throttle: sampled(),
+        int_latency: sampled(),
+        outbuf_latency: sampled(),
+        ..broker_stats("k1:9092/1", "learned", 1)
+    }
+}
+
 /// Raise `code` as `client`'s fatal error, with `reason` as its text.
 pub(crate) fn raise_fatal<C: ClientContext>(client: &Client<C>, code: RespErr, reason: &CStr) {
     // SAFETY: `client` is live for the call, and `reason` is NUL-terminated.

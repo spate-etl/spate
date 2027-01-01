@@ -2,8 +2,8 @@
 //! `spate_kafka_feed_*` metric families.
 //!
 //! [`KafkaProducerStatsMetrics`] translates the periodic
-//! [`Statistics`] snapshot into the connector-owned families [the metrics
-//! reference] documents under Kafka sink. Unlike the source (whose snapshots
+//! [`Statistics`] snapshot into the connector-owned families that
+//! this module and the source metrics module declare. Unlike the source (whose snapshots
 //! are drained on the controller thread), the sink has no control-plane tick:
 //! the producer's `ClientContext::stats` callback publishes directly from
 //! the producer's poll thread, once per statistics interval and never on
@@ -31,27 +31,56 @@
 //! across brokers or processes (`max()` is the only defensible
 //! cross-series operator). Windows that sampled nothing publish no series
 //! (a `0` would read as "no latency" rather than "no data").
-//!
-//! [the metrics reference]: https://spate.kainth.dev/docs/user/reference/metrics
 
+use crate::client::COMPONENT_TYPE;
 use crate::metrics::{
     BROKER_REQ_TIMEOUTS_TOTAL, BROKER_RTT_AVG_SECONDS, BROKER_RTT_P99_SECONDS,
-    BROKER_TX_ERRORS_TOTAL, BROKER_TX_RETRIES_TOTAL, BROKER_UP, ExtraLabels, L_BROKER, L_CLIENT,
-    RX_BYTES_TOTAL, RX_RESPONSES_TOTAL, StatsGrowth, StatsTranslator, TX_BYTES_TOTAL,
-    TX_REQUESTS_TOTAL, WindowGauges, us_to_secs, with_extra,
+    BROKER_TX_ERRORS_TOTAL, BROKER_TX_RETRIES_TOTAL, BROKER_UP, BrokerName, RX_BYTES_TOTAL,
+    RX_RESPONSES_TOTAL, StatsClient, StatsGrowth, StatsTranslator, TX_BYTES_TOTAL,
+    TX_REQUESTS_TOTAL, WindowGauges, us_to_secs,
 };
-use rdkafka::statistics::Statistics;
+use rdkafka::statistics::{Broker, Statistics};
 use spate_core::hash::{FastMap, FastSet};
-use spate_core::metrics::{Counter, Gauge, Meter, SharedString};
+use spate_core::metric;
+use spate_core::metrics::{Counter, Gauge, Meter};
 
-const TX_MESSAGES_TOTAL: &str = "tx_messages_total";
-const TX_MESSAGE_BYTES_TOTAL: &str = "tx_message_bytes_total";
-const PRODUCE_QUEUE_MESSAGES: &str = "produce_queue_messages";
-const PRODUCE_QUEUE_BYTES: &str = "produce_queue_bytes";
-const BROKER_INT_LATENCY_AVG_SECONDS: &str = "broker_int_latency_avg_seconds";
-const BROKER_INT_LATENCY_P99_SECONDS: &str = "broker_int_latency_p99_seconds";
-const BROKER_OUTBUF_LATENCY_AVG_SECONDS: &str = "broker_outbuf_latency_avg_seconds";
-const BROKER_OUTBUF_LATENCY_P99_SECONDS: &str = "broker_outbuf_latency_p99_seconds";
+metric! {
+    in COMPONENT_TYPE.sink, COMPONENT_TYPE.feed;
+
+    /// Messages that the producer holds, until the brokers confirm them or the
+    /// write fails.
+    PRODUCE_QUEUE_MESSAGES: GaugeFamily<Option<StatsClient>> = "produce_queue_messages";
+
+    /// Bytes of the values of the messages that the producer holds, without keys
+    /// and headers.
+    PRODUCE_QUEUE_BYTES: GaugeFamily<Option<StatsClient>> = "produce_queue_bytes";
+
+    /// Messages that the producer put in a request to a broker. It does not
+    /// show that the broker confirmed them.
+    TX_MESSAGES_TOTAL: CounterFamily<Option<StatsClient>> = "tx_messages_total";
+
+    /// Bytes of the keys and values of the messages that the producer put in a
+    /// request to a broker.
+    TX_MESSAGE_BYTES_TOTAL: CounterFamily<Option<StatsClient>> = "tx_message_bytes_total";
+
+    /// Mean time that a message waits in the producer's queue.
+    BROKER_INT_LATENCY_AVG_SECONDS: GaugeFamily<(Option<StatsClient>, BrokerName)> =
+        "broker_int_latency_avg_seconds";
+
+    /// 99th percentile of the time that a message waits in the producer's
+    /// queue.
+    BROKER_INT_LATENCY_P99_SECONDS: GaugeFamily<(Option<StatsClient>, BrokerName)> =
+        "broker_int_latency_p99_seconds";
+
+    /// Mean time that a request waits before the producer sends it.
+    BROKER_OUTBUF_LATENCY_AVG_SECONDS: GaugeFamily<(Option<StatsClient>, BrokerName)> =
+        "broker_outbuf_latency_avg_seconds";
+
+    /// 99th percentile of the time that a request waits before the producer
+    /// sends it.
+    BROKER_OUTBUF_LATENCY_P99_SECONDS: GaugeFamily<(Option<StatsClient>, BrokerName)> =
+        "broker_outbuf_latency_p99_seconds";
+}
 
 /// Handles for the producer statistics families. Named for the producer
 /// client because a sink and a feed both use it. Owned behind a mutex by
@@ -60,8 +89,8 @@ const BROKER_OUTBUF_LATENCY_P99_SECONDS: &str = "broker_outbuf_latency_p99_secon
 #[derive(Debug)]
 pub(crate) struct KafkaProducerStatsMetrics {
     meter: Meter,
-    /// Labels on every series, ahead of `broker`.
-    extra: ExtraLabels,
+    /// The `client` label of every series.
+    client: Option<StatsClient>,
     tx_requests: Counter,
     tx_bytes: Counter,
     rx_responses: Counter,
@@ -89,11 +118,10 @@ struct BrokerHandles {
 }
 
 impl BrokerHandles {
-    fn new(meter: &Meter, extra: &[(&'static str, SharedString)], broker: &str) -> Self {
-        let labels = with_extra(extra, &[(L_BROKER, broker.to_owned().into())]);
+    fn new(meter: &Meter, labels: (Option<StatsClient>, BrokerName)) -> Self {
         BrokerHandles {
-            up: meter.gauge_named(BROKER_UP, &labels),
-            tx_errors: meter.counter_named(BROKER_TX_ERRORS_TOTAL, &labels),
+            up: meter.gauge(&BROKER_UP, labels.clone()),
+            tx_errors: meter.counter(&BROKER_TX_ERRORS_TOTAL, labels),
             rtt: None,
             int_latency: None,
             outbuf_latency: None,
@@ -121,32 +149,33 @@ impl StatsTranslator for KafkaProducerStatsMetrics {
 impl KafkaProducerStatsMetrics {
     /// Resolve all fixed handles. Called once from `attach_metrics`.
     pub(crate) fn new(meter: Meter) -> Self {
-        Self::with_labels(meter, Vec::new())
+        Self::with_client(meter, None)
     }
 
     /// Resolve all fixed handles for a feed's producer: every series carries
     /// `client="producer"`. Called from the feed's `attach_metrics`.
     pub(crate) fn for_feed(meter: Meter) -> Self {
-        Self::with_labels(meter, vec![(L_CLIENT, "producer".into())])
+        Self::with_client(meter, Some(StatsClient::new("producer")))
     }
 
-    fn with_labels(meter: Meter, extra: ExtraLabels) -> Self {
-        let e = extra.as_slice();
+    fn with_client(meter: Meter, client: Option<StatsClient>) -> Self {
+        let counter = |family| meter.counter(family, client.clone());
+        let gauge = |family| meter.gauge(family, client.clone());
         KafkaProducerStatsMetrics {
-            tx_requests: meter.counter_named(TX_REQUESTS_TOTAL, e),
-            tx_bytes: meter.counter_named(TX_BYTES_TOTAL, e),
-            rx_responses: meter.counter_named(RX_RESPONSES_TOTAL, e),
-            rx_bytes: meter.counter_named(RX_BYTES_TOTAL, e),
-            tx_messages: meter.counter_named(TX_MESSAGES_TOTAL, e),
-            tx_message_bytes: meter.counter_named(TX_MESSAGE_BYTES_TOTAL, e),
-            produce_queue_messages: meter.gauge_named(PRODUCE_QUEUE_MESSAGES, e),
-            produce_queue_bytes: meter.gauge_named(PRODUCE_QUEUE_BYTES, e),
-            broker_tx_retries: meter.counter_named(BROKER_TX_RETRIES_TOTAL, e),
-            broker_req_timeouts: meter.counter_named(BROKER_REQ_TIMEOUTS_TOTAL, e),
+            tx_requests: counter(&TX_REQUESTS_TOTAL),
+            tx_bytes: counter(&TX_BYTES_TOTAL),
+            rx_responses: counter(&RX_RESPONSES_TOTAL),
+            rx_bytes: counter(&RX_BYTES_TOTAL),
+            tx_messages: counter(&TX_MESSAGES_TOTAL),
+            tx_message_bytes: counter(&TX_MESSAGE_BYTES_TOTAL),
+            produce_queue_messages: gauge(&PRODUCE_QUEUE_MESSAGES),
+            produce_queue_bytes: gauge(&PRODUCE_QUEUE_BYTES),
+            broker_tx_retries: counter(&BROKER_TX_RETRIES_TOTAL),
+            broker_req_timeouts: counter(&BROKER_REQ_TIMEOUTS_TOTAL),
             brokers: FastMap::default(),
             growth: StatsGrowth::default(),
             meter,
-            extra,
+            client,
         }
     }
 
@@ -162,7 +191,7 @@ impl KafkaProducerStatsMetrics {
 
         let mut seen: FastSet<&str> = FastSet::default();
         let meter = &self.meter;
-        let extra = self.extra.as_slice();
+        let labels = |broker: &Broker| (self.client.clone(), BrokerName::new(broker.name.clone()));
         // Same contract as the source: `logical` entries (coordinators) are
         // excluded from every sum and per-broker series, but a broker is up
         // if any connection to it, regular or logical, is up. The join
@@ -198,35 +227,33 @@ impl KafkaProducerStatsMetrics {
             let handles = self
                 .brokers
                 .entry(broker.name.clone())
-                .or_insert_with(|| BrokerHandles::new(meter, extra, &broker.name));
+                .or_insert_with(|| BrokerHandles::new(meter, labels(broker)));
             let up = broker.state == "UP" || logical_up.contains(broker.nodename.as_str());
             handles.up.set(if up { 1.0 } else { 0.0 });
             handles.tx_errors.increment(grown.tx_errors);
-            for (window, slot, avg_name, p99_name) in [
+            for (window, slot, avg, p99) in [
                 (
                     &broker.rtt,
                     &mut handles.rtt,
-                    BROKER_RTT_AVG_SECONDS,
-                    BROKER_RTT_P99_SECONDS,
+                    &BROKER_RTT_AVG_SECONDS,
+                    &BROKER_RTT_P99_SECONDS,
                 ),
                 (
                     &broker.int_latency,
                     &mut handles.int_latency,
-                    BROKER_INT_LATENCY_AVG_SECONDS,
-                    BROKER_INT_LATENCY_P99_SECONDS,
+                    &BROKER_INT_LATENCY_AVG_SECONDS,
+                    &BROKER_INT_LATENCY_P99_SECONDS,
                 ),
                 (
                     &broker.outbuf_latency,
                     &mut handles.outbuf_latency,
-                    BROKER_OUTBUF_LATENCY_AVG_SECONDS,
-                    BROKER_OUTBUF_LATENCY_P99_SECONDS,
+                    &BROKER_OUTBUF_LATENCY_AVG_SECONDS,
+                    &BROKER_OUTBUF_LATENCY_P99_SECONDS,
                 ),
             ] {
                 if let Some(w) = window.as_ref().filter(|w| w.cnt > 0) {
-                    slot.get_or_insert_with(|| {
-                        WindowGauges::new(meter, extra, &broker.name, avg_name, p99_name)
-                    })
-                    .set(us_to_secs(w.avg), us_to_secs(w.p99));
+                    slot.get_or_insert_with(|| WindowGauges::new(meter, labels(broker), avg, p99))
+                        .set(us_to_secs(w.avg), us_to_secs(w.p99));
                 }
             }
         }
@@ -250,7 +277,7 @@ impl KafkaProducerStatsMetrics {
 mod tests {
     use super::*;
     use crate::testutil::meter::runtime_meter;
-    use crate::testutil::{broker_stats, window};
+    use crate::testutil::{broker_stats, sampled_broker, window};
     use spate_core::metrics::MetricRole;
     use spate_test::{metric_value, render_metrics};
     use std::collections::HashMap;
@@ -553,6 +580,22 @@ mod tests {
         }
     }
 
+    /// Pins that `/metrics` describes each family of the sink.
+    #[test]
+    fn every_family_of_the_sink_has_a_description() {
+        let rendered = render_metrics(|| {
+            let broker = sampled_broker();
+            KafkaProducerStatsMetrics::new(meter()).update(&Statistics {
+                brokers: HashMap::from([(broker.name.clone(), broker)]),
+                ..Default::default()
+            });
+        });
+        for keyword in ["# HELP", "# TYPE"] {
+            let families = rendered.matches(keyword).count();
+            assert_eq!(families, 18, "{keyword}:\n{rendered}");
+        }
+    }
+
     /// A producer snapshot taken at `ts` whose message and message byte
     /// totals both read `total`.
     fn client_totals(ts: i64, total: i64) -> Statistics {
@@ -566,7 +609,7 @@ mod tests {
 
     /// Each client total the sink renders, by local name.
     fn rendered_client_totals(rendered: &str) -> Vec<(&'static str, Option<f64>)> {
-        [TX_MESSAGES_TOTAL, TX_MESSAGE_BYTES_TOTAL]
+        ["tx_messages_total", "tx_message_bytes_total"]
             .into_iter()
             .map(|name| {
                 let full = format!("spate_kafka_sink_{name}");

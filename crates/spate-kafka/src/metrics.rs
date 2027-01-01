@@ -3,8 +3,7 @@
 //!
 //! [`KafkaConsumerStatsMetrics`] translates the periodic [`Statistics`] snapshot
 //! (captured by the `ClientContext::stats` callback) into the
-//! connector-owned families [the metrics reference] documents under Kafka
-//! source and Kafka feed. `KafkaSource::publish_stats` drains it on the
+//! connector-owned families that this module declares. `KafkaSource::publish_stats` drains it on the
 //! source's controller thread, and the feed's consumer thread drains the
 //! feed's. All fixed handles are resolved from the runtime-minted
 //! [`Meter`](spate_core::metrics::Meter) once, in the source's or the feed's
@@ -34,48 +33,133 @@
 //! (`max()` is the only defensible cross-series operator). librdkafka
 //! reports `rtt` in microseconds but `throttle` in milliseconds; both are
 //! converted to seconds here.
-//!
-//! [the metrics reference]: https://spate.kainth.dev/docs/user/reference/metrics
 
+use crate::client::COMPONENT_TYPE;
 use rdkafka::statistics::{Broker, Partition, Statistics};
 use spate_core::hash::{FastMap, FastSet};
-use spate_core::metrics::names::L_PARTITION;
-use spate_core::metrics::{Counter, Gauge, Meter, SharedString};
+use spate_core::metrics::{self, Counter, Gauge, GaugeFamily, Meter};
 use spate_core::record::PartitionId;
+use spate_core::{metric, metric_label};
 
-pub(crate) const TX_REQUESTS_TOTAL: &str = "tx_requests_total";
-pub(crate) const TX_BYTES_TOTAL: &str = "tx_bytes_total";
-pub(crate) const RX_RESPONSES_TOTAL: &str = "rx_responses_total";
-pub(crate) const RX_BYTES_TOTAL: &str = "rx_bytes_total";
-const RX_MESSAGES_TOTAL: &str = "rx_messages_total";
-const RX_MESSAGE_BYTES_TOTAL: &str = "rx_message_bytes_total";
-pub(crate) const BROKER_TX_RETRIES_TOTAL: &str = "broker_tx_retries_total";
-pub(crate) const BROKER_REQ_TIMEOUTS_TOTAL: &str = "broker_req_timeouts_total";
-const BROKER_CONNECTS_TOTAL: &str = "broker_connects_total";
-const BROKER_DISCONNECTS_TOTAL: &str = "broker_disconnects_total";
-pub(crate) const BROKER_UP: &str = "broker_up";
-pub(crate) const BROKER_TX_ERRORS_TOTAL: &str = "broker_tx_errors_total";
-pub(crate) const BROKER_RTT_AVG_SECONDS: &str = "broker_rtt_avg_seconds";
-pub(crate) const BROKER_RTT_P99_SECONDS: &str = "broker_rtt_p99_seconds";
-const BROKER_THROTTLE_AVG_SECONDS: &str = "broker_throttle_avg_seconds";
-const BROKER_THROTTLE_P99_SECONDS: &str = "broker_throttle_p99_seconds";
-const FETCH_QUEUE_MESSAGES: &str = "fetch_queue_messages";
-const FETCH_QUEUE_BYTES: &str = "fetch_queue_bytes";
-const REPLY_QUEUE_DEPTH: &str = "reply_queue_depth";
-const GROUP_REBALANCES_TOTAL: &str = "group_rebalances_total";
-const GROUP_ASSIGNMENT_SIZE: &str = "group_assignment_size";
-const GROUP_HEALTHY: &str = "group_healthy";
-const PARTITION_FETCH_QUEUE_MESSAGES: &str = "partition_fetch_queue_messages";
-const PARTITION_LAG_STORED_RECORDS: &str = "partition_lag_stored_records";
-const PARTITION_NOT_FETCHING: &str = "partition_not_fetching";
-pub(crate) const L_BROKER: &str = "broker";
-pub(crate) const L_TOPIC: &str = "topic";
-/// Which client a statistics series describes: one of a feed's two clients,
-/// or one of a source's consumers when it runs more than one.
-pub(crate) const L_CLIENT: &str = "client";
+metric_label! {
+    /// The client that a statistics series describes: one of a feed's two
+    /// clients, or one of a source's consumers when it runs more than one.
+    pub(crate) struct StatsClient: "client" in source, feed;
+}
+metric_label! {
+    /// The broker, as librdkafka names it: `<host>:<port>/<id>`.
+    pub(crate) struct BrokerName: "broker";
+}
+metric_label! {
+    /// A topic of the feed.
+    pub(crate) struct FeedTopic: "topic" in feed;
+}
 
-/// Labels every family a translator registers carries before its own.
-pub(crate) type ExtraLabels = Vec<(&'static str, SharedString)>;
+metric! {
+    in COMPONENT_TYPE.source, COMPONENT_TYPE.feed;
+
+    /// 1 when the consumer is a stable member of the group. 0 during a
+    /// rebalance.
+    GROUP_HEALTHY: GaugeFamily<Option<StatsClient>> = "group_healthy";
+
+    /// Partitions assigned to the consumer.
+    GROUP_ASSIGNMENT_SIZE: GaugeFamily<Option<StatsClient>> = "group_assignment_size";
+
+    /// Times that the group gave partitions to the consumer or took them away.
+    /// One rebalance can count twice.
+    GROUP_REBALANCES_TOTAL: CounterFamily<Option<StatsClient>> = "group_rebalances_total";
+
+    /// Messages in the consumer's fetch queue.
+    FETCH_QUEUE_MESSAGES: GaugeFamily<Option<StatsClient>> = "fetch_queue_messages";
+
+    /// Bytes in the consumer's fetch queue, without keys and headers.
+    FETCH_QUEUE_BYTES: GaugeFamily<Option<StatsClient>> = "fetch_queue_bytes";
+
+    /// Events of the consumer that Spate did not handle yet.
+    REPLY_QUEUE_DEPTH: GaugeFamily<Option<StatsClient>> = "reply_queue_depth";
+
+    /// Messages that the consumer received.
+    RX_MESSAGES_TOTAL: CounterFamily<Option<StatsClient>> = "rx_messages_total";
+
+    /// Bytes of the keys and values of the messages that the consumer received.
+    RX_MESSAGE_BYTES_TOTAL: CounterFamily<Option<StatsClient>> = "rx_message_bytes_total";
+
+    /// Times that the consumer tried to connect to a broker.
+    BROKER_CONNECTS_TOTAL: CounterFamily<Option<StatsClient>> = "broker_connects_total";
+
+    /// Connections of the consumer to a broker that closed.
+    BROKER_DISCONNECTS_TOTAL: CounterFamily<Option<StatsClient>> = "broker_disconnects_total";
+
+    /// Mean time that the broker throttled a request of the consumer. Only
+    /// throttled requests count.
+    BROKER_THROTTLE_AVG_SECONDS: GaugeFamily<(Option<StatsClient>, BrokerName)> =
+        "broker_throttle_avg_seconds";
+
+    /// 99th percentile of the time that the broker throttled a request of the
+    /// consumer. Only throttled requests count.
+    BROKER_THROTTLE_P99_SECONDS: GaugeFamily<(Option<StatsClient>, BrokerName)> =
+        "broker_throttle_p99_seconds";
+
+    /// 1 when the consumer has the partition but does not read it. It needs
+    /// `metrics.per_partition_detail: true`.
+    PARTITION_NOT_FETCHING: GaugeFamily<(Option<StatsClient>, Option<FeedTopic>, metrics::Partition)> =
+        "partition_not_fetching";
+}
+
+metric! {
+    in COMPONENT_TYPE.source;
+
+    /// Messages of the partition in the consumer's fetch queue. It needs
+    /// `metrics.per_partition_detail: true`.
+    PARTITION_FETCH_QUEUE_MESSAGES: GaugeFamily<(Option<StatsClient>, metrics::Partition)> =
+        "partition_fetch_queue_messages";
+
+    /// Lag from the last finished record, which can be ahead of the last
+    /// commit. It needs `metrics.per_partition_detail: true`.
+    PARTITION_LAG_STORED_RECORDS: GaugeFamily<(Option<StatsClient>, metrics::Partition)> =
+        "partition_lag_stored_records";
+}
+
+metric! {
+    in COMPONENT_TYPE.source, COMPONENT_TYPE.sink, COMPONENT_TYPE.feed;
+
+    /// Requests sent to brokers.
+    pub(crate) TX_REQUESTS_TOTAL: CounterFamily<Option<StatsClient>> = "tx_requests_total";
+
+    /// Bytes sent to brokers.
+    pub(crate) TX_BYTES_TOTAL: CounterFamily<Option<StatsClient>> = "tx_bytes_total";
+
+    /// Responses received from brokers.
+    pub(crate) RX_RESPONSES_TOTAL: CounterFamily<Option<StatsClient>> = "rx_responses_total";
+
+    /// Bytes received from brokers.
+    pub(crate) RX_BYTES_TOTAL: CounterFamily<Option<StatsClient>> = "rx_bytes_total";
+
+    /// Requests that the client tried again.
+    pub(crate) BROKER_TX_RETRIES_TOTAL: CounterFamily<Option<StatsClient>> =
+        "broker_tx_retries_total";
+
+    /// Requests that timed out.
+    pub(crate) BROKER_REQ_TIMEOUTS_TOTAL: CounterFamily<Option<StatsClient>> =
+        "broker_req_timeouts_total";
+
+    /// 1 when the client has a connection to the broker. A broker that the
+    /// client does not need also shows 0.
+    pub(crate) BROKER_UP: GaugeFamily<(Option<StatsClient>, BrokerName)> = "broker_up";
+
+    /// Times that the client could not send to the broker.
+    pub(crate) BROKER_TX_ERRORS_TOTAL: CounterFamily<(Option<StatsClient>, BrokerName)> =
+        "broker_tx_errors_total";
+
+    /// Mean time from a request to the response of the broker.
+    pub(crate) BROKER_RTT_AVG_SECONDS: GaugeFamily<(Option<StatsClient>, BrokerName)> =
+        "broker_rtt_avg_seconds";
+
+    /// 99th percentile of the time from a request to the response of the
+    /// broker.
+    pub(crate) BROKER_RTT_P99_SECONDS: GaugeFamily<(Option<StatsClient>, BrokerName)> =
+        "broker_rtt_p99_seconds";
+}
 
 /// A partition of one topic, the key of the per-partition maps.
 type TopicPartition = (Box<str>, i32);
@@ -103,8 +187,8 @@ const NOT_FETCHING_REPEAT_WINDOWS: u32 = 60;
 pub(crate) struct KafkaConsumerStatsMetrics {
     meter: Meter,
     per_partition_detail: bool,
-    /// Labels on every series, ahead of `broker`, `topic` and `partition`.
-    extra: ExtraLabels,
+    /// The `client` label of every series.
+    client: Option<StatsClient>,
     /// Whether per-partition series and the not-fetching line name the topic,
     /// for a consumer that reads more than one.
     topic_label: bool,
@@ -332,14 +416,6 @@ impl StatsGrowth {
     }
 }
 
-/// `extra` followed by `more`, the label set of one series.
-pub(crate) fn with_extra(
-    extra: &[(&'static str, SharedString)],
-    more: &[(&'static str, SharedString)],
-) -> ExtraLabels {
-    extra.iter().chain(more).cloned().collect()
-}
-
 /// Per-broker series, labeled `broker="<host:port/id>"`, bounded by
 /// cluster topology. The window gauges register lazily on the first
 /// non-empty window: an eagerly-registered gauge renders `0`, which for a
@@ -362,15 +438,13 @@ pub(crate) struct WindowGauges {
 impl WindowGauges {
     pub(crate) fn new(
         meter: &Meter,
-        extra: &[(&'static str, SharedString)],
-        broker: &str,
-        avg_name: &str,
-        p99_name: &str,
+        labels: (Option<StatsClient>, BrokerName),
+        avg: &GaugeFamily<(Option<StatsClient>, BrokerName)>,
+        p99: &GaugeFamily<(Option<StatsClient>, BrokerName)>,
     ) -> Self {
-        let labels = with_extra(extra, &[(L_BROKER, broker.to_owned().into())]);
         WindowGauges {
-            avg: meter.gauge_named(avg_name, &labels),
-            p99: meter.gauge_named(p99_name, &labels),
+            avg: meter.gauge(avg, labels.clone()),
+            p99: meter.gauge(p99, labels),
         }
     }
 
@@ -386,11 +460,10 @@ impl WindowGauges {
 }
 
 impl BrokerHandles {
-    fn new(meter: &Meter, extra: &[(&'static str, SharedString)], broker: &str) -> Self {
-        let labels = with_extra(extra, &[(L_BROKER, broker.to_owned().into())]);
+    fn new(meter: &Meter, labels: (Option<StatsClient>, BrokerName)) -> Self {
         BrokerHandles {
-            up: meter.gauge_named(BROKER_UP, &labels),
-            tx_errors: meter.counter_named(BROKER_TX_ERRORS_TOTAL, &labels),
+            up: meter.gauge(&BROKER_UP, labels.clone()),
+            tx_errors: meter.counter(&BROKER_TX_ERRORS_TOTAL, labels),
             rtt: None,
             throttle: None,
         }
@@ -426,12 +499,20 @@ struct PartitionHandles {
 }
 
 impl PartitionHandles {
-    fn new(meter: &Meter, labels: &[(&'static str, SharedString)], own_queue: bool) -> Self {
+    fn new(
+        meter: &Meter,
+        client: Option<StatsClient>,
+        topic: Option<FeedTopic>,
+        partition: metrics::Partition,
+        own_queue: bool,
+    ) -> Self {
         PartitionHandles {
-            fetch_queue_messages: own_queue
-                .then(|| meter.gauge_named(PARTITION_FETCH_QUEUE_MESSAGES, labels)),
+            fetch_queue_messages: own_queue.then(|| {
+                let labels = (client.clone(), partition.clone());
+                meter.gauge(&PARTITION_FETCH_QUEUE_MESSAGES, labels)
+            }),
             lag_stored: None,
-            not_fetching: meter.gauge_named(PARTITION_NOT_FETCHING, labels),
+            not_fetching: meter.gauge(&PARTITION_NOT_FETCHING, (client, topic, partition)),
         }
     }
 }
@@ -470,10 +551,8 @@ impl KafkaConsumerStatsMetrics {
         per_partition_detail: bool,
         instance: Option<usize>,
     ) -> Self {
-        let extra = instance
-            .map(|k| vec![(L_CLIENT, SharedString::from(format!("consumer-{k}")))])
-            .unwrap_or_default();
-        Self::with_labels(meter, per_partition_detail, extra, false, true)
+        let client = instance.map(|k| StatsClient::new(format!("consumer-{k}")));
+        Self::with_labels(meter, per_partition_detail, client, false, true)
     }
 
     /// Resolve all fixed handles for a feed's consumer, which reads a work and
@@ -485,7 +564,7 @@ impl KafkaConsumerStatsMetrics {
         Self::with_labels(
             meter,
             per_partition_detail,
-            vec![(L_CLIENT, "consumer".into())],
+            Some(StatsClient::new("consumer")),
             true,
             false,
         )
@@ -494,35 +573,36 @@ impl KafkaConsumerStatsMetrics {
     fn with_labels(
         meter: Meter,
         per_partition_detail: bool,
-        extra: ExtraLabels,
+        client: Option<StatsClient>,
         topic_label: bool,
         queue_per_partition: bool,
     ) -> Self {
-        let e = extra.as_slice();
+        let counter = |family| meter.counter(family, client.clone());
+        let gauge = |family| meter.gauge(family, client.clone());
         KafkaConsumerStatsMetrics {
-            tx_requests: meter.counter_named(TX_REQUESTS_TOTAL, e),
-            tx_bytes: meter.counter_named(TX_BYTES_TOTAL, e),
-            rx_responses: meter.counter_named(RX_RESPONSES_TOTAL, e),
-            rx_bytes: meter.counter_named(RX_BYTES_TOTAL, e),
-            rx_messages: meter.counter_named(RX_MESSAGES_TOTAL, e),
-            rx_message_bytes: meter.counter_named(RX_MESSAGE_BYTES_TOTAL, e),
-            broker_tx_retries: meter.counter_named(BROKER_TX_RETRIES_TOTAL, e),
-            broker_req_timeouts: meter.counter_named(BROKER_REQ_TIMEOUTS_TOTAL, e),
-            broker_connects: meter.counter_named(BROKER_CONNECTS_TOTAL, e),
-            broker_disconnects: meter.counter_named(BROKER_DISCONNECTS_TOTAL, e),
-            fetch_queue_messages: meter.gauge_named(FETCH_QUEUE_MESSAGES, e),
-            fetch_queue_bytes: meter.gauge_named(FETCH_QUEUE_BYTES, e),
-            reply_queue_depth: meter.gauge_named(REPLY_QUEUE_DEPTH, e),
-            group_rebalances: meter.counter_named(GROUP_REBALANCES_TOTAL, e),
-            group_assignment_size: meter.gauge_named(GROUP_ASSIGNMENT_SIZE, e),
-            group_healthy: meter.gauge_named(GROUP_HEALTHY, e),
+            tx_requests: counter(&TX_REQUESTS_TOTAL),
+            tx_bytes: counter(&TX_BYTES_TOTAL),
+            rx_responses: counter(&RX_RESPONSES_TOTAL),
+            rx_bytes: counter(&RX_BYTES_TOTAL),
+            rx_messages: counter(&RX_MESSAGES_TOTAL),
+            rx_message_bytes: counter(&RX_MESSAGE_BYTES_TOTAL),
+            broker_tx_retries: counter(&BROKER_TX_RETRIES_TOTAL),
+            broker_req_timeouts: counter(&BROKER_REQ_TIMEOUTS_TOTAL),
+            broker_connects: counter(&BROKER_CONNECTS_TOTAL),
+            broker_disconnects: counter(&BROKER_DISCONNECTS_TOTAL),
+            fetch_queue_messages: gauge(&FETCH_QUEUE_MESSAGES),
+            fetch_queue_bytes: gauge(&FETCH_QUEUE_BYTES),
+            reply_queue_depth: gauge(&REPLY_QUEUE_DEPTH),
+            group_rebalances: counter(&GROUP_REBALANCES_TOTAL),
+            group_assignment_size: gauge(&GROUP_ASSIGNMENT_SIZE),
+            group_healthy: gauge(&GROUP_HEALTHY),
             brokers: FastMap::default(),
             growth: StatsGrowth::default(),
             partitions: FastMap::default(),
             not_fetching: FastMap::default(),
             meter,
             per_partition_detail,
-            extra,
+            client,
             topic_label,
             queue_per_partition,
         }
@@ -593,7 +673,7 @@ impl KafkaConsumerStatsMetrics {
     fn update_brokers(&mut self, stats: &Statistics, grown: Vec<(&Broker, BrokerTotals)>) {
         let mut seen: FastSet<&str> = FastSet::default();
         let meter = &self.meter;
-        let extra = self.extra.as_slice();
+        let labels = |broker: &Broker| (self.client.clone(), BrokerName::new(broker.name.clone()));
         // `logical` entries (the group coordinator) are separate librdkafka
         // connections that mirror an underlying broker. The join key is the
         // resolved `nodename` (host:port); a logical entry reports
@@ -636,7 +716,7 @@ impl KafkaConsumerStatsMetrics {
             let handles = self
                 .brokers
                 .entry(broker.name.clone())
-                .or_insert_with(|| BrokerHandles::new(meter, extra, &broker.name));
+                .or_insert_with(|| BrokerHandles::new(meter, labels(broker)));
             let up = broker.state == "UP" || logical_up.contains(broker.nodename.as_str());
             handles.up.set(if up { 1.0 } else { 0.0 });
             handles.tx_errors.increment(grown.tx_errors);
@@ -648,10 +728,9 @@ impl KafkaConsumerStatsMetrics {
                     .get_or_insert_with(|| {
                         WindowGauges::new(
                             meter,
-                            extra,
-                            &broker.name,
-                            BROKER_RTT_AVG_SECONDS,
-                            BROKER_RTT_P99_SECONDS,
+                            labels(broker),
+                            &BROKER_RTT_AVG_SECONDS,
+                            &BROKER_RTT_P99_SECONDS,
                         )
                     })
                     .set(us_to_secs(rtt.avg), us_to_secs(rtt.p99));
@@ -662,10 +741,9 @@ impl KafkaConsumerStatsMetrics {
                     .get_or_insert_with(|| {
                         WindowGauges::new(
                             meter,
-                            extra,
-                            &broker.name,
-                            BROKER_THROTTLE_AVG_SECONDS,
-                            BROKER_THROTTLE_P99_SECONDS,
+                            labels(broker),
+                            &BROKER_THROTTLE_AVG_SECONDS,
+                            &BROKER_THROTTLE_P99_SECONDS,
                         )
                     })
                     .set(ms_to_secs(throttle.avg), ms_to_secs(throttle.p99));
@@ -724,9 +802,15 @@ impl KafkaConsumerStatsMetrics {
                 if self.per_partition_detail {
                     seen.insert(key.clone());
                     if held {
-                        let labels = self.partition_labels(topic, *pid);
+                        let partition = || metrics::Partition::new(pid.to_string());
                         let handles = self.partitions.entry(key.clone()).or_insert_with(|| {
-                            PartitionHandles::new(meter, &labels, self.queue_per_partition)
+                            PartitionHandles::new(
+                                meter,
+                                self.client.clone(),
+                                self.topic_label.then(|| FeedTopic::new(topic.to_owned())),
+                                partition(),
+                                self.queue_per_partition,
+                            )
                         });
                         if let Some(gauge) = handles.fetch_queue_messages.as_ref() {
                             gauge.set(to_u64(p.fetchq_cnt) as f64);
@@ -735,7 +819,8 @@ impl KafkaConsumerStatsMetrics {
                             handles
                                 .lag_stored
                                 .get_or_insert_with(|| {
-                                    meter.gauge_named(PARTITION_LAG_STORED_RECORDS, &labels)
+                                    let labels = (self.client.clone(), partition());
+                                    meter.gauge(&PARTITION_LAG_STORED_RECORDS, labels)
                                 })
                                 .set(p.consumer_lag_stored as f64);
                         }
@@ -761,19 +846,6 @@ impl KafkaConsumerStatsMetrics {
         self.fetch_queue_bytes.set(fetchq_bytes as f64);
         if self.per_partition_detail {
             self.partitions.retain(|key, _| seen.contains(key));
-        }
-    }
-
-    /// The label set of one per-partition series.
-    fn partition_labels(&self, topic: &str, pid: i32) -> ExtraLabels {
-        let partition: SharedString = pid.to_string().into();
-        if self.topic_label {
-            with_extra(
-                &self.extra,
-                &[(L_TOPIC, topic.to_owned().into()), (L_PARTITION, partition)],
-            )
-        } else {
-            with_extra(&self.extra, &[(L_PARTITION, partition)])
         }
     }
 
@@ -925,7 +997,7 @@ fn ms_to_secs(v: i64) -> f64 {
 mod tests {
     use super::*;
     use crate::testutil::meter::runtime_meter;
-    use crate::testutil::{broker_stats, window};
+    use crate::testutil::{broker_stats, sampled_broker, window};
     use rdkafka::statistics::{ConsumerGroup, Topic};
     use spate_core::metrics::MetricRole;
     use spate_test::{metric_value, render_metrics};
@@ -1127,18 +1199,20 @@ mod tests {
         assert!(!rendered.contains(&format!("spate_kafka_source_group_healthy{{{STD}}} 1")));
     }
 
-    /// One broker entry with every total at `n`.
+    /// One broker entry with its errors at `n` and each summed total at a
+    /// multiple of `n`. No two multiples are equal, so a total counted under
+    /// another name fails [`assert_summed`].
     fn counting(name: &str, source: &str, nodeid: i32, n: u64) -> Broker {
         let mut b = broker_stats(name, source, nodeid);
-        b.tx = n;
-        b.txbytes = n;
-        b.rx = n;
-        b.rxbytes = n;
         b.txerrs = n;
-        b.txretries = n;
-        b.req_timeouts = n;
-        b.connects = Some(n as i64);
-        b.disconnects = Some(n as i64);
+        b.tx = n;
+        b.txbytes = 2 * n;
+        b.rx = 3 * n;
+        b.rxbytes = 4 * n;
+        b.txretries = 5 * n;
+        b.req_timeouts = 6 * n;
+        b.connects = Some(7 * n as i64);
+        b.disconnects = Some(8 * n as i64);
         b
     }
 
@@ -1149,18 +1223,20 @@ mod tests {
         }
     }
 
-    /// Asserts each summed broker counter renders `total`.
+    /// Asserts each summed broker counter renders its multiple of `total`, as
+    /// [`counting`] sets them.
     fn assert_summed(rendered: &str, total: u64) {
-        for name in [
-            "tx_requests_total",
-            "tx_bytes_total",
-            "rx_responses_total",
-            "rx_bytes_total",
-            "broker_tx_retries_total",
-            "broker_req_timeouts_total",
-            "broker_connects_total",
-            "broker_disconnects_total",
+        for (name, multiple) in [
+            ("tx_requests_total", 1),
+            ("tx_bytes_total", 2),
+            ("rx_responses_total", 3),
+            ("rx_bytes_total", 4),
+            ("broker_tx_retries_total", 5),
+            ("broker_req_timeouts_total", 6),
+            ("broker_connects_total", 7),
+            ("broker_disconnects_total", 8),
         ] {
+            let total = multiple * total;
             let needle = format!("spate_kafka_source_{name}{{{STD}}} {total}\n");
             assert!(
                 rendered.contains(&needle),
@@ -1360,8 +1436,8 @@ mod tests {
                 m.update(&stats, "orders", &owned(&[0]));
             }
         });
-        // Retries leave the logical entry out: 6 + 6 + 40.
-        let needle = format!("spate_kafka_source_broker_tx_retries_total{{{STD}}} 52\n");
+        // Retries leave the logical entry out, and are 5 * n: 5 * (6 + 6 + 40).
+        let needle = format!("spate_kafka_source_broker_tx_retries_total{{{STD}}} 260\n");
         assert!(
             rendered.contains(&needle),
             "missing `{needle}`:\n{rendered}"
@@ -2075,6 +2151,23 @@ mod tests {
         );
     }
 
+    /// Pins that `/metrics` describes each family of the source.
+    #[test]
+    fn every_family_of_the_source_has_a_description() {
+        let rendered = render_metrics(|| {
+            let mut stats = stats_with_states(&[(0, "active")]);
+            let topic = stats.topics.get_mut("orders").unwrap();
+            topic.partitions.get_mut(&0).unwrap().consumer_lag_stored = 3;
+            let broker = sampled_broker();
+            stats.brokers.insert(broker.name.clone(), broker);
+            KafkaConsumerStatsMetrics::new(meter(), true).update(&stats, "orders", &owned(&[0]));
+        });
+        for keyword in ["# HELP", "# TYPE"] {
+            let families = rendered.matches(keyword).count();
+            assert_eq!(families, 25, "{keyword}:\n{rendered}");
+        }
+    }
+
     /// A consumer snapshot taken at `ts` whose message, message byte and
     /// rebalance totals all read `total`.
     fn client_totals(ts: i64, total: i64) -> Statistics {
@@ -2093,9 +2186,9 @@ mod tests {
     /// Each client total the source renders, by local name.
     fn rendered_client_totals(rendered: &str) -> Vec<(&'static str, Option<f64>)> {
         [
-            RX_MESSAGES_TOTAL,
-            RX_MESSAGE_BYTES_TOTAL,
-            GROUP_REBALANCES_TOTAL,
+            "rx_messages_total",
+            "rx_message_bytes_total",
+            "group_rebalances_total",
         ]
         .into_iter()
         .map(|name| {

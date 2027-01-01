@@ -159,8 +159,15 @@ fn a_confirmed_move_counts_under_its_destination() {
     ];
     let rendered = render_metrics(|| {
         core.attach_metrics(feed_metrics_ctx(false));
-        for write in moves {
-            core.settle(write, Ok(()));
+        let lines = spate_test::capture_logs(tracing::Level::INFO, || {
+            for write in moves {
+                core.settle(write, Ok(()));
+            }
+        });
+        for (cause, moves) in [("attempt_cap", 1), ("no_unit", 2)] {
+            let field = format!("cause=\"{cause}\"");
+            let logged = lines.iter().filter(|l| l.contains(&field)).count();
+            assert_eq!(logged, moves, "{cause}: {lines:#?}");
         }
     });
     assert_eq!(feed_metric(&rendered, "retry_writes_total", &[]), Some(1.0));
@@ -419,6 +426,27 @@ fn a_reattach_counts_each_statistics_total_once() {
                 "{client} {name}:\n{rendered}"
             );
         }
+    }
+}
+
+/// Pins that `/metrics` describes each family of the feed.
+#[test]
+fn every_family_of_the_feed_has_a_description() {
+    let core = Arc::new(core_with_statistics("5s"));
+    let hooks = FeedProducerHooks::new(Arc::clone(&core));
+    let sampled = |mut stats: Statistics| {
+        let broker = crate::testutil::sampled_broker();
+        stats.brokers.insert(broker.name.clone(), broker);
+        stats
+    };
+    let rendered = render_metrics(|| {
+        core.attach_metrics(feed_metrics_ctx(true));
+        core.publish_consumer_stats(&sampled(consumer_snapshot(6)), &both_partition_zeros());
+        hooks.stats(sampled(Statistics::default()));
+    });
+    for keyword in ["# HELP", "# TYPE"] {
+        let families = rendered.matches(keyword).count();
+        assert_eq!(families, 35, "{keyword}:\n{rendered}");
     }
 }
 

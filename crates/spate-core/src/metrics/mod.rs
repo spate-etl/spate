@@ -76,9 +76,9 @@ pub use checkpoint::CheckpointMetrics;
 pub use deser::DeserMetrics;
 // A handle set built outside the runtime would take the feed's claim and stop
 // its pipeline starting, so this stays crate-internal.
-#[doc(hidden)]
-pub use family::Scopes;
 pub use family::{CounterFamily, GaugeFamily, HistogramFamily, LabelSet, MetricLabel, Partition};
+#[doc(hidden)]
+pub use family::{Scopes, check_roles};
 #[cfg(not(loom))]
 pub(crate) use feed::FeedMetrics;
 #[cfg(not(loom))]
@@ -895,41 +895,6 @@ mod tests {
         );
     }
 
-    /// The methods that take a name register it with no description, and
-    /// refuse what a declaration refuses.
-    #[test]
-    fn a_named_handle_registers_without_a_description() {
-        let meter = Meter::new("orders", "named", "kafka").with_namespace("kafka");
-        let rendered = render_local(|| {
-            meter
-                .counter_named("hits_total", &[("k", "v".into())])
-                .increment(1);
-            meter.gauge_named("depth", &[]).set(2.0);
-            meter
-                .histogram_named("wait_duration_seconds", &[])
-                .record(0.5);
-        });
-        assert!(!rendered.contains("# HELP"), "{rendered}");
-        for (name, extra, value) in [
-            ("spate_kafka_hits_total", &[("k", "v")][..], 1.0),
-            ("spate_kafka_depth", &[], 2.0),
-            ("spate_kafka_wait_duration_seconds_count", &[], 1.0),
-        ] {
-            assert_eq!(
-                spate_test::metric_value(&rendered, name, extra),
-                Some(value),
-                "{name}: {rendered}"
-            );
-        }
-        let expected = "without the `spate_` prefix";
-        panics_with(
-            &|| drop(meter.counter_named("spate_x_total", &[])),
-            expected,
-        );
-        panics_with(&|| drop(meter.gauge_named("spate_x", &[])), expected);
-        panics_with(&|| drop(meter.histogram_named("spate_x", &[])), expected);
-    }
-
     #[test]
     fn custom_meter_inherits_standard_labels_and_namespace() {
         let rendered = render_local(|| {
@@ -1123,9 +1088,96 @@ mod tests {
         }
     }
 
+    crate::metric_label! {
+        /// A label that two roles set.
+        struct FeedLabel: "feed_label" in feed, deser;
+    }
+    crate::metric! {
+        /// A counter that some roles label.
+        ROLE_TOTAL: CounterFamily<Option<FeedLabel>> = "role_total";
+        /// A gauge that some roles label.
+        ROLE: GaugeFamily<Option<FeedLabel>> = "role";
+        /// A histogram that some roles label.
+        ROLE_SECONDS: HistogramFamily<Option<FeedLabel>> = "role_seconds";
+        /// A gauge with the label at any position of a pair.
+        ROLE_PAIR: GaugeFamily<(Option<FeedLabel>, Option<Tier>)> = "role_pair";
+        /// A gauge with the label second in a pair.
+        ROLE_SECOND: GaugeFamily<(Tier, FeedLabel)> = "role_second";
+        /// A gauge with the label first in a triple.
+        ROLE_FIRST_OF_3: GaugeFamily<(FeedLabel, (), ())> = "role_first_of_3";
+        /// A gauge with the label second in a triple.
+        ROLE_SECOND_OF_3: GaugeFamily<((), FeedLabel, ())> = "role_second_of_3";
+        /// A gauge with the label third in a triple.
+        ROLE_THIRD_OF_3: GaugeFamily<((), (), FeedLabel)> = "role_third_of_3";
+    }
+
+    /// Registers a family through each method with `label`, and then, when it
+    /// is present, at each position of a pair and a triple.
+    fn role_handles(meter: &Meter, label: Option<FeedLabel>) -> Vec<Box<dyn Fn() + '_>> {
+        let l = label.clone();
+        let of = move || l.clone();
+        let (a, b, c, d, e, f) = (
+            of.clone(),
+            of.clone(),
+            of.clone(),
+            of.clone(),
+            of.clone(),
+            of,
+        );
+        let mut out: Vec<Box<dyn Fn() + '_>> = vec![
+            Box::new(move || drop(meter.counter(&ROLE_TOTAL, a()))),
+            Box::new(move || drop(meter.gauge(&ROLE, b()))),
+            Box::new(move || drop(meter.histogram(&ROLE_SECONDS, c()))),
+            Box::new(move || drop(meter.try_claim_gauge(&ROLE, d()))),
+            Box::new(move || drop(meter.claim_gauge_or_shadow(&ROLE, e()))),
+            Box::new(move || drop(meter.gauge(&ROLE_PAIR, (f(), None)))),
+        ];
+        if let Some(label) = label {
+            let of = move || label.clone();
+            let (a, b, c, d) = (of.clone(), of.clone(), of.clone(), of);
+            out.push(Box::new(move || {
+                drop(meter.gauge(&ROLE_SECOND, (Tier::new("t"), a())));
+            }));
+            out.push(Box::new(move || {
+                drop(meter.gauge(&ROLE_FIRST_OF_3, (b(), (), ())))
+            }));
+            out.push(Box::new(move || {
+                drop(meter.gauge(&ROLE_SECOND_OF_3, ((), c(), ())))
+            }));
+            out.push(Box::new(move || {
+                drop(meter.gauge(&ROLE_THIRD_OF_3, ((), (), d())))
+            }));
+        }
+        out
+    }
+
+    /// A connector's test finds a label that its role does not set. The label
+    /// left out registers, and so does the label in each role that it lists.
+    #[test]
+    fn runtime_scope_refuses_a_label_of_another_role() {
+        let scope = |role| Meter::runtime_scope(KAFKA, role, "p", "role").expect("scopes a family");
+        let label = || Some(FeedLabel::new("x"));
+        for (role, name) in [(MetricRole::Source, "source"), (MetricRole::Sink, "sink")] {
+            let meter = scope(role);
+            let expected =
+                format!("has the label `feed_label`, which the role `{name}` does not set");
+            for register in &role_handles(&meter, label()) {
+                panics_with(register, &expected);
+            }
+            for register in &role_handles(&meter, None) {
+                register();
+            }
+        }
+        for role in [MetricRole::Feed, MetricRole::Deser] {
+            for register in &role_handles(&scope(role), label()) {
+                register();
+            }
+        }
+    }
+
     /// A deserializer that wraps another can report a type of its own, and its
     /// pipeline has to start. So only `Meter::runtime_scope` holds a metric to
-    /// its scopes.
+    /// its scopes, and a label to its roles.
     #[test]
     fn a_production_meter_registers_a_metric_of_any_scope() {
         for meter in [
@@ -1139,6 +1191,11 @@ mod tests {
             for register in &scoped_handles(&meter) {
                 register();
             }
+        }
+        let source =
+            Meter::for_component(KAFKA, MetricRole::Source, "p", "any").expect("scopes a family");
+        for register in &role_handles(&source, Some(FeedLabel::new("x"))) {
+            register();
         }
     }
 

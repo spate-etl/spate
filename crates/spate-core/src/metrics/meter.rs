@@ -316,7 +316,8 @@ impl Meter {
     /// emits. It returns what `for_component` returns, `None` included.
     ///
     /// The `Meter` also panics on a metric whose declaration lists other scopes
-    /// than this one. A `Meter` from the runtime registers such a metric.
+    /// than this one, and on a label whose declaration lists other roles. A
+    /// `Meter` from the runtime registers both.
     #[cfg(feature = "testing")]
     #[doc(hidden)]
     pub fn runtime_scope(
@@ -351,8 +352,9 @@ impl Meter {
     }
 
     /// [`qualify`](Self::qualify) for a declared metric, which a `Meter` from
-    /// `Meter::runtime_scope` also holds to its declared `scopes`.
-    fn qualify_declared(&self, name: &str, scopes: Scopes) -> SharedString {
+    /// `Meter::runtime_scope` also holds to its declared `scopes` and to the
+    /// roles of its `labels`.
+    fn qualify_declared(&self, name: &str, scopes: Scopes, labels: &impl LabelSet) -> SharedString {
         if let Some(role) = self.checked {
             let own = (self.labels.component_type.as_ref(), role.segment());
             assert!(
@@ -360,6 +362,13 @@ impl Meter {
                 "metric `{name}` is declared for the scopes {scopes:?}, and this `Meter` \
                  has the scope {own:?}; add it to the `in` line of the declaration"
             );
+            if let Some(key) = labels.foreign(own.1) {
+                panic!(
+                    "metric `{name}` has the label `{key}`, which the role `{}` does not set; \
+                     add the role to the declaration of the label",
+                    own.1
+                );
+            }
         }
         self.qualify(name)
     }
@@ -385,7 +394,7 @@ impl Meter {
     /// bad name at compile time.
     pub fn counter<L: LabelSet>(&self, family: &CounterFamily<L>, labels: L) -> Counter {
         self.labels.described_counter(
-            self.qualify_declared(family.name, family.scopes),
+            self.qualify_declared(family.name, family.scopes, &labels),
             family.help,
             &label_pairs(labels),
         )
@@ -404,7 +413,7 @@ impl Meter {
     /// As [`counter`](Self::counter).
     pub fn gauge<L: LabelSet>(&self, family: &GaugeFamily<L>, labels: L) -> Gauge {
         self.labels.described_gauge(
-            self.qualify_declared(family.name, family.scopes),
+            self.qualify_declared(family.name, family.scopes, &labels),
             family.help,
             &label_pairs(labels),
         )
@@ -493,7 +502,7 @@ impl Meter {
 
     /// Register a gauge and build the claim key for its series.
     fn gauge_and_key<L: LabelSet>(&self, family: &GaugeFamily<L>, labels: L) -> (Gauge, String) {
-        let qualified = self.qualify_declared(family.name, family.scopes);
+        let qualified = self.qualify_declared(family.name, family.scopes, &labels);
         let extra = label_pairs(labels);
         let key = gauge_key(&qualified, &self.labels, &extra);
         let gauge = self.labels.described_gauge(qualified, family.help, &extra);
@@ -508,31 +517,10 @@ impl Meter {
     /// As [`counter`](Self::counter).
     pub fn histogram<L: LabelSet>(&self, family: &HistogramFamily<L>, labels: L) -> Histogram {
         self.labels.described_histogram(
-            self.qualify_declared(family.name, family.scopes),
+            self.qualify_declared(family.name, family.scopes, &labels),
             family.help,
             &label_pairs(labels),
         )
-    }
-
-    // The three methods below serve the connectors that do not declare their
-    // metrics yet. https://github.com/spate-etl/spate/issues/3192 removes them.
-
-    /// A counter by its local name, with no description.
-    #[doc(hidden)]
-    pub fn counter_named(&self, name: &str, extra: &[(&'static str, SharedString)]) -> Counter {
-        self.labels.register_counter(self.qualify(name), extra)
-    }
-
-    /// A gauge by its local name, with no description.
-    #[doc(hidden)]
-    pub fn gauge_named(&self, name: &str, extra: &[(&'static str, SharedString)]) -> Gauge {
-        self.labels.register_gauge(self.qualify(name), extra)
-    }
-
-    /// A histogram by its local name, with no description.
-    #[doc(hidden)]
-    pub fn histogram_named(&self, name: &str, extra: &[(&'static str, SharedString)]) -> Histogram {
-        self.labels.register_histogram(self.qualify(name), extra)
     }
 
     /// The underlying standard-label set, for building a framework stage

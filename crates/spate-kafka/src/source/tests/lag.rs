@@ -118,11 +118,17 @@ fn the_prune_releases_a_partition_that_moved_between_consumers() {
     });
     let rendered = handle.render();
     let std = r#"pipeline="moved",component="source",component_type="kafka""#;
-    for (client, value) in [("consumer-0", 0), ("consumer-1", 1)] {
-        let series = format!(
-            r#"spate_kafka_source_partition_not_fetching{{{std},client="{client}",partition="0"}} {value}"#
-        );
-        assert!(rendered.contains(&series), "{series}:\n{rendered}");
+    for (name, held) in [
+        ("not_fetching", 1),
+        ("fetch_queue_messages", 3),
+        ("lag_stored_records", 7),
+    ] {
+        for (client, value) in [("consumer-0", 0), ("consumer-1", held)] {
+            let series = format!(
+                r#"spate_kafka_source_partition_{name}{{{std},client="{client}",partition="0"}} {value}"#
+            );
+            assert!(rendered.contains(&series), "{series}:\n{rendered}");
+        }
     }
 }
 
@@ -197,6 +203,8 @@ fn parked(partitions: &[i32]) -> Statistics {
                             rdkafka::statistics::Partition {
                                 partition: pid,
                                 fetch_state: "stopped".to_owned(),
+                                fetchq_cnt: 3,
+                                consumer_lag_stored: 7,
                                 ..Default::default()
                             },
                         )

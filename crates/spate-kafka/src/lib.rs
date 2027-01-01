@@ -44,8 +44,8 @@
 //! `statistics_interval`, default 5s) into connector-owned
 //! `spate_kafka_source_*` families, covering transport totals, per-broker
 //! health and round-trip time, client-side queue saturation, and
-//! consumer-group stability. [The metrics reference] carries the full table under Kafka
-//! source; setting `statistics_interval: 0s` disables the families.
+//! consumer-group stability. [The source's page] has the
+//! full table. Setting `statistics_interval: 0s` disables the families.
 //!
 //! # Sink
 //!
@@ -85,7 +85,7 @@
 //! stay out of public signatures so `rdkafka` major bumps are not breaking
 //! changes here (INV-6; ADR-0011).
 //!
-//! [the metrics reference]: https://spate.kainth.dev/docs/user/reference/metrics
+//! [The source's page]: https://spate.kainth.dev/docs/user/connectors/sources/kafka#metrics
 
 #[cfg(feature = "testing")]
 #[doc(hidden)]

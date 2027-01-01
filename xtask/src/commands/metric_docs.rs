@@ -221,6 +221,9 @@ struct Names {
     /// The fixed values of each label type, `None` when it takes any text, or
     /// why they are not read.
     values: Defined<Result<Option<Vec<String>>, String>>,
+    /// The roles that set each label type of `metric_label!`. It is empty when
+    /// every role does.
+    roles: Defined<Vec<String>>,
 }
 
 impl Names {
@@ -235,6 +238,7 @@ impl Names {
                 Item::Macro(item) if names(&item.mac, "metric_label") => {
                     let label: Label = item.mac.parse_body().map_err(|e| e.to_string())?;
                     self.keys.add(label.name.clone(), Ok(label.key));
+                    self.roles.add(label.name.clone(), label.roles);
                     self.values.add(label.name, Ok(label.values));
                 }
                 Item::Impl(item) => self.implementation(item),
@@ -296,13 +300,19 @@ impl Labels<'_> {
     }
 
     /// The label as the Extra labels column shows it: its key, and its values
-    /// if they are fixed.
-    fn cell(self, label: &Type) -> Result<String, String> {
+    /// if they are fixed. `None` is a label that `role` does not set.
+    fn cell(self, label: &Type, role: Option<&Ident>) -> Result<Option<String>, String> {
         let name = label_name(label).ok_or_else(|| unread("a label type of this form"))?;
         let names = match self.own.keys.get(&name)? {
             Some(_) => self.own,
             None => self.core,
         };
+        if let (Some(role), Some(roles)) = (role, names.roles.get(&name)?)
+            && !roles.is_empty()
+            && !roles.iter().any(|r| role == r)
+        {
+            return Ok(None);
+        }
         let key = names.keys.get(&name)?.ok_or_else(|| {
             format!("`{name}` implements no `MetricLabel` in its crate or in {SOURCE}")
         })?;
@@ -315,10 +325,10 @@ impl Labels<'_> {
             .get(&name)?
             .ok_or_else(|| format!("`{name}` has no `label` method to read its values from"))?;
         match values {
-            Ok(None) => Ok(format!("`{key}`")),
+            Ok(None) => Ok(Some(format!("`{key}`"))),
             Ok(Some(values)) => {
                 let values: Vec<String> = values.iter().map(|v| format!("`{v}`")).collect();
-                Ok(format!("`{key}` ({})", values.join("\\|")))
+                Ok(Some(format!("`{key}` ({})", values.join("\\|"))))
             }
             Err(why) => Err(format!("`{name}`: {why}")),
         }
@@ -359,7 +369,7 @@ fn declared(items: &[Item], labels: Labels<'_>) -> Result<Vec<(String, String)>,
                     .and_then(|rest| rest.split('_').next())
                     .ok_or_else(|| format!("`{name}` does not start with `spate_`"))
                     .and_then(|root| {
-                        let row = row(&name, kind, &metric.labels, &metric.attrs, labels)?;
+                        let row = row(&name, kind, &metric.labels, None, &metric.attrs, labels)?;
                         Ok((root.to_owned(), row))
                     })
                     .map_err(|why| format!("{}: {why}", metric.id))?;
@@ -386,7 +396,9 @@ fn scoped(items: &[Item], labels: Labels<'_>) -> Result<Vec<(String, String)>, S
             for metric in &body.metrics {
                 let name = format!("spate_{scope}_{}", metric.name.value());
                 let row = family(&metric.family)
-                    .and_then(|(kind, set)| row(&name, kind, &set, &metric.attrs, labels))
+                    .and_then(|(kind, set)| {
+                        row(&name, kind, &set, Some(role), &metric.attrs, labels)
+                    })
                     .map_err(|why| format!("{}: {why}", metric.id))?;
                 out.push((scope.clone(), row));
             }
@@ -412,6 +424,7 @@ fn row<'a>(
     name: &str,
     kind: &str,
     set: impl IntoIterator<Item = &'a Type>,
+    role: Option<&Ident>,
     attrs: &[Attribute],
     labels: Labels<'_>,
 ) -> Result<String, String> {
@@ -421,7 +434,7 @@ fn row<'a>(
     }
     let cells = set
         .into_iter()
-        .map(|label| labels.cell(label))
+        .filter_map(|label| labels.cell(label, role).transpose())
         .collect::<Result<Vec<_>, _>>()?;
     Ok(format!(
         "| `{name}` | {kind} | {} | {text} |\n",
@@ -474,6 +487,7 @@ struct Label {
     key: Text,
     /// `None` for the `struct` form, which takes any text.
     values: Option<Vec<String>>,
+    roles: Vec<String>,
 }
 
 impl Parse for Label {
@@ -492,9 +506,18 @@ impl Parse for Label {
             Text::Constant(input.parse::<Ident>()?.to_string())
         };
         if !fixed {
+            let mut roles = Vec::new();
+            if input.parse::<Option<Token![in]>>()?.is_some() {
+                let named = Punctuated::<Ident, Token![,]>::parse_separated_nonempty(input)?;
+                roles.extend(named.iter().map(ToString::to_string));
+            }
             input.parse::<Token![;]>()?;
-            let values = None;
-            return Ok(Label { name, key, values });
+            return Ok(Label {
+                name,
+                key,
+                values: None,
+                roles,
+            });
         }
         let body;
         syn::braced!(body in input);
@@ -511,6 +534,7 @@ impl Parse for Label {
             name,
             key,
             values: Some(values.into_iter().collect()),
+            roles: Vec::new(),
         })
     }
 }
@@ -900,6 +924,34 @@ mod tests {
         );
     }
 
+    /// Pins that a label with a list of roles shows in the tables of those
+    /// roles only, whichever crate declares it.
+    #[test]
+    fn a_label_shows_only_for_the_roles_that_set_it() {
+        let source = r#"
+            const T: &str = "t";
+            metric_label! { struct Client: "client" in source, feed; }
+            metric_label! { struct Zone: "zone"; }
+            metric! {
+                in T.source, T.sink, T.feed;
+                /// Depth.
+                DEPTH: GaugeFamily<(Option<Client>, Zone)> = "depth";
+            }
+        "#;
+        let row = |role: &str, cells: &str| {
+            let row = format!("| `spate_t_{role}_depth` | gauge | {cells} | Depth. |\n");
+            (format!("t_{role}"), row)
+        };
+        assert_eq!(
+            scoped_rows(source).expect("renders"),
+            [
+                row("source", "`client`, `zone`"),
+                row("sink", "`zone`"),
+                row("feed", "`client`, `zone`"),
+            ]
+        );
+    }
+
     /// Pins each refusal of a scoped metric.
     #[test]
     fn a_scoped_metric_the_site_cannot_show_is_refused() {
@@ -1124,6 +1176,9 @@ mod tests {
                 "e2e",
                 "feed",
                 "json_deser",
+                "kafka_feed",
+                "kafka_sink",
+                "kafka_source",
                 "operator",
                 "pipeline",
                 "queue",

@@ -443,8 +443,6 @@ The command fails if no page imports a root or a scope that a crate declares.
 - To explain a metric in more than two sentences, write prose under its table.
 - Declare a metric at the top level of its file, because the command reads no `mod` block.
 
-Write a table by hand only for a connector that still registers its metrics by name.
-
 **Why:** the description of a metric was written in the rustdoc and in the table, and the two disagreed.
 
 ## Add a code example

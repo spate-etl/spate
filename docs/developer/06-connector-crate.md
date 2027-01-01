@@ -526,6 +526,7 @@ The runtime therefore gives that role no `Meter` and logs a warning.
 Name each metric family and label key the crate registers by [Instrumenting connectors § Contracts](../user/06-extending/instrumenting-connectors.mdx#contracts).
 The framework's own names follow the same rules.
 Declare each metric with `metric!` and each label with `metric_label!`.
+For the `partition` label, use `spate_core::metrics::Partition` and do not declare another.
 Start the declaration with its scopes, such as `in COMPONENT_TYPE.deser;`.
 The page of the connector [imports the table](09-documentation.md#render-a-metric-table-from-its-declarations) that comes from it.
 

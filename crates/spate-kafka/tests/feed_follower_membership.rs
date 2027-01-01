@@ -15,7 +15,7 @@ use spate_core::clock::{Stopwatch, SystemClock};
 use spate_core::feed::{Feed, Unit, wake_channel};
 use spate_kafka::KafkaFeed;
 use spate_test::{HANG, LogCapture, wait_for_value, wait_until};
-use spate_test_support::{KafkaBroker, SingleBroker};
+use spate_test_support::{KafkaBroker, SingleBroker, one_worker_runtime};
 use std::time::Duration;
 use support::feed::{WORK, committed_once, create_topics, feed_yaml, publish, section};
 
@@ -43,11 +43,7 @@ fn the_attempt_follower_leaves_the_feed_members_assignment_alone() {
     let capture = LogCapture::install_global(tracing::Level::INFO);
     let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
     let brokers = kafka.bootstrap().to_owned();
-    let io = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap();
+    let io = one_worker_runtime();
     create_topics(&brokers);
 
     let group = spate_test::unique_name("membership");

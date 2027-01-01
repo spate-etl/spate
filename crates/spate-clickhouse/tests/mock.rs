@@ -3272,11 +3272,7 @@ async fn a_short_round_the_endpoint_answers_clears_the_count() {
 fn a_moved_replica_warns_when_it_is_found() {
     // The endpoint's own runtime, whose worker serves it while the re-reads
     // run on theirs.
-    let served = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap();
+    let served = spate_test_support::one_worker_runtime();
     let front = {
         let _in = served.enter();
         Mock::new()

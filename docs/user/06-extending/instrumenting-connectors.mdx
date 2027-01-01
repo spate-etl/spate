@@ -179,7 +179,8 @@ spate_storefront_orders_fetched_total{pipeline="metrics-demo",component="orders-
 
 `metric_label!` declares a label. The `enum` form holds a fixed set of values.
 The `struct` form takes any text, so use it only for a value that has a bound.
-This example declares one label and four metrics:
+For the `partition` label, use `spate_core::metrics::Partition` and do not
+declare your own. This example declares one label and four metrics:
 
 ```rust file=crates/spate/examples/instrumented_operator.rs region=metrics
 ```

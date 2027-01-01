@@ -45,8 +45,8 @@ the declaration. A scope written as text would be a second copy of the type.
 
 Several roles of a connector can share one metric, and a label can apply to some
 of them only. Such a label lists the roles that set it, and the site leaves it
-out of the other tables. The alternative was one declaration for each role, which
-repeats the name and the description.
+out of the other tables. The alternative was one declaration for each role,
+which repeats the name and the description.
 
 Only a `Meter` from `Meter::runtime_scope`, which tests use, compares the scope
 and the roles of each label with its own. A deserializer that wraps another one

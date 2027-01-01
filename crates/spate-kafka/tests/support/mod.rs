@@ -466,8 +466,8 @@ pub(crate) fn create_topic(brokers: &str, topic: &str, partitions: i32) {
     );
 }
 
-/// Create `topics` and wait until the broker's metadata lists each one. A
-/// broker can answer a topic it has just created as unknown for a while.
+/// Create `topics` and wait until every broker in `brokers` lists each one. A
+/// broker can answer a topic just created as unknown for a while.
 pub(crate) fn create_visible(brokers: &str, topics: &[NewTopic<'_>]) {
     spate_test_support::create_topics(brokers, topics, HANG).unwrap_or_else(|e| panic!("{e}"));
 }

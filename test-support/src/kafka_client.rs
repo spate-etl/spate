@@ -1,5 +1,5 @@
 //! What a test does to a broker through a Kafka client: create topics and
-//! wait until the broker lists them, produce records, and read a group's
+//! wait until every broker lists them, produce records, and read a group's
 //! committed offsets, a partition's high watermark, a topic's partition count
 //! or a topic from its start. A reader named `_once` reads once, for a
 //! caller whose own wait reads again.
@@ -12,6 +12,7 @@ use rdkafka::config::FromClientConfig;
 use rdkafka::consumer::{BaseConsumer, Consumer, ConsumerContext};
 use rdkafka::error::{KafkaError, KafkaResult, RDKafkaErrorCode};
 use rdkafka::message::ToBytes;
+use rdkafka::metadata::Metadata;
 use rdkafka::producer::{BaseProducer, BaseRecord, Producer as _, ProducerContext};
 use rdkafka::{Offset, TopicPartitionList};
 
@@ -316,25 +317,27 @@ fn request_bound(deadline: Instant, now: Instant) -> Duration {
     READ_EVERY.min(deadline.saturating_duration_since(now))
 }
 
-/// Creates `topics` on `bootstrap` and waits until its metadata lists each
-/// one with every partition. `bound` limits the requests and the wait
-/// together. A metadata read under way when it passes finishes first, which
-/// can take up to 5 s more.
+/// Creates `topics` on `bootstrap` and waits until the broker at each of its
+/// addresses lists each one with every partition. `bound` limits the requests
+/// and the wait together. A metadata read under way when it passes finishes
+/// first, so the call can take up to 5 s more for each address.
 ///
 /// A request that gets no answer, because the client dropped the broker or
 /// lost the connection to it, or none came within 10 s, is sent again. The
 /// broker may have created the topics by then, so a topic it then reports as
 /// existing counts as created.
 ///
-/// A broker can report a topic it has just created as missing for a while,
-/// so a test that reads or writes it straight away waits here first.
+/// Each broker of a cluster learns of a new topic on its own, and reports it
+/// as missing until then. A client can ask any of them, so a test that uses
+/// the topic straight away waits here first. `bootstrap` names every broker of
+/// the cluster, and each of them has to be up.
 ///
 /// # Errors
 ///
 /// Fails when the broker refuses the request or a topic, naming the topic
 /// and the error, and when `bound` passes before a request is answered or
-/// before every topic is listed, with the last request's or metadata read's
-/// error, or what it listed.
+/// before every broker lists every topic, with the last request's or metadata
+/// read's error, or what it listed.
 pub fn create_topics(
     bootstrap: &str,
     topics: &[NewTopic<'_>],
@@ -402,21 +405,26 @@ fn unanswered(error: &KafkaError) -> bool {
     )
 }
 
-/// Waits until `bootstrap`'s metadata lists each of `topics` with every
-/// partition, or `deadline` passes.
+/// Waits until the broker at each address in `bootstrap` lists each of
+/// `topics` with every partition, or `deadline` passes.
 fn wait_listed(bootstrap: &str, topics: &[NewTopic<'_>], deadline: Instant) -> Result<(), String> {
-    let probe = metadata_probe(bootstrap)?;
     let wanted: Vec<(&str, usize)> = topics
         .iter()
         .map(|t| (t.name, usize::try_from(t.num_partitions).unwrap_or(0)))
         .collect();
     let names = wanted.iter().map(|(name, _)| *name).collect::<Vec<_>>();
-    crate::started::wait(
-        &format!("topics {}", names.join(", ")),
-        deadline.saturating_duration_since(now()),
-        || listed(read(&probe), &wanted),
-        || None,
-    )
+    let names = names.join(", ");
+    for address in bootstrap.split(',') {
+        crate::started::wait(
+            &format!("topics {names} on {address}"),
+            deadline.saturating_duration_since(now()),
+            // A client that knows the other brokers can keep asking one of
+            // them, so each read gets a new client.
+            || listed(read_from(&metadata_probe(address)?, address), &wanted),
+            || None,
+        )?;
+    }
+    Ok(())
 }
 
 /// One topic as a metadata read lists it.
@@ -429,10 +437,36 @@ struct Listed {
 
 /// Every topic one metadata read lists.
 fn read(probe: &BaseConsumer) -> Result<Vec<Listed>, String> {
-    let metadata = probe
+    Ok(topics_of(&metadata(probe)?))
+}
+
+/// Every topic the broker at `address` lists, read through `probe`. Fails
+/// when another broker answers, since librdkafka picks the broker it asks.
+fn read_from(probe: &BaseConsumer, address: &str) -> Result<Vec<Listed>, String> {
+    let metadata = metadata(probe)?;
+    let answered = metadata.orig_broker_name();
+    if !is_at(answered, address) {
+        return Err(format!("{answered} answered for {address}"));
+    }
+    Ok(topics_of(&metadata))
+}
+
+/// Whether the broker librdkafka calls `name` is the one at `address`. The
+/// name is the address, a slash, and the broker's id or `bootstrap`.
+fn is_at(name: &str, address: &str) -> bool {
+    name.rsplit_once('/').is_some_and(|(at, _)| at == address)
+}
+
+/// One metadata read of the whole cluster.
+fn metadata(probe: &BaseConsumer) -> Result<Metadata, String> {
+    probe
         .fetch_metadata(None, METADATA_TIMEOUT)
-        .map_err(|e| e.to_string())?;
-    Ok(metadata
+        .map_err(|e| e.to_string())
+}
+
+/// Every topic `metadata` lists.
+fn topics_of(metadata: &Metadata) -> Vec<Listed> {
+    metadata
         .topics()
         .iter()
         .map(|t| Listed {
@@ -440,7 +474,7 @@ fn read(probe: &BaseConsumer) -> Result<Vec<Listed>, String> {
             error: t.error().map(|e| RDKafkaErrorCode::from(e).to_string()),
             partitions: t.partitions().len(),
         })
-        .collect())
+        .collect()
 }
 
 /// Whether `read` lists each `(name, partitions)` of `wanted` with no error
@@ -572,6 +606,7 @@ mod tests {
     use std::sync::{Mutex, PoisonError};
 
     use rdkafka::ClientContext;
+    use rdkafka::admin::TopicReplication;
     use rdkafka::consumer::CommitMode;
     use rdkafka::message::{DeliveryResult, Message as _};
     use rdkafka::producer::DefaultProducerContext;
@@ -715,17 +750,53 @@ mod tests {
 
     #[test]
     fn a_wait_past_its_deadline_names_the_topics() {
-        let topics = [NewTopic::new(
-            "a",
-            1,
-            rdkafka::admin::TopicReplication::Fixed(1),
-        )];
-        let failed = wait_listed(NOWHERE, &topics, now()).unwrap_err();
+        let failed = wait_listed(NOWHERE, &topic_a(), now()).unwrap_err();
         assert!(
-            failed.starts_with("topics a was not ready within"),
+            failed.starts_with("topics a on 127.0.0.1:1 was not ready within"),
             "{failed}"
         );
         assert!(failed.contains("metadata read: "), "{failed}");
+    }
+
+    /// Topic `a`, as a test creates it.
+    fn topic_a() -> [NewTopic<'static>; 1] {
+        [NewTopic::new("a", 1, TopicReplication::Fixed(1))]
+    }
+
+    #[test]
+    fn a_topic_every_broker_lists_ends_the_wait() {
+        let (_holder, brokers) = mock_of(3, "a", 1);
+        assert_eq!(wait_listed(&brokers, &topic_a(), now() + HANG), Ok(()));
+    }
+
+    /// Regression for #3205.
+    #[test]
+    fn a_topic_one_broker_does_not_list_keeps_the_wait_going() {
+        let (holder, brokers) = mock_of(3, "a", 1);
+        let cluster = holder.client().mock_cluster().unwrap();
+        cluster.broker_down(3).unwrap();
+        let waited = wait_listed(&brokers, &topic_a(), now());
+        assert!(waited.is_err(), "broker 3 was not asked");
+    }
+
+    #[test]
+    fn an_answer_from_another_broker_is_refused() {
+        let (_holder, brokers) = mock_with("a", 1);
+        let read = read_from(&metadata_probe(&brokers).unwrap(), NOWHERE);
+        assert!(read.is_err(), "{read:?}");
+    }
+
+    #[test]
+    fn a_broker_is_at_the_whole_address_before_the_slash() {
+        for (name, at) in [
+            ("a:1/bootstrap", true),
+            ("a:1/2", true),
+            ("b:1/2", false),
+            ("a:11/1", false),
+            ("a:1", false),
+        ] {
+            assert_eq!(is_at(name, "a:1"), at, "{name}");
+        }
     }
 
     #[test]
@@ -930,7 +1001,13 @@ mod tests {
     /// A client that holds a mock cluster of one broker, with `topic` of
     /// `partitions` partitions on it, and the cluster's bootstrap address.
     fn mock_with(topic: &str, partitions: i32) -> (BaseProducer, String) {
-        let holder: BaseProducer = client("", &[("test.mock.num.brokers", "1")]).unwrap();
+        mock_of(1, topic, partitions)
+    }
+
+    /// [`mock_with`], with a mock cluster of `nodes` brokers.
+    fn mock_of(nodes: i32, topic: &str, partitions: i32) -> (BaseProducer, String) {
+        let nodes = nodes.to_string();
+        let holder: BaseProducer = client("", &[("test.mock.num.brokers", &nodes)]).unwrap();
         let brokers = {
             let cluster = holder.client().mock_cluster().unwrap();
             cluster.create_topic(topic, partitions, 1).unwrap();

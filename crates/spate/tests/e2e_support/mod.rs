@@ -451,7 +451,7 @@ impl Harness {
         end - 2
     }
 
-    /// Create `topic` with `partitions` partitions and wait until the broker
+    /// Create `topic` with `partitions` partitions and wait until every broker
     /// lists it.
     pub fn create_topic(&self, topic: &str, partitions: i32) {
         let topic = NewTopic::new(topic, partitions, TopicReplication::Fixed(self.replication));

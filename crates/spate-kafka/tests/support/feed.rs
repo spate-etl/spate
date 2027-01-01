@@ -145,8 +145,8 @@ pub(crate) fn feed_yaml(brokers: &str, group: &str, section: &str, body: &str) -
 /// names.
 pub(crate) type Worker = spate_test_s3_feed::Worker<KafkaFeed>;
 
-/// Create [`feed_topics`](super::topics::feed_topics) and wait until the
-/// broker lists them.
+/// Create [`feed_topics`](super::topics::feed_topics) and wait until every
+/// broker in `brokers` lists them.
 pub(crate) fn create_topics(brokers: &str) {
     super::create_visible(brokers, &super::topics::feed_topics());
 }

@@ -98,12 +98,12 @@ shows an example.
   `component_type` (implementation, e.g. `kafka`, `clickhouse`, `map`).
 - Additional labels are listed per metric, with the values of each label that
   takes a fixed set. A `partition` label can add many series, so it appears only
-  when `metrics.per_partition_detail: true` (default `false`). `shard` and `replica` are bounded by cluster
-  topology and always on. **`spate_source_lag_records` is the one exception.**
-  Its `partition` label always appears because consumer lag is always published.
-  It is the family's only representation, and a cardinality knob that could
-  delete a golden signal is how a maximally backlogged consumer ends up
-  reporting nothing.
+  when `metrics.per_partition_detail: true` (default `false`). `shard` and
+  `replica` are bounded by cluster topology and always on.
+  **`spate_source_lag_records` is the one exception.** Its `partition` label
+  always appears because consumer lag is always published. It is the family's
+  only representation, and a cardinality knob that could delete a golden signal
+  is how a maximally backlogged consumer ends up reporting nothing.
 - `/metrics` carries the description of each framework metric as its `HELP`
   text. It does the same for a metric that a connector or a pipeline declares
   with `metric!`.

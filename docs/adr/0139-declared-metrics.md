@@ -49,9 +49,9 @@ out of the other tables. The alternative was one declaration for each role, whic
 repeats the name and the description.
 
 Only a `Meter` from `Meter::runtime_scope`, which tests use, compares the scope
-and the roles of each label with its own. A deserializer that wraps another one can report a type of its
-own. A check in production would stop its pipeline over a line that only the
-documentation needs.
+and the roles of each label with its own. A deserializer that wraps another one
+can report a type of its own. A check in production would stop its pipeline over
+a line that only the documentation needs.
 
 The `metrics` facade stays the instrumentation API, as ADR-0008 decided. A
 `Meter` still returns the facade's handles.

@@ -7,9 +7,10 @@
 //! [`Broker`] holding how it starts, alone or as a cluster node.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::net::SocketAddr;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 #[cfg(feature = "kafka-client")]
 use std::time::Duration;
 
@@ -17,7 +18,7 @@ use std::time::Duration;
 use rdkafka::consumer::Consumer as _;
 
 #[cfg(feature = "kafka-client")]
-use crate::kafka_client::{METADATA_TIMEOUT, metadata_probe};
+use crate::kafka_client::{METADATA_TIMEOUT, agreed_states, metadata_probe};
 
 use testcontainers::bollard::models::HostConfig;
 use testcontainers::core::{CmdWaitFor, ContainerPort, ContainerState, ExecCommand, WaitFor};
@@ -553,6 +554,8 @@ pub struct KafkaCluster {
     nodes: Vec<Container<KafkaBroker>>,
     bootstrap: String,
     network: String,
+    /// The nodes a test stopped and has not started again.
+    stopped: Mutex<BTreeSet<i32>>,
 }
 
 impl KafkaCluster {
@@ -596,6 +599,7 @@ impl KafkaCluster {
             nodes,
             bootstrap,
             network: network.to_owned(),
+            stopped: Mutex::default(),
         })
     }
 
@@ -607,7 +611,8 @@ impl KafkaCluster {
 
     /// Stops node `node` as a rolling restart does, and returns its exit code.
     /// The two-minute timeout lets a broker under load finish its controlled
-    /// shutdown, where the runtime's default could end in a kill.
+    /// shutdown, where the runtime's default could end in a kill. The node
+    /// leaves [`KafkaCluster::expected_nodes`], even when the stop fails.
     ///
     /// # Errors
     ///
@@ -620,6 +625,7 @@ impl KafkaCluster {
     /// Panics when `node` is not a node id of the cluster.
     pub fn stop(&self, node: i32) -> Result<i64, String> {
         let container = self.node(node);
+        self.stopped().insert(node);
         container
             .stop_with_timeout(Some(120))
             .map_err(|e| format!("stop {} node {node}: {e}", self.broker))?;
@@ -630,7 +636,8 @@ impl KafkaCluster {
         stopped(&format!("{} node {node}", self.broker), code)
     }
 
-    /// Starts node `node` again after [`KafkaCluster::stop`].
+    /// Starts node `node` again after [`KafkaCluster::stop`], and puts it back
+    /// among [`KafkaCluster::expected_nodes`].
     ///
     /// # Errors
     ///
@@ -642,7 +649,9 @@ impl KafkaCluster {
     pub fn restart(&self, node: i32) -> Result<(), String> {
         self.node(node)
             .start()
-            .map_err(|e| format!("start {} node {node}: {e}", self.broker))
+            .map_err(|e| format!("start {} node {node}: {e}", self.broker))?;
+        self.stopped().remove(&node);
+        Ok(())
     }
 
     /// Begins moving the leadership of `topic`'s `partition` to node `node`.
@@ -755,27 +764,34 @@ impl KafkaCluster {
         }
     }
 
-    /// Each partition of `topic` as the cluster's metadata reports it, or
-    /// `None` while no node answers for all of them.
+    /// Each partition of `topic`, in id order, once every node in
+    /// [`KafkaCluster::expected_nodes`] reports the same. Each node learns of a
+    /// change on its own, so `None` while two of them differ or one does not
+    /// answer. A caller reads again until it gets states.
     #[cfg(feature = "kafka-client")]
     #[must_use]
     pub fn partition_states(&self, topic: &str) -> Option<Vec<PartitionState>> {
-        let metadata = metadata_probe(&self.bootstrap)
-            .ok()?
-            .fetch_metadata(Some(topic), METADATA_TIMEOUT)
-            .ok()?;
-        let states: Vec<PartitionState> = metadata
-            .topics()
-            .first()?
-            .partitions()
-            .iter()
-            .map(|p| PartitionState {
-                id: p.id(),
-                leader: p.leader(),
-                in_sync: p.isr().len(),
-            })
-            .collect();
-        (!states.is_empty()).then_some(states)
+        let addresses: Vec<&str> = self.bootstrap.split(',').collect();
+        let expected = self.expected_nodes();
+        agreed_states(
+            expected.iter().map(|&node| addresses[node_index(node)]),
+            topic,
+        )
+    }
+
+    /// The ids of the nodes that should be running: every node but those
+    /// [`KafkaCluster::stop`] stopped and [`KafkaCluster::restart`] has not
+    /// started again. A node that exited on its own is among them.
+    #[must_use]
+    pub fn expected_nodes(&self) -> Vec<i32> {
+        let stopped = self.stopped();
+        (1..=CLUSTER_NODES)
+            .filter(|node| !stopped.contains(node))
+            .collect()
+    }
+
+    fn stopped(&self) -> MutexGuard<'_, BTreeSet<i32>> {
+        self.stopped.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Each node's state, Redpanda's view of the cluster's health from each
@@ -837,7 +853,9 @@ pub struct PartitionState {
     pub id: i32,
     /// The node id, negative while the partition has no leader.
     pub leader: i32,
-    /// How many replicas are in sync.
+    /// How many replicas the metadata lists as in sync. Redpanda lists every
+    /// replica, one on a stopped node included, so only Apache Kafka's count
+    /// shows that a replica caught up.
     pub in_sync: usize,
 }
 

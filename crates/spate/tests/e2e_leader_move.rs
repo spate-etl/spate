@@ -49,15 +49,19 @@ fn a_rolling_restart_moves_leaders_and_loses_nothing() {
 
     for (node, wave) in (1..=CLUSTER_NODES).zip(waves) {
         // Redpanda places leaders unevenly, and with its balancer off a
-        // restarted node leads nothing until a test moves a leader to it. One
-        // read decides: another node may still answer with the leaders from
-        // before a move.
+        // restarted node leads nothing until a test moves a leader to it.
         let leads = |states: &Option<Vec<PartitionState>>| {
             states
                 .as_ref()
                 .is_some_and(|states| states.iter().any(|p| p.leader == node))
         };
-        if !leads(&h.partition_states(&params.topic)) {
+        let states = wait_for_value(
+            HANG,
+            "partition states every node agrees on",
+            || h.partition_states(&params.topic),
+            Option::is_some,
+        );
+        if !leads(&states) {
             h.transfer_leader(&params.topic, 0, node);
             spate_test::wait_for_value(
                 HANG,

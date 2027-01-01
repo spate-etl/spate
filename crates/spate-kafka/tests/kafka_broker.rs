@@ -1045,14 +1045,23 @@ fn real_broker_an_error_source_starts_at_its_commit_after_a_clean_leader_move() 
         );
     }
 
-    let leader = cluster.partition_states(TOPIC).expect("partition states")[0].leader;
+    let led = spate_test::wait_for_value(
+        HANG,
+        "the leader to stop",
+        || cluster.partition_states(TOPIC).map(|states| states[0]),
+        |p| p.is_some_and(|p| p.leader > 0),
+    );
+    let leader = led.expect("partition state").leader;
     cluster.stop(leader).unwrap_or_else(|e| panic!("{e}"));
+    let others: Vec<i32> = (1..=CLUSTER_NODES).filter(|n| *n != leader).collect();
+    assert_eq!(cluster.expected_nodes(), others);
     spate_test::wait_until(HANG, "another leader", || {
         cluster
             .partition_states(TOPIC)
             .is_some_and(|states| states[0].leader > 0 && states[0].leader != leader)
     });
     cluster.restart(leader).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(cluster.expected_nodes(), [1, 2, 3]);
     spate_test::wait_until(HANG, "three in sync again", || in_sync(&cluster));
     produce(&brokers, TOPIC, 3, 1, "after");
     let next = support::record_epoch(&brokers, TOPIC, 5);

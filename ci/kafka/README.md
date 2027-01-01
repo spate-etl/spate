@@ -150,8 +150,15 @@ the method returns an error there.
 
 While a partition has no leader, a Redpanda node's metadata names a guess: the
 previous leader, or a random replica when the previous leader was that node.
-Nodes also learn of a new leader at different moments. A test that decides on
-a leader reads `partition_states` once and acts on that read.
+Nodes also learn of a new leader, and of a replica back in sync, at different
+moments. `KafkaCluster::partition_states` asks every node that should be running
+and gives states only when they all report the same. It leaves out a node that
+`KafkaCluster::stop` stopped until `KafkaCluster::restart` starts it again. A node
+that exited on its own is still asked, so a wait on the states fails.
+
+Redpanda lists every replica of a partition as in sync, even one on a stopped
+node. A wait for the in-sync count therefore shows that replicas caught up only
+on Apache Kafka.
 
 When a test panics while a cluster runs, the cluster writes each node's state
 and the tail of its output to stderr as it drops, with `rpk cluster health` from

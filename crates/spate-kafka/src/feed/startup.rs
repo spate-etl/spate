@@ -13,6 +13,10 @@
 //! 0, which time retention deletes at its next check, read or not. The
 //! checks run once, at connect.
 //!
+//! Each broker of a cluster learns of a new topic on its own. The checks
+//! therefore read a topic again, for up to [`TOPIC_WAIT`] in all, before
+//! they refuse one that a broker does not know.
+//!
 //! A credential or TLS handshake rejected on the way to the cluster refuses
 //! connecting with the rejection's text, as soon as the client reports it.
 //! A read waiting on a request it sent finishes that wait first, within the
@@ -42,6 +46,12 @@ pub(crate) const CONNECT_BOUND: Duration = Duration::from_secs(30);
 /// How long a metadata read's calls wait while no broker is usable; see
 /// [`next_slice`].
 const SLICE: Duration = Duration::from_millis(100);
+
+/// How long the checks wait in all for the brokers to learn of the feed's
+/// topics.
+// About 20 times the longest lag seen on a three-node cluster. It stays well
+// under `CONNECT_BOUND`, so the refusal of a missing topic comes first.
+const TOPIC_WAIT: Duration = Duration::from_secs(5);
 
 /// The configuration entry naming a topic's cleanup policies.
 const CLEANUP_POLICY: &str = "cleanup.policy";
@@ -82,18 +92,26 @@ impl AdminError {
 /// Reads topic metadata and configuration from the cluster.
 pub(crate) trait TopicAdmin: Send + Sync {
     /// How many partitions `topic` has, if it exists. An error the broker
-    /// reports for the topic, `UnknownTopicOrPartition` for a missing one,
-    /// is an [`AdminError`] with its code.
+    /// reports for the topic is an [`AdminError`] with its code. The code is
+    /// `UnknownTopicOrPartition` for a topic the broker does not know.
     fn metadata<'a>(&'a self, topic: &'a str) -> BoxFuture<'a, Result<usize, AdminError>>;
 
     /// `topic`'s configuration entries, by name. An entry the broker does
     /// not report is absent, and one it reports with no value is `None`. A
     /// topic the cluster describes no entry for, as when it refuses the
-    /// read, is an empty map.
+    /// read or the broker does not know the topic, is an empty map.
     fn configs<'a>(
         &'a self,
         topic: &'a str,
     ) -> BoxFuture<'a, Result<FastMap<String, Option<String>>, AdminError>>;
+
+    /// Wait before a topic is read again.
+    ///
+    /// # Errors
+    ///
+    /// [`ConnectErrorKind::Unavailable`](spate_core::error::ConnectErrorKind::Unavailable) when the system cannot start the
+    /// thread that times the wait.
+    fn pause(&self) -> BoxFuture<'_, Result<(), ConnectError>>;
 
     /// The text of a credential or TLS handshake rejection the client
     /// recorded since it was built, if any.
@@ -286,6 +304,17 @@ impl TopicAdmin for Brokers {
         })
     }
 
+    fn pause(&self) -> BoxFuture<'_, Result<(), ConnectError>> {
+        Box::pin(async {
+            // On the system clock, because it only spaces out the requests.
+            let pause = ThreadBound::new("spate-kafka-feed-pause", SLICE);
+            match pause.run(std::future::pending::<()>()).await {
+                Ok(()) | Err(BoundError::Elapsed) => Ok(()),
+                Err(other) => Err(ConnectError::unavailable(COMPONENT, other.to_string())),
+            }
+        })
+    }
+
     fn rejection(&self) -> Option<String> {
         self.reader.context().latest_rejection()
     }
@@ -370,8 +399,49 @@ fn connect_error(admin: &dyn TopicAdmin, doing: &str, e: &AdminError) -> Connect
     }
 }
 
-/// Run the startup checks on `topics`. `step` names the read under way, for
-/// the connect bound's message.
+/// The wait for the brokers to learn of the feed's topics. One [`TOPIC_WAIT`]
+/// covers every topic and both reads, so it bounds what the wait adds to the
+/// checks.
+struct TopicWait<'a> {
+    admin: &'a dyn TopicAdmin,
+    clock: &'a SyncClock,
+    step: &'a Mutex<String>,
+    /// When the wait ends, unset until the first read that needs it.
+    until: Option<Instant>,
+}
+
+impl TopicWait<'_> {
+    /// Pause before `topic` is read again, while the checks wait for a broker
+    /// to do `what`. Returns `false` with no pause once [`TOPIC_WAIT`] has
+    /// passed since the first call.
+    ///
+    /// # Errors
+    ///
+    /// As [`TopicAdmin::pause`].
+    async fn again(&mut self, topic: &str, what: &str) -> Result<bool, ConnectError> {
+        let now = self.clock.now();
+        let until = *self.until.get_or_insert_with(|| {
+            tracing::info!(
+                topic,
+                wait = ?TOPIC_WAIT,
+                "waiting for a broker to {what}; each broker learns of a new topic on its own"
+            );
+            now + TOPIC_WAIT
+        });
+        if now >= until {
+            return Ok(false);
+        }
+        *self.step.lock().unwrap_or_else(PoisonError::into_inner) =
+            format!("waiting for a broker to {what}");
+        self.admin.pause().await?;
+        Ok(true)
+    }
+}
+
+/// Run the startup checks on `topics`. `step` names the read or the wait
+/// under way, for the connect bound's message. A topic that a broker does not
+/// know, or describes no configuration entry for, is read again until
+/// [`TOPIC_WAIT`] has passed on `clock` since the first such answer.
 ///
 /// # Errors
 ///
@@ -388,7 +458,14 @@ pub(crate) async fn check(
     topics: &Topics,
     scope: Scope,
     step: &Mutex<String>,
+    clock: &SyncClock,
 ) -> Result<Checked, ConnectError> {
+    let mut wait = TopicWait {
+        admin,
+        clock,
+        step,
+        until: None,
+    };
     let set = |s: String| *step.lock().unwrap_or_else(PoisonError::into_inner) = s;
     let named = [
         ("work", &*topics.work),
@@ -400,22 +477,26 @@ pub(crate) async fn check(
     for (role, topic) in named {
         let doing = format!("reading the metadata of the {role} topic `{topic}`");
         set(doing.clone());
-        match admin.metadata(topic).await {
-            Ok(partitions) => {
-                if role == "attempt" {
-                    attempt_partitions = partitions;
+        let partitions = loop {
+            match admin.metadata(topic).await {
+                Ok(partitions) => break partitions,
+                Err(e) if e.code == RDKafkaErrorCode::UnknownTopicOrPartition => {
+                    let what = format!("list the {role} topic `{topic}`");
+                    if !wait.again(topic, &what).await? {
+                        return Err(ConnectError::refused(
+                            COMPONENT,
+                            format!(
+                                "the {role} topic `{topic}` does not exist; the feed never \
+                                 creates a topic, so create it before the first worker starts"
+                            ),
+                        ));
+                    }
                 }
+                Err(e) => return Err(connect_error(admin, &doing, &e)),
             }
-            Err(e) if e.code == RDKafkaErrorCode::UnknownTopicOrPartition => {
-                return Err(ConnectError::refused(
-                    COMPONENT,
-                    format!(
-                        "the {role} topic `{topic}` does not exist; the feed never creates a \
-                     topic, so create it before the first worker starts"
-                    ),
-                ));
-            }
-            Err(e) => return Err(connect_error(admin, &doing, &e)),
+        };
+        if role == "attempt" {
+            attempt_partitions = partitions;
         }
     }
 
@@ -447,21 +528,28 @@ pub(crate) async fn check(
     for (role, topic) in named {
         let doing = format!("reading the configuration of the {role} topic `{topic}`");
         set(doing.clone());
-        let configs = admin
-            .configs(topic)
-            .await
-            .map_err(|e| connect_error(admin, &doing, &e))?;
-        // Every existing topic has configuration entries, so a topic with
-        // none is a read the cluster refused.
-        if configs.is_empty() {
-            return Err(ConnectError::refused(
-                COMPONENT,
-                format!(
-                    "{doing}: the cluster described no configuration entry for the topic, as it \
-                 does for a client without the `DescribeConfigs` operation on it"
-                ),
-            ));
-        }
+        let configs = loop {
+            let configs = admin
+                .configs(topic)
+                .await
+                .map_err(|e| connect_error(admin, &doing, &e))?;
+            if !configs.is_empty() {
+                break configs;
+            }
+            // Every topic a broker knows has configuration entries. With none,
+            // the broker has not learned of the topic, or it refused the read.
+            // The client reports both the same way.
+            let what = format!("describe the configuration of the {role} topic `{topic}`");
+            if !wait.again(topic, &what).await? {
+                return Err(ConnectError::refused(
+                    COMPONENT,
+                    format!(
+                        "{doing}: the cluster described no configuration entry for the topic, as \
+                         it does for a client without the `DescribeConfigs` operation on it"
+                    ),
+                ));
+            }
+        };
         read.push(configs);
     }
     let entry = |i: usize, name: &str| read[i].get(name).cloned().flatten();
@@ -570,9 +658,9 @@ pub(crate) fn run_checks(
     io.block_on(bounded(
         &step,
         limit,
-        clock,
+        clock.clone(),
         move || watched.rejection(),
-        check(&*brokers, topics, scope, &step),
+        check(&*brokers, topics, scope, &step, &clock),
     ))
 }
 
@@ -626,6 +714,7 @@ mod tests {
     use spate_core::error::{ConnectErrorKind, ErrorClass};
     use spate_test::{HANG, wait_until};
     use spate_test_support::one_worker_runtime;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc;
 
     const WORK: &str = "units";
@@ -660,7 +749,6 @@ mod tests {
     /// Topics by name, each with its configuration, or the error reading
     /// it fails with. Like a broker, it answers a topic it does not have
     /// with `UnknownTopicOrPartition`, for metadata and configuration alike.
-    #[derive(Default)]
     struct Scripted {
         topics: FastMap<String, FastMap<String, Option<String>>>,
         /// Partition counts by topic; one where a topic has none here.
@@ -672,13 +760,65 @@ mod tests {
         hangs: Option<(&'static str, bool)>,
         /// The rejection the client recorded.
         rejection: Option<String>,
+        /// How many metadata reads (`true`) or configuration reads (`false`)
+        /// of a topic a broker that does not know it answers first.
+        late: Mutex<FastMap<(&'static str, bool), usize>>,
+        /// How far each pause moves `clock`. `None` for a pause that never
+        /// ends.
+        pause: Option<Duration>,
+        clock: Arc<TestClock>,
+        pauses: AtomicUsize,
     }
 
     impl Scripted {
+        /// Answer the first `reads` reads of `topic`, of its metadata
+        /// (`true`) or its configuration (`false`), as a broker that does not
+        /// know it.
+        fn late(self, topic: &'static str, metadata: bool, reads: usize) -> Scripted {
+            self.late.lock().unwrap().insert((topic, metadata), reads);
+            self
+        }
+
+        /// Move the clock the checks read by `pause` at each pause.
+        fn pausing(mut self, pause: Duration) -> Scripted {
+            self.pause = Some(pause);
+            self
+        }
+
+        fn paused(&self) -> usize {
+            self.pauses.load(Ordering::SeqCst)
+        }
+
+        /// The clock that the pauses move.
+        fn sync_clock(&self) -> SyncClock {
+            SyncClock::new(Arc::clone(&self.clock) as _)
+        }
+
+        /// Whether this read is one of the topic's late ones.
+        fn is_late(&self, topic: &str, metadata: bool) -> bool {
+            let mut late = self.late.lock().unwrap();
+            let left = late
+                .iter_mut()
+                .find(|((t, m), left)| *t == topic && *m == metadata && **left > 0);
+            left.map(|(_, left)| *left -= 1).is_some()
+        }
+
         /// The four topics, each with the broker's defaults, the attempt
-        /// topic compacted and the work topic stamped on append.
+        /// topic compacted and the work topic stamped on append. One pause
+        /// takes the whole [`TOPIC_WAIT`].
         fn all() -> Scripted {
-            let mut s = Scripted::default();
+            let mut s = Scripted {
+                topics: FastMap::default(),
+                partitions: FastMap::default(),
+                metadata_errors: FastMap::default(),
+                config_errors: FastMap::default(),
+                hangs: None,
+                rejection: None,
+                late: Mutex::default(),
+                pause: Some(TOPIC_WAIT),
+                clock: TestClock::frozen(),
+                pauses: AtomicUsize::new(0),
+            };
             for t in [WORK, RETRY, DEAD, ATTEMPTS] {
                 s.topics.insert(t.to_owned(), broker_defaults());
             }
@@ -716,6 +856,7 @@ mod tests {
             let hang = self.hangs == Some((topic, true));
             let answer = match self.metadata_errors.get(topic) {
                 Some(e) => Err(e.clone()),
+                None if self.is_late(topic, true) => Err(Scripted::missing(topic)),
                 None if self.topics.contains_key(topic) => {
                     Ok(self.partitions.get(topic).copied().unwrap_or(1))
                 }
@@ -736,6 +877,7 @@ mod tests {
             let hang = self.hangs == Some((topic, false));
             let answer = match self.config_errors.get(topic) {
                 Some(e) => Err(e.clone()),
+                None if self.is_late(topic, false) => Ok(FastMap::default()),
                 None => self
                     .topics
                     .get(topic)
@@ -748,6 +890,17 @@ mod tests {
                 }
                 answer
             })
+        }
+
+        fn pause(&self) -> BoxFuture<'_, Result<(), ConnectError>> {
+            self.pauses.fetch_add(1, Ordering::SeqCst);
+            match self.pause {
+                Some(by) => {
+                    self.clock.advance(by);
+                    Box::pin(async { Ok(()) })
+                }
+                None => Box::pin(std::future::pending()),
+            }
         }
 
         fn rejection(&self) -> Option<String> {
@@ -770,7 +923,13 @@ mod tests {
         tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap()
-            .block_on(check(admin, &topics(), Scope::All, &step))
+            .block_on(check(
+                admin,
+                &topics(),
+                Scope::All,
+                &step,
+                &admin.sync_clock(),
+            ))
     }
 
     fn refusal(result: Result<Checked, ConnectError>) -> String {
@@ -902,12 +1061,7 @@ mod tests {
     /// that topics the feed can run on pass with what was read.
     #[test]
     fn a_missing_topic_is_refused_by_its_role() {
-        for (topic, role) in [
-            (WORK, "work"),
-            (RETRY, "retry"),
-            (DEAD, "dead-letter"),
-            (ATTEMPTS, "attempt"),
-        ] {
+        for (topic, role) in ROLES {
             let message = refusal(run(&Scripted::all().without(topic)));
             assert!(
                 message.contains(&format!("the {role} topic `{topic}` does not exist")),
@@ -926,6 +1080,160 @@ mod tests {
                 attempt_partitions: NonZeroU32::MIN,
             }
         );
+    }
+
+    /// The four topics, each with its role.
+    const ROLES: [(&str, &str); 4] = [
+        (WORK, "work"),
+        (RETRY, "retry"),
+        (DEAD, "dead-letter"),
+        (ATTEMPTS, "attempt"),
+    ];
+
+    /// Pins that a topic a broker does not know at first, for its metadata or
+    /// its configuration, is read again after one pause each time, and
+    /// connects once the broker knows it. Regression for #3206.
+    #[test]
+    fn a_topic_a_broker_learns_of_during_the_wait_connects() {
+        for (topic, _) in ROLES {
+            for metadata in [true, false] {
+                let admin = Scripted::all().late(topic, metadata, 2).pausing(SLICE);
+                run(&admin).unwrap_or_else(|e| panic!("{topic} {metadata}: {e}"));
+                assert_eq!(admin.paused(), 2, "{topic} {metadata}");
+            }
+        }
+        let admin = Scripted::all();
+        run(&admin).unwrap();
+        assert_eq!(admin.paused(), 0, "every topic is known at once");
+    }
+
+    /// Pins the end of the wait: a topic still unknown just before
+    /// [`TOPIC_WAIT`] is read again, and one still unknown at it is refused.
+    #[test]
+    fn a_topic_unknown_at_the_end_of_the_wait_is_refused() {
+        let before = TOPIC_WAIT - Duration::from_nanos(1);
+        let admin = Scripted::all().late(WORK, true, 2).pausing(before);
+        run(&admin).unwrap();
+        assert_eq!(admin.paused(), 2);
+
+        let admin = Scripted::all().late(WORK, true, 2).pausing(TOPIC_WAIT);
+        let message = refusal(run(&admin));
+        assert!(message.contains("does not exist"), "{message}");
+        assert_eq!(admin.paused(), 1);
+    }
+
+    /// Pins that one [`TOPIC_WAIT`] covers every topic and both reads: what
+    /// the work topic's metadata took of it is gone for the read after.
+    #[test]
+    fn one_wait_covers_every_topic_and_both_reads() {
+        for (topic, metadata, refused) in [
+            (RETRY, true, "the retry topic `units-retry` does not exist"),
+            (
+                WORK,
+                false,
+                "reading the configuration of the work topic `units`: the cluster described no \
+                 configuration entry",
+            ),
+        ] {
+            let admin = Scripted::all()
+                .late(WORK, true, 1)
+                .late(topic, metadata, 2)
+                .pausing(TOPIC_WAIT * 3 / 5);
+            let message = refusal(run(&admin));
+            assert!(message.contains(refused), "{message}");
+        }
+    }
+
+    /// Pins that the wait logs one line, which names the topic and the length
+    /// of the wait, and that topics known at once log none.
+    #[test]
+    fn the_wait_is_logged_once() {
+        let logged = |admin: Scripted| {
+            spate_test::capture_logs(tracing::Level::INFO, || {
+                run(&admin).unwrap();
+            })
+        };
+        let lines = logged(
+            Scripted::all()
+                .late(RETRY, true, 2)
+                .late(DEAD, false, 2)
+                .pausing(SLICE),
+        );
+        assert_eq!(lines.len(), 1, "{lines:#?}");
+        for needle in ["INFO", "list the retry topic `units-retry`", " wait=5s"] {
+            assert!(lines[0].contains(needle), "{needle}: {}", lines[0]);
+        }
+        assert_eq!(logged(Scripted::all()), Vec::<String>::new());
+    }
+
+    /// Pins that the connect bound names the topic the checks wait for when
+    /// it fires during the wait.
+    #[test]
+    fn the_connect_bound_names_the_topic_it_waits_for() {
+        for (metadata, what) in [
+            (true, "list the retry topic `units-retry`"),
+            (
+                false,
+                "describe the configuration of the retry topic `units-retry`",
+            ),
+        ] {
+            let admin = Scripted {
+                pause: None,
+                ..Scripted::all().late(RETRY, metadata, 1)
+            };
+            let step = Mutex::new("starting".to_owned());
+            let (topics, clock) = (topics(), admin.sync_clock());
+            // The checks run before the bound is read, so they are in the
+            // pause by the time a bound of zero fires.
+            let got = one_worker_runtime().block_on(bounded(
+                &step,
+                Duration::ZERO,
+                clock.clone(),
+                || None,
+                check(&admin, &topics, Scope::All, &step, &clock),
+            ));
+            let error = got.unwrap_err();
+            assert_eq!(error.kind(), ConnectErrorKind::Unavailable);
+            let end = format!("while waiting for a broker to {what}");
+            assert!(error.reason().ends_with(&end), "{error}");
+        }
+    }
+
+    /// Pins that the metadata client sees a topic created while the checks
+    /// wait for it.
+    #[test]
+    fn a_topic_created_during_the_wait_connects() {
+        use crate::client::testing::raw;
+        use crate::testutil::mock::MockKafka;
+        let cluster = MockKafka::new();
+        for topic in [WORK, DEAD, ATTEMPTS] {
+            cluster.create_topic(topic, 1, 1).expect("create topic");
+        }
+        let servers = cluster.bootstrap_servers();
+        let properties = [
+            ("bootstrap.servers", servers.as_str()),
+            ("allow.auto.create.topics", "false"),
+        ];
+        // The clock does not move, so the wait ends only once the topic is
+        // listed.
+        let clock = SyncClock::new(TestClock::frozen() as _);
+        let hooks = crate::sink::SinkHooks::detached(clock.clone());
+        let brokers = Brokers::new(raw(&properties, ()), raw(&properties, hooks), HANG * 2);
+        let step = Arc::new(Mutex::new("starting".to_owned()));
+        let (running, (tx, done)) = (Arc::clone(&step), mpsc::channel());
+        std::thread::spawn(move || {
+            let io = one_worker_runtime();
+            let topics = topics();
+            let checks = check(&brokers, &topics, Scope::Existence, &running, &clock);
+            let _ = tx.send(io.block_on(checks));
+        });
+        let run = Bounded { step, done };
+        run.wait_for("waiting for a broker to list the retry topic `units-retry`");
+        cluster.create_topic(RETRY, 1, 1).expect("create topic");
+        match run.done.recv_timeout(HANG) {
+            Ok(Ok(checked)) => assert_eq!(checked.attempt_partitions, NonZeroU32::MIN),
+            other => panic!("expected the checks to pass within {HANG:?}, got {other:?}"),
+        }
     }
 
     /// Pins the work topic's timestamp check: `CreateTime` on the work topic
@@ -1040,7 +1348,13 @@ mod tests {
         let existence = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap()
-            .block_on(check(&admin, &topics(), Scope::Existence, &step))
+            .block_on(check(
+                &admin,
+                &topics(),
+                Scope::Existence,
+                &step,
+                &admin.sync_clock(),
+            ))
             .unwrap();
         assert_eq!(existence.attempt_partitions.get(), 2);
         assert_eq!(existence.timestamp_type, None);
@@ -1276,7 +1590,8 @@ mod tests {
                 ..Scripted::all()
             };
             let topics = topics();
-            let checks = check(&admin, &topics, Scope::All, &running);
+            let given = admin.sync_clock();
+            let checks = check(&admin, &topics, Scope::All, &running, &given);
             let _ = tx.send(io.block_on(bounded(&running, limit, clock, rejection, checks)));
         });
         Bounded { step, done }
@@ -1347,12 +1662,7 @@ mod tests {
     /// is refused, naming the read and the topic.
     #[test]
     fn a_topic_described_with_no_entries_is_refused() {
-        for (topic, role) in [
-            (WORK, "work"),
-            (RETRY, "retry"),
-            (DEAD, "dead-letter"),
-            (ATTEMPTS, "attempt"),
-        ] {
+        for (topic, role) in ROLES {
             let mut admin = Scripted::all();
             admin.topics.insert(topic.to_owned(), FastMap::default());
             let message = refusal(run(&admin));

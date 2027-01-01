@@ -368,8 +368,8 @@ impl Harness {
         }
     }
 
-    /// Each partition of `topic` as the cluster's metadata reports it, or
-    /// `None` while no node answers for all of them.
+    /// Each partition of `topic` as [`KafkaCluster::partition_states`] gives
+    /// it, or `None` while the nodes that should be running do not agree.
     pub fn partition_states(&self, topic: &str) -> Option<Vec<PartitionState>> {
         self.cluster().partition_states(topic)
     }

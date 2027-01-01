@@ -1,7 +1,7 @@
 //! What a test does to a broker through a Kafka client: create topics and
 //! wait until every broker lists them, produce records, and read a group's
-//! committed offsets, a partition's high watermark, a topic's partition count
-//! or a topic from its start. A reader named `_once` reads once, for a
+//! committed offsets, a partition's high watermark, a topic's partition count,
+//! a topic's partitions as every broker reports them, or a topic from its start. A reader named `_once` reads once, for a
 //! caller whose own wait reads again.
 
 use std::time::{Duration, Instant};
@@ -16,6 +16,7 @@ use rdkafka::metadata::Metadata;
 use rdkafka::producer::{BaseProducer, BaseRecord, Producer as _, ProducerContext};
 use rdkafka::{Offset, TopicPartitionList};
 
+use crate::kafka::PartitionState;
 use crate::kafka_config::{Raw as _, raw_config};
 use crate::now;
 
@@ -437,18 +438,94 @@ struct Listed {
 
 /// Every topic one metadata read lists.
 fn read(probe: &BaseConsumer) -> Result<Vec<Listed>, String> {
-    Ok(topics_of(&metadata(probe)?))
+    Ok(topics_of(&metadata(probe, METADATA_TIMEOUT)?))
 }
 
-/// Every topic the broker at `address` lists, read through `probe`. Fails
-/// when another broker answers, since librdkafka picks the broker it asks.
+/// Every topic the broker at `address` lists, read through `probe`.
 fn read_from(probe: &BaseConsumer, address: &str) -> Result<Vec<Listed>, String> {
-    let metadata = metadata(probe)?;
+    Ok(topics_of(&metadata_from(probe, address, METADATA_TIMEOUT)?))
+}
+
+/// One metadata read through `probe`, answered by the broker at `address`.
+/// Fails when another broker answers, since librdkafka picks the broker it
+/// asks.
+fn metadata_from(
+    probe: &BaseConsumer,
+    address: &str,
+    timeout: Duration,
+) -> Result<Metadata, String> {
+    let metadata = metadata(probe, timeout)?;
     let answered = metadata.orig_broker_name();
     if !is_at(answered, address) {
         return Err(format!("{answered} answered for {address}"));
     }
-    Ok(topics_of(&metadata))
+    Ok(metadata)
+}
+
+/// `topic`'s partitions, in id order, as the broker at each of `addresses`
+/// reports them. `None` when one does not answer, does not list the topic, or
+/// differs from another. The call takes at most [`METADATA_TIMEOUT`].
+pub(crate) fn agreed_states<'a>(
+    addresses: impl IntoIterator<Item = &'a str>,
+    topic: &str,
+) -> Option<Vec<PartitionState>> {
+    let deadline = now() + METADATA_TIMEOUT;
+    agreed(
+        addresses
+            .into_iter()
+            .map(|address| states_on(address, topic, deadline)),
+    )
+}
+
+/// The answer every item of `answers` gives, in partition order. Takes no
+/// more answers after one that is missing or differs.
+fn agreed(
+    answers: impl IntoIterator<Item = Option<Vec<PartitionState>>>,
+) -> Option<Vec<PartitionState>> {
+    let mut answers = answers.into_iter().map(|answer| {
+        let mut states = answer?;
+        states.sort_unstable_by_key(|p| p.id);
+        Some(states)
+    });
+    let first = answers.next()??;
+    answers
+        .all(|answer| answer.as_ref() == Some(&first))
+        .then_some(first)
+}
+
+/// `topic`'s partitions as the broker at `address` reports them. Reads until
+/// that broker answers or `deadline` passes.
+fn states_on(address: &str, topic: &str, deadline: Instant) -> Option<Vec<PartitionState>> {
+    let left = || deadline.saturating_duration_since(now());
+    let mut states = None;
+    crate::started::wait(
+        &format!("partitions of {topic} on {address}"),
+        left(),
+        // A new client each time, as in `wait_listed`.
+        || {
+            let metadata = metadata_from(&metadata_probe(address)?, address, left())?;
+            states = partitions_of(&metadata, topic);
+            Ok(())
+        },
+        || None,
+    )
+    .ok()?;
+    states
+}
+
+/// The partitions `metadata` lists for `topic`, or `None` when it lists none.
+fn partitions_of(metadata: &Metadata, topic: &str) -> Option<Vec<PartitionState>> {
+    let listed = metadata.topics().iter().find(|t| t.name() == topic)?;
+    let states: Vec<PartitionState> = listed
+        .partitions()
+        .iter()
+        .map(|p| PartitionState {
+            id: p.id(),
+            leader: p.leader(),
+            in_sync: p.isr().len(),
+        })
+        .collect();
+    (!states.is_empty()).then_some(states)
 }
 
 /// Whether the broker librdkafka calls `name` is the one at `address`. The
@@ -458,9 +535,9 @@ fn is_at(name: &str, address: &str) -> bool {
 }
 
 /// One metadata read of the whole cluster.
-fn metadata(probe: &BaseConsumer) -> Result<Metadata, String> {
+fn metadata(probe: &BaseConsumer, timeout: Duration) -> Result<Metadata, String> {
     probe
-        .fetch_metadata(None, METADATA_TIMEOUT)
+        .fetch_metadata(None, timeout)
         .map_err(|e| e.to_string())
 }
 
@@ -793,6 +870,68 @@ mod tests {
         let (_holder, brokers) = mock_with("a", 1);
         let waited = wait_listed(&format!("plaintext://{brokers}"), &topic_a(), now());
         assert!(waited.is_err(), "the answer was taken");
+    }
+
+    /// Regression for #3207.
+    #[test]
+    fn partition_states_need_an_answer_from_every_broker() {
+        let (holder, brokers) = mock_of(3, "a", 2);
+        let all: Vec<&str> = brokers.split(',').collect();
+        let ids = |addresses: &[&str]| {
+            let states = spate_test::wait_for_value(
+                HANG,
+                "every broker's answer",
+                || agreed_states(addresses.iter().copied(), "a"),
+                Option::is_some,
+            );
+            states.unwrap().iter().map(|p| p.id).collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&all), [0, 1]);
+
+        let cluster = holder.client().mock_cluster().unwrap();
+        cluster.broker_down(3).unwrap();
+        assert_eq!(ids(&all[..2]), [0, 1]);
+        assert_eq!(agreed_states(all, "a"), None, "broker 3 was not asked");
+    }
+
+    /// The scheme keeps every answer from matching, as in
+    /// [`a_wait_does_not_end_on_an_answer_from_another_address`].
+    #[test]
+    fn partition_states_from_another_address_are_refused() {
+        let (_holder, brokers) = mock_with("a", 1);
+        let address = format!("plaintext://{brokers}");
+        assert_eq!(agreed_states([address.as_str()], "a"), None);
+    }
+
+    /// Partition `id`, led by node `leader`.
+    fn led(id: i32, leader: i32) -> PartitionState {
+        PartitionState {
+            id,
+            leader,
+            in_sync: 3,
+        }
+    }
+
+    #[test]
+    fn brokers_agree_when_each_gives_the_same_partitions() {
+        let before = || Some(vec![led(0, 1), led(1, 2)]);
+        let reordered = || Some(vec![led(1, 2), led(0, 1)]);
+        let after = || Some(vec![led(0, 3), led(1, 2)]);
+        assert_eq!(agreed([before(), before()]), before());
+        assert_eq!(agreed([reordered(), before()]), before());
+        assert_eq!(agreed([before(), reordered()]), before());
+        assert_eq!(agreed([before(), after()]), None);
+        assert_eq!(agreed([before(), None]), None);
+        assert_eq!(agreed([None, before()]), None);
+        assert_eq!(agreed([]), None);
+    }
+
+    #[test]
+    fn a_missing_answer_leaves_the_other_brokers_unasked() {
+        let mut asked = 0;
+        let answers = [None, Some(vec![led(0, 1)])];
+        assert_eq!(agreed(answers.into_iter().inspect(|_| asked += 1)), None);
+        assert_eq!(asked, 1);
     }
 
     #[test]

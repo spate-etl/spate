@@ -27,27 +27,34 @@ CANVAS = 32
 
 # The symbol. BODY is its whole shape, with the two gaps between the streams as
 # holes, so it is filled with the even-odd rule. MIDDLE and LOWER are the two
-# colored streams. They meet along one curve and thin to the same point, at the top
-# of the bowl.
+# colored streams as far as the top bend. Each goes on as a tail, which widens round
+# the lower bend and fades into the body.
 BODY = (
     "M27 2H12A8.5 8.5 0 0 0 12 19H19A1.5 1.5 0 0 1 19 22H5V30H19A8 8 0 0 0 19 14H12"
     "A1.5 1.5 0 0 1 12 11H27Z"
     "M27 4H12A6.6667 6.6667 0 0 0 12 17.3333A5.9167 5.9167 0 0 1 12 5.5H27Z"
     "M27 7.5H12A4.0833 4.0833 0 0 0 12 15.6667A3.3333 3.3333 0 0 1 12 9H27Z"
 )
-MIDDLE = (
-    "M27 5.5H12A5.9167 5.9167 0 0 0 12 17.3333C16 17.3333 16.2 14.35 19 14"
-    "C16.34 14.2 15.15 15.6667 12 15.6667A4.0833 4.0833 0 0 1 12 7.5H27Z"
-)
-LOWER = (
-    "M27 9H12A3.3333 3.3333 0 0 0 12 15.6667C15.15 15.6667 16.34 14.2 19 14"
-    "H12A1.5 1.5 0 0 1 12 11H27Z"
-)
+MIDDLE = "M27 5.5H12A5.9167 5.9167 0 0 0 12 17.3333H13V15.6667H12A4.0833 4.0833 0 0 1 12 7.5H27Z"
+LOWER = "M27 9H12A3.3333 3.3333 0 0 0 12 15.6667H13V14H12A1.5 1.5 0 0 1 12 11H27Z"
+# The middle tail runs on under the lower one, so the ground does not show between them.
+MIDDLE_TAIL = "M12 14.8H19A6.95 6.95 0 0 1 19 28.7V24.6667A3.6667 3.6667 0 0 0 19 17.3333H12Z"
+LOWER_TAIL = "M12 14H19A8 8 0 0 1 19 30V27.3333A5.8333 5.8333 0 0 0 19 15.6667H12Z"
+# A tail has its stream's color up to the first point and the body's from the second.
+# The tails start at x = 12, before the fade does, and the streams run on under them to
+# x = 13, so no line shows between the two.
+FADE = ((14, 15.5), (21.2, 22.1))
+# Cut from the body, so its color does not show round the tails. It ends where the fade has.
+RIM = "M12 14H19A8 8 0 0 1 26.746 20H25.9A7.2 7.2 0 0 0 19 14.8H12Z"
+
 BOX = (3.5, 2, 27, 30)  # the symbol's bounds
 JOIN = 14  # the streams run free above this y and join the body below it
 
-# LOWER on the 404 page: it turns back before it reaches the symbol.
+# The 404 page: LOWER turns back before it reaches the symbol, and the middle stream
+# takes its room.
 TURNED_BACK = "M27 9H34A5 5 0 0 0 34 19H27V17H34A3 3 0 0 1 34 11H27Z"
+MIDDLE_ALONE = "M27 5.5H12A5.9167 5.9167 0 0 0 12 17.3333H13V14H12A3.25 3.25 0 0 1 12 7.5H27Z"
+TAIL_ALONE = "M12 14H19A8 8 0 0 1 19 30V24.6667A3.6667 3.6667 0 0 0 19 17.3333H12Z"
 
 # The icon: the same S as one stream. Its straight edges and outer extremes fall
 # on whole pixels at 16 px.
@@ -120,24 +127,23 @@ def reach(d, left, right):
 
 
 def streams(left=5, right=27, turned_back=False):
-    """The body and the two colored streams, as three shapes that do not overlap above JOIN.
+    """The body, the two colored streams, and the tails of the streams that join the body.
 
-    The body is cut away under the free part of the colored streams, so its color
-    does not show round their edges. For the same reason the middle stream runs on
-    under the lower one where the two meet. With `turned_back` the lower stream
-    leaves the body altogether."""
-    body, middle, lower = (outline(reach(d, left, right)) for d in (BODY, MIDDLE, LOWER))
+    The body is cut away under the free part of the colored streams and under the outer
+    edge of the tails, so its color does not show round them. With `turned_back` the
+    lower stream leaves the body altogether, so there is one tail."""
+    body, middle, lower = (
+        outline(reach(d, left, right)) for d in (BODY, MIDDLE_ALONE if turned_back else MIDDLE, LOWER)
+    )
     free = outline(f"M{left} 0H{right}V{JOIN}H{left}Z")
-    for stream, whole in ((middle, False), (lower, turned_back)):
-        taken = stream if whole else pathops.op(stream, free, pathops.PathOp.INTERSECTION)
+    bend = outline(f"M{left} 0H{right}V{JOIN}H12V{CANVAS}H{left}Z")  # `free`, and the top bend to its end
+    for stream, part in ((middle, free), (lower, bend if turned_back else free)):
+        taken = pathops.op(stream, part, pathops.PathOp.INTERSECTION)
         body = pathops.op(body, taken, pathops.PathOp.DIFFERENCE)
+    body = pathops.op(body, outline(RIM), pathops.PathOp.DIFFERENCE)
     if turned_back:
-        lower = outline(reach(TURNED_BACK, left, right))
-    else:
-        meeting = outline(f"M12 {JOIN}H{right}V{CANVAS}H12Z")
-        under = pathops.op(lower, meeting, pathops.PathOp.INTERSECTION)
-        middle = pathops.op(middle, under, pathops.PathOp.UNION)
-    return body, middle, lower
+        return body, middle, outline(reach(TURNED_BACK, left, right)), [outline(TAIL_ALONE)]
+    return body, middle, lower, [outline(MIDDLE_TAIL), outline(LOWER_TAIL)]
 
 
 # ---------------------------------------------------------------- output

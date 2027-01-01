@@ -38,7 +38,8 @@ BODY = (
 MIDDLE = "M27 5.5H12A5.9167 5.9167 0 0 0 12 17.3333H13V15.6667H12A4.0833 4.0833 0 0 1 12 7.5H27Z"
 LOWER = "M27 9H12A3.3333 3.3333 0 0 0 12 15.6667H13V14H12A1.5 1.5 0 0 1 12 11H27Z"
 # The middle tail runs on under the lower one, so the ground does not show between them.
-MIDDLE_TAIL = "M12 14.8H19A6.95 6.95 0 0 1 19 28.7V24.6667A3.6667 3.6667 0 0 0 19 17.3333H12Z"
+# That part starts at x = 13, where the lower tail covers the whole of its edge.
+MIDDLE_TAIL = "M13 14.8H19A6.95 6.95 0 0 1 19 28.7V24.6667A3.6667 3.6667 0 0 0 19 17.3333H12V15.6667H13Z"
 LOWER_TAIL = "M12 14H19A8 8 0 0 1 19 30V27.3333A5.8333 5.8333 0 0 0 19 15.6667H12Z"
 # A tail has its stream's color up to the first point and the body's from the second.
 # The tails start at x = 12, before the fade does, and the streams run on under them to

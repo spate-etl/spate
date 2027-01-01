@@ -1,131 +1,194 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 // `loom` is never set in a published build, so its cfg carries no badge.
 #![cfg_attr(docsrs, doc(auto_cfg(hide(loom))))]
-//! High-performance, at-least-once streaming ETL framework.
+#![doc(html_logo_url = "https://spate.kainth.dev/img/brand/avatar.svg")]
+#![doc(html_favicon_url = "https://spate.kainth.dev/img/favicon.svg")]
+//! At-least-once streaming ETL for Rust.
 //!
-//! `spate` is the facade crate for the Spate framework and the only crate
-//! applications need to depend on. The engine ([`spate_core`]) is re-exported
-//! at the root; connectors are enabled through cargo features:
+//! Spate is for teams that load millions of events a second into an analytical
+//! store and must keep compute costs low. A pipeline is one Rust binary, and you
+//! do not operate a cluster.
+//!
+//! Your application needs only this crate. The crate contains the engine. Each
+//! connector is a module, and a cargo feature turns it on.
+//!
+//! This reference describes each type. The [user guide] explains the concepts.
+//!
+//! # Install
+//!
+//! No connector is on by default. Add the features for the connectors that you
+//! need:
+//!
+//! ```sh
+//! cargo add spate --features kafka,clickhouse,avro
+//! ```
+//!
+//! # Example
+//!
+//! You write the transform in Rust. A YAML file configures the connectors and the
+//! tuning. This complete program uses the test source and the test sink from the
+//! [`spate-test`] crate:
+//!
+//! ```no_run
+//! use spate::prelude::*;
+//! use spate_test::{TestDeserializer, TestEncoder, capture_sink, scripted_source};
+//!
+//! fn main() -> Result<(), Box<dyn std::error::Error>> {
+//!     let config = PipelineConfig::from_str(
+//!         "pipeline: { name: demo, threads: 1 }\n\
+//!          checkpoint: { interval: 100ms }\n\
+//!          source: { scripted: {} }\n\
+//!          sink: { capture: {} }",
+//!     )?;
+//!     let (source, _handle) = scripted_source();
+//!     let (sink, _script) = capture_sink(1, 1);
+//!
+//!     let report = Pipeline::from_config(config)?
+//!         .sink(sink)?
+//!         .chains(|ctx| {
+//!             // The sink's YAML `chunk:` block, or the default.
+//!             let chunk_cfg = ctx.chunk();
+//!             chain_owned::<Vec<u8>, _>(TestDeserializer::split_on(b','), &ctx.pipeline, "main")
+//!                 .filter(|word: &Vec<u8>| !word.is_empty())
+//!                 .map(|word: Vec<u8>| word.to_ascii_uppercase())
+//!                 .sink(TestEncoder, KeyHashRouter, chunk_cfg, ctx.queues, ctx.budget)
+//!                 .build()
+//!         })
+//!         .run(source)?;
+//!
+//!     report.log();
+//!     std::process::exit(report.exit_code());
+//! }
+//! ```
+//!
+//! To connect real systems, replace the test source, the test sink and their
+//! formats. The operators between them do not change. The [examples] include
+//! complete production pipelines.
+//!
+//! # How a pipeline runs
+//!
+//! One process runs one pipeline:
+//!
+//! 1. **Extract.** Pipeline threads share the partitions of the [`Source`]. Each
+//!    thread reads its own partitions through a [`SourceLane`].
+//! 2. **Transform.** The same thread decodes each record with a [`Deserializer`]
+//!    and runs your [operators](ops). If a record fails, Spate skips it or stops
+//!    the pipeline. You choose which with an [`ErrorPolicy`].
+//! 3. **Load.** The thread encodes the records with a [`ChunkEncoder`]. It puts
+//!    them into a queue for each shard of the destination. Workers write the
+//!    records in batches through a [`ShardWriter`]. They retry a
+//!    write that fails for a temporary reason.
+//! 4. **Commit.** When the destination confirms a batch, the
+//!    [checkpointer](checkpoint) can move the saved position of the source forward.
+//!
+//! Each shard queue has a size limit. If the destination is slow, the queue becomes
+//! full. Spate then pauses the source, but continues to poll it.
+//!
+//! [Architecture] has the details and a diagram.
+//!
+//! # Delivery
+//!
+//! Delivery is at-least-once. Spate saves the position of a source only after the
+//! sink writes the records, or after your pipeline drops them on purpose.
+//!
+//! **Some records can arrive twice.** After a crash, Spate reads again from the last
+//! saved position. Some of those records can already be in the destination. Design
+//! your tables to accept duplicates.
+//!
+//! [Delivery guarantees] explains how this works. It also links to the cases where a
+//! source or a feed can lose a record.
+//!
+//! # Connectors
+//!
+//! Each connector is a module, and the feature turns it on.
+//!
+//! ## Sources
+//!
+//! A source reads the records into the pipeline.
+//!
+//! | Module | Feature | Description |
+//! |---|---|---|
+//! | [`kafka`] | `kafka` | Reads the partitions of a Kafka topic |
+//! | [`s3`] | `s3` | Reads objects from S3. It needs a [feed](#feeds). Its shared types are in [`object_store`] |
+//! | [`datagen`] | `datagen` | Makes synthetic events for demos and tests |
+//!
+//! ## Sinks
+//!
+//! A sink writes the records to the destination.
+//!
+//! | Module | Feature | Description |
+//! |---|---|---|
+//! | [`clickhouse`] | `clickhouse` | Writes batches of rows to ClickHouse tables |
+//! | [`kafka`] | `kafka` | Writes messages to a Kafka topic |
+//!
+//! ## Formats
+//!
+//! A format decodes the bytes from a source into records. Some formats can also
+//! encode records for a sink.
+//!
+//! | Module | Feature | Description |
+//! |---|---|---|
+//! | [`avro`] | `avro` | Decodes Avro, with a fixed schema or with schemas from a schema registry |
+//! | [`csv`] | `csv` | Decodes and encodes CSV and TSV |
+//! | [`json`] | `json` | Decodes and encodes JSON |
+//!
+//! ## Feeds
+//!
+//! A feed tells a source which objects to read. Only a source that reads objects
+//! needs one. For one worker or a test, the in-process feed in [`feed`] needs no
+//! feature.
+//!
+//! | Module | Feature | Description |
+//! |---|---|---|
+//! | [`sqs`] | `sqs` | Gets the work from an Amazon SQS queue |
+//! | [`kafka`] | `kafka` | Gets the work from Kafka topics |
+//!
+//! ## Your own connector
+//!
+//! To write a connector, implement the traits in [`source`], [`deser`], [`sink`] or
+//! [`feed`]. [Extending Spate] shows how.
+//!
+//! # Other features
+//!
+//! These features add to a connector or to the engine.
+//!
+//! The pages of a connector can show a different name for a feature, because they
+//! use the name from the connector's own crate. For example, a [`clickhouse`] page
+//! shows `time` for `clickhouse-time`. A [`json`] page shows `simd-json` for
+//! `json-simd`.
 //!
 //! | Feature | Enables |
 //! |---|---|
-//! | `kafka` | [`kafka`] — Kafka source built on `rdkafka` (one consumer per process by default, partition-queue lanes), producer sink, and the Kafka feed backend, each connecting through a `kafka` store (`KafkaStoreConfig`) named in `stores:` or built in code. The feed is built from a `KafkaFeedConfig`, made from a `feed: { kafka: … }` section or in code, and passed to `Pipeline::with_feed` |
-//! | `kafka-tls` | TLS, mTLS and SASL for [`kafka`]; librdkafka is built with a vendored OpenSSL. The [Kafka security section] lists the SASL mechanisms the feature supports. A `kafka` store's `tls.root_ca` adds a private CA to the system roots. Without the feature, a security property in the store's `rdkafka` passthrough or a `tls.root_ca` fails config validation |
-//! | `s3` | [`s3`] and [`object_store`] — object-storage (S3) source that reads work units and storage notifications from the feed a `feed:` section names; a pipeline with no `feed:` section fails to start. A bounded job ends on its own only when the section names a `location` or the run lists into the in-process feed; `S3Source::list_once` is the lister run that publishes a bounded job's units to a durable feed. [`object_store`] holds the types every object-storage source shares, such as `ObjectSourceConfig` |
-//! | `sqs` | [`sqs`] — the Amazon SQS feed backend, connecting through an `sqs` store (`SqsStoreConfig`) named in `stores:` or built in code. The feed is built from a `feed: { sqs: … }` section with `SqsFeed::from_section`, or from an `SqsFeedConfig` in code, and passed to `Pipeline::with_feed` |
-//! | `clickhouse` | [`clickhouse`] — ClickHouse sink (RowBinary, dedup tokens, replica rotation), connecting through a `clickhouse` store (`ClickHouseStoreConfig`) named in `stores:` or built in code |
-//! | `clickhouse-uuid` | `uuid::Uuid` fields for `UUID` columns (`clickhouse::serde::uuid`) |
-//! | `clickhouse-chrono` | `chrono` fields for `Date`/`DateTime`/`DateTime64`/`Time` columns |
-//! | `clickhouse-time` | `time` crate fields for the same date/time columns |
-//! | `clickhouse-rust-decimal` | `rust_decimal::Decimal` conversions for `Decimal` columns |
-//! | `avro` | [`avro`] — Avro deserialization (Confluent wire format, schema registry), reading the registry from a `schema_registry` store (`SchemaRegistryStoreConfig`) named in `stores:` or built in code |
-//! | `csv` | [`csv`] — CSV and TSV: stream framers, deserializers into serde types or untyped rows, and a payload encoder |
-//! | `json` | [`json`] — JSON deserialization (single-document, NDJSON, top-level array), and an encoder that writes each record as a JSON payload for a message sink such as [`kafka`] |
-//! | `json-float-roundtrip`, `json-arbitrary-precision`, `json-raw-value` | Opt-in `serde_json` fidelity knobs for [`json`]. `arbitrary-precision` is crate-wide |
-//! | `json-simd` | `JsonFormat::with_simd_json` for [`json`]: a deserializer or encoder handed out by a format that calls it decodes or encodes with `simd-json`. Others keep `serde_json`. The fidelity knobs above do not apply to `simd-json` |
-//! | `datagen` | [`datagen`] — synthetic storefront-event source (orders, payments, refunds) for a pipeline that needs no broker or bucket. A demo and test source: it keeps no durable progress |
-//! | `datagen-apache-avro` | Avro payloads from [`datagen`] instead of JSON (implies `datagen`) |
-//! | `tls-roots` | The loader in [`tls`]: the trust roots a TLS client in a third-party connector verifies servers against, from the system trust store and a `root_ca` file, how a reqwest-based client takes them, and whether an endpoint is `https://`. `tls::TlsSection`, the `tls:` key itself, is there without the feature |
+//! | `kafka-tls` | TLS, mTLS and SASL for [`kafka`] |
+//! | `clickhouse-uuid` | `uuid::Uuid` fields for `UUID` columns |
+//! | `clickhouse-chrono` | `chrono` fields for date and time columns |
+//! | `clickhouse-time` | `time` crate fields for date and time columns |
+//! | `clickhouse-rust-decimal` | Conversions between `rust_decimal::Decimal` and the types for `Decimal` columns |
+//! | `json-float-roundtrip` | Reads each decimal number as the nearest `f64` |
+//! | `json-arbitrary-precision` | Numbers of any size. This changes `serde_json` for your whole build |
+//! | `json-raw-value` | Fields that keep the original JSON text |
+//! | `json-simd` | `JsonFormat::with_simd_json`, which uses `simd-json` to read and write |
+//! | `datagen-apache-avro` | The Avro encoding in [`datagen`]. JSON stays the default |
+//! | `tls-roots` | A loader for TLS root certificates in [`tls`], for a connector that you write |
 //!
-//! [Kafka security section]: https://spate.kainth.dev/docs/user/connectors/sources/kafka#authentication
+//! # Where to start
 //!
-//! # Anatomy of a pipeline
+//! - **Build a pipeline:** [`prelude`], [`pipeline`] and [`ops`].
+//! - **Configure it:** [`config`].
+//! - **Run it in production:** [`metrics`], [`admin`] and [`telemetry`].
+//! - **Test it:** the [`spate-test`] crate.
 //!
-//! One process runs one pipeline (the [user guide] carries the full
-//! architecture and its rationale):
-//!
+//! [`Source`]: source::Source
+//! [`SourceLane`]: source::SourceLane
+//! [`Deserializer`]: deser::Deserializer
+//! [`ChunkEncoder`]: sink::ChunkEncoder
+//! [`ShardWriter`]: sink::ShardWriter
+//! [`spate-test`]: https://docs.rs/spate-test
 //! [user guide]: https://spate.kainth.dev/docs/user/
-//!
-//! ```text
-//!                     ┌───────────────────────────────────────────────┐
-//!  std thread         │ lane.poll → deserialize (borrowed) → operator │──try_send──▶ per-shard
-//!  (× N)              │ chain (map/filter/flat_map, monomorphized)    │             bounded queues
-//!                     └───────────────────────────────────────────────┘                  │
-//!                          ▲          sink full? pause lanes, keep polling               ▼
-//!                          │                                            ┌───────────────────────────┐
-//!                     ┌──────────┐   acks (never block)                 │ sink workers: merge chunks,│
-//!                     │ source   │◀───────────────────────────────────── │ seal batches, rotate       │
-//!                     │ control  │   watermarks → store/commit          │ replicas, retry; admin     │
-//!                     └──────────┘                                      │ server (/metrics, probes)  │
-//!                                                                       └───────────────────────────┘
-//! ```
-//!
-//! Delivery is **at-least-once**: a batch's offsets commit only after every
-//! record derived from it was durably written (or intentionally dropped).
-//! Duplicates are possible after a crash, so design target tables to
-//! tolerate replays.
-//!
-//! # A minimal pipeline
-//!
-//! Operators are stateful closures or [`ops::Stage`] types chained into a
-//! graph; the YAML
-//! carries tuning and connector configuration; [`pipeline::Pipeline`]
-//! assembles and runs the process. This compiles and runs against the
-//! `spate-test` mocks; swap in `KafkaSource::from_component_config` and a
-//! ClickHouse sink for the production version (see
-//! `examples/kafka_avro_to_clickhouse.rs`):
-//!
-//! ```
-//! use spate::prelude::*;
-//! use spate_test::{BytesPassthrough, TestEncoder, capture_sink, scripted_source};
-//!
-//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
-//! let config = PipelineConfig::from_str(
-//!     "pipeline: { name: demo, threads: 1, io_threads: 1 }\n\
-//!      admin: { listen: none }\n\
-//!      checkpoint: { interval: 100ms }\n\
-//!      metrics: { exporter: none }\n\
-//!      source: { scripted: {} }\n\
-//!      sink: { capture: {} }",
-//! )?;
-//! let (source, handle) = scripted_source();
-//! let (sink, script) = capture_sink(1, 1);
-//!
-//! let runtime = Pipeline::from_config(config)?
-//!     .sink(sink)?
-//!     .chains(|ctx| {
-//!         // The sink's YAML `chunk:` block, or the default.
-//!         let chunk_cfg = ctx.chunk();
-//!         chain_owned::<Vec<u8>, _>(BytesPassthrough, &ctx.pipeline, "main")
-//!             .filter(|payload: &Vec<u8>| !payload.is_empty())
-//!             .sink(TestEncoder, KeyHashRouter, chunk_cfg,
-//!                   ctx.queues, ctx.budget)
-//!             .build()
-//!     })
-//!     .with_options(RuntimeOptions { handle_signals: false, ..Default::default() })
-//!     .into_runtime(source)?;
-//!
-//! // Drive it: assign a lane, produce, wait for the durable commit.
-//! let shutdown = runtime.shutdown_handle();
-//! let join = std::thread::spawn(move || runtime.run());
-//! handle.assign_lanes(&[(spate::source::LaneId(0), PartitionId(0))]);
-//! let last = handle.push(PartitionId(0), None, b"hello");
-//! handle.wait_committed(spate_test::HANG, PartitionId(0), last + 1);
-//! shutdown.trigger();
-//! let report = join.join().expect("join")?;
-//! assert_eq!(report.exit_code(), 0);
-//! assert!(!script.writes().is_empty());
-//! # Ok(())
-//! # }
-//! ```
-//!
-//! # Where things live
-//!
-//! - [`ops`] — the chain builder and operator combinators.
-//! - [`source`] / [`sink`] — the connector traits ([`source::Source`],
-//!   [`source::SourceLane`], [`sink::ChunkEncoder`], [`sink::ShardWriter`])
-//!   and the framework-owned sink pool.
-//! - [`pipeline`] — the runtime: pipeline threads, controller, shutdown.
-//! - [`checkpoint`] / [`backpressure`] — acknowledgments and flow control.
-//! - [`config`] — YAML with `${VAR:-default}` interpolation and opaque
-//!   per-connector sections.
-//! - [`metrics`] / [`admin`] / [`telemetry`] — observability. The
-//!   [`metrics`](https://crates.io/crates/metrics) facade is the
-//!   instrumentation API, and [the metrics reference] carries the taxonomy.
-//! - Testing your pipelines: the `spate-test` crate (in-memory sources and
-//!   sinks with scripting handles).
-//!
-//! [the metrics reference]: https://spate.kainth.dev/docs/user/reference/metrics
+//! [examples]: https://github.com/spate-etl/spate/blob/main/crates/spate/examples/README.md
+//! [Architecture]: https://spate.kainth.dev/docs/user/concepts/architecture
+//! [Delivery guarantees]: https://spate.kainth.dev/docs/user/concepts/delivery-guarantees
+//! [Extending Spate]: https://spate.kainth.dev/docs/user/extending
 
 pub use spate_core::*;
 
@@ -153,44 +216,42 @@ pub mod prelude {
     pub use spate_core::telemetry::LogFormat;
 }
 
-/// Avro deserialization support (Confluent wire format, schema registry).
+// rustdoc puts a comment on an inlined re-export before the crate's own text, so
+// these carry none.
 #[cfg(feature = "avro")]
+#[doc(inline)]
 pub use spate_avro as avro;
 
-/// CSV and TSV support: stream framers, deserializers into serde types or
-/// untyped rows, and a payload encoder.
 #[cfg(feature = "csv")]
+#[doc(inline)]
 pub use spate_csv as csv;
 
-/// JSON deserialization (single-document, NDJSON, top-level array) and
-/// encoding.
 #[cfg(feature = "json")]
+#[doc(inline)]
 pub use spate_json as json;
 
-/// Kafka source, producer sink and feed backend.
 #[cfg(feature = "kafka")]
+#[doc(inline)]
 pub use spate_kafka as kafka;
 
-/// ClickHouse sink connector.
 #[cfg(feature = "clickhouse")]
+#[doc(inline)]
 pub use spate_clickhouse as clickhouse;
 
-/// The types every object-storage source shares: its config, lane, batch,
-/// compression policy and work units.
 #[cfg(feature = "s3")]
+#[doc(inline)]
 pub use spate_object_store as object_store;
 
-/// Bounded object-storage (S3) backfill source.
 #[cfg(feature = "s3")]
+#[doc(inline)]
 pub use spate_object_store::s3;
 
-/// Amazon SQS work-feed backend.
 #[cfg(feature = "sqs")]
+#[doc(inline)]
 pub use spate_sqs as sqs;
 
-/// Synthetic storefront-event source for a pipeline with no prerequisites.
-/// A demo and test source; it keeps no durable progress.
 #[cfg(feature = "datagen")]
+#[doc(inline)]
 pub use spate_datagen as datagen;
 
 /// Compile-checks the README's example, so it cannot drift from the builder

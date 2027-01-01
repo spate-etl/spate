@@ -82,6 +82,9 @@ The site picks these up from the config. Nothing to do by hand:
 | `img/brand/not-found.svg`, `img/brand/not-found-dark.svg` | The 404 page's art, via `src/theme/NotFound/Content` |
 | `src/css/brand.css` | Every colour on the site, through `custom.css` |
 
+The docs.rs page of the `spate` crate loads `img/brand/avatar.svg` and `img/favicon.svg` from
+the site. Each published version keeps its links, so do not move or rename either file.
+
 These three are uploaded by hand. GitHub exposes no REST endpoint for either
 kind, so there is nothing to script:
 

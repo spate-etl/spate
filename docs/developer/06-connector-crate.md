@@ -578,6 +578,22 @@ End it with the name of the `spate` feature that an application turns on.
 
 For a filled-in example, see [`crates/spate-kafka/Cargo.toml`](repo:crates/spate-kafka/Cargo.toml).
 
+### Add the crate to `spate`
+
+Add the crate to [`crates/spate/Cargo.toml`](repo:crates/spate/Cargo.toml) as an optional dependency, with a feature that turns it on.
+Then make two changes in [`crates/spate/src/lib.rs`](repo:crates/spate/src/lib.rs):
+
+- Re-export the crate behind its feature, with `#[doc(inline)]` and no comment of its own.
+- Add a row to the table of each role that the crate has.
+  Put a feature that only adds to the connector in the table under "Other features".
+
+**Why:** docs.rs then lists the connector with its description, and a search in the `spate` docs finds its types.
+If the re-export has a comment, rustdoc shows it before the crate's own description, so the page describes the connector twice.
+
+**Follow:** the re-export of `spate-sqs` in the same file.
+
+**Checked by:** the test `every_feature_has_a_table_row` in [`crates/spate/tests/manifest.rs`](repo:crates/spate/tests/manifest.rs) for the row, and review for the rest.
+
 ### Write the README
 
 Give a connector crate's `README.md` these sections, in this order:

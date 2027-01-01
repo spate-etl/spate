@@ -1130,6 +1130,7 @@ mod tests {
                 "s3_source",
                 "sink",
                 "source",
+                "sqs_feed",
                 "tsv_deser"
             ]
         );

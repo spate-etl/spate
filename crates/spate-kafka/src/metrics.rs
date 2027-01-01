@@ -3,8 +3,7 @@
 //!
 //! [`KafkaConsumerStatsMetrics`] translates the periodic [`Statistics`] snapshot
 //! (captured by the `ClientContext::stats` callback) into the
-//! connector-owned families [the metrics reference] documents under Kafka
-//! source and Kafka feed. `KafkaSource::publish_stats` drains it on the
+//! connector-owned families that this module declares. `KafkaSource::publish_stats` drains it on the
 //! source's controller thread, and the feed's consumer thread drains the
 //! feed's. All fixed handles are resolved from the runtime-minted
 //! [`Meter`](spate_core::metrics::Meter) once, in the source's or the feed's
@@ -34,8 +33,6 @@
 //! (`max()` is the only defensible cross-series operator). librdkafka
 //! reports `rtt` in microseconds but `throttle` in milliseconds; both are
 //! converted to seconds here.
-//!
-//! [the metrics reference]: https://spate.kainth.dev/docs/user/reference/metrics
 
 use crate::client::COMPONENT_TYPE;
 use rdkafka::statistics::{Broker, Partition, Statistics};
@@ -93,13 +90,13 @@ metric! {
     /// Connections of the consumer to a broker that closed.
     BROKER_DISCONNECTS_TOTAL: CounterFamily<Option<StatsClient>> = "broker_disconnects_total";
 
-    /// Mean time that the broker throttled a request. Only throttled requests
-    /// count.
+    /// Mean time that the broker throttled a request of the consumer. Only
+    /// throttled requests count.
     BROKER_THROTTLE_AVG_SECONDS: GaugeFamily<(Option<StatsClient>, BrokerName)> =
         "broker_throttle_avg_seconds";
 
-    /// 99th percentile of the time that the broker throttled a request. Only
-    /// throttled requests count.
+    /// 99th percentile of the time that the broker throttled a request of the
+    /// consumer. Only throttled requests count.
     BROKER_THROTTLE_P99_SECONDS: GaugeFamily<(Option<StatsClient>, BrokerName)> =
         "broker_throttle_p99_seconds";
 
@@ -1202,18 +1199,20 @@ mod tests {
         assert!(!rendered.contains(&format!("spate_kafka_source_group_healthy{{{STD}}} 1")));
     }
 
-    /// One broker entry with every total at `n`.
+    /// One broker entry with its errors at `n` and each summed total at a
+    /// multiple of `n`. No two multiples are equal, so a total counted under
+    /// another name fails [`assert_summed`].
     fn counting(name: &str, source: &str, nodeid: i32, n: u64) -> Broker {
         let mut b = broker_stats(name, source, nodeid);
-        b.tx = n;
-        b.txbytes = n;
-        b.rx = n;
-        b.rxbytes = n;
         b.txerrs = n;
-        b.txretries = n;
-        b.req_timeouts = n;
-        b.connects = Some(n as i64);
-        b.disconnects = Some(n as i64);
+        b.tx = n;
+        b.txbytes = 2 * n;
+        b.rx = 3 * n;
+        b.rxbytes = 4 * n;
+        b.txretries = 5 * n;
+        b.req_timeouts = 6 * n;
+        b.connects = Some(7 * n as i64);
+        b.disconnects = Some(8 * n as i64);
         b
     }
 
@@ -1224,18 +1223,20 @@ mod tests {
         }
     }
 
-    /// Asserts each summed broker counter renders `total`.
+    /// Asserts each summed broker counter renders its multiple of `total`, as
+    /// [`counting`] sets them.
     fn assert_summed(rendered: &str, total: u64) {
-        for name in [
-            "tx_requests_total",
-            "tx_bytes_total",
-            "rx_responses_total",
-            "rx_bytes_total",
-            "broker_tx_retries_total",
-            "broker_req_timeouts_total",
-            "broker_connects_total",
-            "broker_disconnects_total",
+        for (name, multiple) in [
+            ("tx_requests_total", 1),
+            ("tx_bytes_total", 2),
+            ("rx_responses_total", 3),
+            ("rx_bytes_total", 4),
+            ("broker_tx_retries_total", 5),
+            ("broker_req_timeouts_total", 6),
+            ("broker_connects_total", 7),
+            ("broker_disconnects_total", 8),
         ] {
+            let total = multiple * total;
             let needle = format!("spate_kafka_source_{name}{{{STD}}} {total}\n");
             assert!(
                 rendered.contains(&needle),
@@ -1435,8 +1436,8 @@ mod tests {
                 m.update(&stats, "orders", &owned(&[0]));
             }
         });
-        // Retries leave the logical entry out: 6 + 6 + 40.
-        let needle = format!("spate_kafka_source_broker_tx_retries_total{{{STD}}} 52\n");
+        // Retries leave the logical entry out, and are 5 * n: 5 * (6 + 6 + 40).
+        let needle = format!("spate_kafka_source_broker_tx_retries_total{{{STD}}} 260\n");
         assert!(
             rendered.contains(&needle),
             "missing `{needle}`:\n{rendered}"

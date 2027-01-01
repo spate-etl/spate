@@ -2,8 +2,8 @@
 //! `spate_kafka_feed_*` metric families.
 //!
 //! [`KafkaProducerStatsMetrics`] translates the periodic
-//! [`Statistics`] snapshot into the connector-owned families [the metrics
-//! reference] documents under Kafka sink. Unlike the source (whose snapshots
+//! [`Statistics`] snapshot into the connector-owned families that
+//! this module and the source metrics module declare. Unlike the source (whose snapshots
 //! are drained on the controller thread), the sink has no control-plane tick:
 //! the producer's `ClientContext::stats` callback publishes directly from
 //! the producer's poll thread, once per statistics interval and never on
@@ -31,8 +31,6 @@
 //! across brokers or processes (`max()` is the only defensible
 //! cross-series operator). Windows that sampled nothing publish no series
 //! (a `0` would read as "no latency" rather than "no data").
-//!
-//! [the metrics reference]: https://spate.kainth.dev/docs/user/reference/metrics
 
 use crate::client::COMPONENT_TYPE;
 use crate::metrics::{

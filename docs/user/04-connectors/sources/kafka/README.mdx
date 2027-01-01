@@ -226,9 +226,8 @@ that all sources have. The Kafka source adds these metrics. They have the
 
 <KafkaSourceMetrics />
 
-These counters do not include the connection to the group coordinator:
-`broker_connects_total`, `broker_disconnects_total`, `broker_tx_retries_total`
-and `broker_req_timeouts_total`.
+The `spate_kafka_source_broker_*_total` counters do not include the connection
+to the group coordinator.
 
 The lag of a partition appears after its first commit. With `earliest`, this
 takes up to 10 seconds at the default intervals. If the client cannot measure

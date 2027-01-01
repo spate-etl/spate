@@ -406,9 +406,8 @@ together.
 [When retention deletes a unit's message](#when-retention-deletes-a-units-message)
 explains the skipped offsets.
 
-These counters do not include the consumer's connection to the group
-coordinator: `broker_connects_total`, `broker_disconnects_total`,
-`broker_tx_retries_total` and `broker_req_timeouts_total`.
+The `spate_kafka_feed_broker_*_total` counters do not include the consumer's
+connection to the group coordinator.
 
 The time metrics with a `broker` label cover the last `statistics_interval`. Do
 not add or average them across brokers or workers. Use `max()` instead.

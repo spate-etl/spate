@@ -24,7 +24,7 @@ use spate_kafka::{KafkaFeed, KafkaFeedConfig, KafkaFeedPublisher, KafkaStoreConf
 use spate_object_store::s3::S3Source;
 use spate_test::{HANG, SinkScript, WriteOutcome, wait_until};
 use spate_test_kafka_read::{Take, read_kept};
-use spate_test_support::CLUSTER_NODES;
+use spate_test_support::{CLUSTER_NODES, one_worker_runtime};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -384,11 +384,7 @@ pub(crate) fn publisher_on_mock(
     Result<KafkaFeedPublisher, ConnectError>,
     tokio::runtime::Runtime,
 ) {
-    let io = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap();
+    let io = one_worker_runtime();
     let section = section(yaml);
     let publisher = KafkaFeedPublisher::connect_without_config_checks(
         KafkaFeedConfig::from_section(&section).unwrap(),
@@ -536,11 +532,7 @@ pub(crate) fn direct_with(
     yaml: &str,
 ) -> Direct {
     let section = section(yaml);
-    let io = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap();
+    let io = one_worker_runtime();
     let feed = connect(&section, io.handle()).unwrap();
     let (waker, park) = wake_channel();
     feed.set_waker(waker);
@@ -667,11 +659,7 @@ impl BoundedJob {
 /// A publish-only handle on the section's brokers, with the configuration
 /// checks, and the runtime it runs on.
 pub(crate) fn publisher_on(section_yaml: &str) -> Publisher {
-    let io = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap();
+    let io = one_worker_runtime();
     let publisher = KafkaFeedPublisher::from_section(&section(section_yaml), io.handle());
     (publisher, io)
 }

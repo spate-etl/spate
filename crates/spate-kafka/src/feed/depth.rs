@@ -575,6 +575,7 @@ mod tests {
     use spate_core::clock::{Stopwatch, SystemClock};
     use spate_core::hash::FastMap;
     use spate_test::HANG;
+    use spate_test_support::one_worker_runtime;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc;
@@ -1398,11 +1399,7 @@ mod tests {
              units-attempts\n  statistics_interval: 0s\n",
         )
         .unwrap();
-        let io = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_all()
-            .build()
-            .unwrap();
+        let io = one_worker_runtime();
         let feed = KafkaFeed::connect_without_config_checks(
             crate::KafkaFeedConfig::from_section(&section).unwrap(),
             crate::KafkaStoreConfig::new(cluster.bootstrap_servers()),
@@ -1621,11 +1618,7 @@ mod tests {
         let other = spate_test_support::TestCa::new("depth-other-ca");
         let dir = tempfile::tempdir().unwrap();
         let ca = other.write(dir.path()).display().to_string();
-        let io = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_all()
-            .build()
-            .unwrap();
+        let io = one_worker_runtime();
         let addr = io
             .block_on(spate_test_support::serve_tls(
                 server.server_config(None),

@@ -32,7 +32,7 @@ use spate_test::{HANG, WriteOutcome, wait_for_value, wait_until};
 use spate_test_s3_feed::{
     DRAIN_TIMEOUT, TWO_RANGES, data_dir, recs, sorted, stage, two_range_unit, written,
 };
-use spate_test_support::{ChildTest, KafkaBroker, SingleBroker};
+use spate_test_support::{ChildTest, KafkaBroker, SingleBroker, one_worker_runtime};
 use std::path::PathBuf;
 use std::time::Duration;
 use support::feed::{
@@ -285,11 +285,7 @@ fn connect_on(brokers: &str, work: &str) -> Result<KafkaFeed, ConnectError> {
         attempts = attempts_of(work),
     ))
     .unwrap();
-    let io = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap();
+    let io = one_worker_runtime();
     KafkaFeed::connect(
         spate_kafka::KafkaFeedConfig::from_section(&section).unwrap(),
         spate_kafka::KafkaStoreConfig::new(brokers),
@@ -587,11 +583,7 @@ fn create_topics_of(brokers: &str, work: &str, entries: &[(&str, &str)]) {
 fn the_publisher_runs_the_configuration_checks_at_connect() {
     let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
     let brokers = kafka.bootstrap().to_owned();
-    let io = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap();
+    let io = one_worker_runtime();
     let connect = |work: &str| {
         let section: spate_core::config::FeedSection = serde_yaml::from_str(&format!(
             "kafka:\n  group_id: {group}\n  topic: {work}\n  \

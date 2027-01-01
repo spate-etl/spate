@@ -27,7 +27,7 @@ use spate_test_s3_feed::{
     CHECKPOINT, DRAIN_TIMEOUT, STEP, TWO_RANGES, assert_stalled, data_dir, file_source, publish,
     recs, sorted, stage, two_range_unit, written,
 };
-use spate_test_support::ElasticMq;
+use spate_test_support::{ElasticMq, one_worker_runtime};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -632,11 +632,7 @@ fn a_failed_unit_is_set_visible_at_once() {
     let mq = ElasticMq::start().unwrap();
     let url = queue_with_dead_letter(&mq, "failed");
     let section = loaded_feed(&feed_yaml(&mq, &url, Duration::from_secs(300), ""));
-    let io = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap();
+    let io = one_worker_runtime();
     let feed = connect_section(&section, io.handle()).unwrap();
     let (waker, park) = wake_channel();
     feed.set_waker(waker);
@@ -681,11 +677,7 @@ fn a_close_that_hands_back_a_full_batch_is_confirmed() {
     let mq = ElasticMq::start().unwrap();
     let url = queue_with_dead_letter(&mq, "batch");
     let section = loaded_feed(&feed_yaml(&mq, &url, Duration::from_secs(300), ""));
-    let io = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap();
+    let io = one_worker_runtime();
     let feed = connect_section(&section, io.handle()).unwrap();
     let (waker, park) = wake_channel();
     feed.set_waker(waker);
@@ -718,11 +710,7 @@ fn a_close_that_hands_back_a_full_batch_is_confirmed() {
 /// its own, and stop it again.
 fn connect(mq: &ElasticMq, queue_url: &str) -> Result<(), ConnectError> {
     let section = loaded_feed(&feed_yaml(mq, queue_url, Duration::from_secs(60), ""));
-    let io = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap();
+    let io = one_worker_runtime();
     let connected = connect_section(&section, io.handle()).map(drop);
     io.shutdown_timeout(Duration::from_secs(2));
     connected
@@ -823,11 +811,7 @@ fn list_once(data: &Path, feed_section: &str) {
     let config =
         PipelineConfig::from_str(&pipeline_yaml(data, "", feed_section, CHECKPOINT)).unwrap();
     let section = config.feed.clone().unwrap();
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap();
+    let rt = one_worker_runtime();
     let feed = connect_section(&section, rt.handle()).unwrap();
     S3Source::from_component_config(
         &config.source,
@@ -997,11 +981,7 @@ fn an_idle_worker_reads_a_unit_redelivered_after_its_owner_dies() {
 
     // The owner takes the unit and stops as a crashed worker would.
     let config = PipelineConfig::from_str(&pipeline_yaml(&data, "", &section, CHECKPOINT)).unwrap();
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap();
+    let rt = one_worker_runtime();
     let owner = connect_section(config.feed.as_ref().unwrap(), rt.handle()).unwrap();
     let (waker, park) = wake_channel();
     owner.set_waker(waker);

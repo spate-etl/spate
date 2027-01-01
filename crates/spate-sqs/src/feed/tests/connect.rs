@@ -678,11 +678,7 @@ async fn an_sqs_feed_reports_the_sqs_key() {
 #[test]
 fn an_unlisted_sender_error_refuses_connect() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let io = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap();
+    let io = one_worker_runtime();
     let shapes = [
         (
             "x-amzn-query-error: InvalidAction;Sender",

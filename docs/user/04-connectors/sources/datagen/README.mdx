@@ -5,6 +5,7 @@ description: "The Datagen source generates a stream of shop events for demos, te
 # Datagen source
 
 import SourceOptions from '../../../../_options/DatagenSourceConfig.mdx';
+import DatagenMetrics from '../../../../_metrics/datagen_source.mdx';
 
 The Datagen source generates a stream of shop events inside the pipeline's
 process. It connects to nothing, so a pipeline can run with no broker and no
@@ -100,14 +101,7 @@ With `clock: fixed`, two runs with the same `seed`, `partitions`, `encoding` and
 
 ## Metrics
 
-| Metric | Type | Extra labels | Description |
-|---|---|---|---|
-| `spate_datagen_source_events_generated_total` | counter | `event_type` | Events generated. The label is the name of the event. |
-| `spate_datagen_source_ticks_total` | counter | | Intervals in which a partition released events. It stays at 0 with `tick_interval: 0s`. |
-| `spate_datagen_source_tick_overruns_total` | counter | | How often a partition was late by one interval or more. It stays at 0 with `tick_interval: 0s`. |
-| `spate_datagen_source_remaining_events` | gauge | | Events that a run with `count` still has to generate. It is 0 without `count`. |
-| `spate_datagen_source_open_orders` | gauge | | Orders with no payment. It increases for as long as the pipeline runs. |
-| `spate_datagen_source_committed_offset` | gauge | `partition` | The offset that was committed last. It needs `metrics.per_partition_detail: true`. |
+<DatagenMetrics />
 
 The source has no metric for lag. For a run with `count`, use
 `spate_datagen_source_remaining_events`.

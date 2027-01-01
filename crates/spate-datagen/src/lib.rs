@@ -82,11 +82,10 @@
 //!
 //! # Metrics
 //!
-//! Families under `spate_datagen_source_*`:
-//! `events_generated_total{event_type}`, `ticks_total` and
-//! `tick_overruns_total` are counted by the lanes;
-//! `remaining_events`, `open_orders` and (with `metrics.per_partition_detail`)
-//! `committed_offset{partition}` are published by the control plane.
+//! The [Metrics section of the datagen source page] lists the metrics of this
+//! source, which start with `spate_datagen_source_`.
+//!
+//! [Metrics section of the datagen source page]: https://spate.kainth.dev/docs/user/connectors/sources/datagen#metrics
 //!
 //! There is deliberately no `spate_source_lag_records`. For an unbounded
 //! generator the lag is infinite, so the series would exist or not depending

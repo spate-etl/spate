@@ -33,11 +33,7 @@ fn feed_producer_debug_logs_reach_tracing() {
          rdkafka:\n    debug: msg\n",
     )
     .expect("feed section");
-    let io = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .expect("runtime");
+    let io = spate_test_support::one_worker_runtime();
     let publisher = KafkaFeedPublisher::connect_without_config_checks(
         spate_kafka::KafkaFeedConfig::from_section(&section).unwrap(),
         spate_kafka::KafkaStoreConfig::new(cluster.bootstrap_servers()),

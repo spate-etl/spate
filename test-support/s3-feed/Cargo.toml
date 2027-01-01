@@ -28,4 +28,4 @@ futures-util = { workspace = true }
 serde_yaml = { workspace = true }
 # `S3Source::with_io_clock`, for a bounded job's end check.
 spate-object-store = { workspace = true, features = ["s3", "source", "testing"] }
-tokio = { workspace = true, features = ["rt-multi-thread"] }
+spate-test-support = { workspace = true, features = ["runtime"] }

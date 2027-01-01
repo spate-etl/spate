@@ -786,6 +786,15 @@ mod tests {
         assert!(read.is_err(), "{read:?}");
     }
 
+    /// librdkafka leaves the scheme out of a broker's name, so no answer is
+    /// from the address this wait names.
+    #[test]
+    fn a_wait_does_not_end_on_an_answer_from_another_address() {
+        let (_holder, brokers) = mock_with("a", 1);
+        let waited = wait_listed(&format!("plaintext://{brokers}"), &topic_a(), now());
+        assert!(waited.is_err(), "the answer was taken");
+    }
+
     #[test]
     fn a_broker_is_at_the_whole_address_before_the_slash() {
         for (name, at) in [

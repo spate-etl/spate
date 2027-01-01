@@ -45,6 +45,8 @@ pub use source::{
     ObjectLane, ObjectSourceConfig, SplitDescriptor, SplitError, SplitRange,
 };
 
+// The definitions carry `#[doc(hidden)]` too, because rustdoc ignores it on a
+// re-export when `spate` inlines this crate.
 #[cfg(feature = "s3")]
 #[doc(hidden)]
 pub use build::{BuiltStore, StoreSpec, build};

@@ -1,4 +1,4 @@
-//! Holds the examples, the integration tests and the rustdoc feature table to
+//! Holds the examples, the integration tests and the rustdoc feature tables to
 //! what the manifest declares.
 //!
 //! `autoexamples` and `autotests` are both left at their default, so a file
@@ -32,7 +32,7 @@
 //!    directions?
 //! 4. Does every test target require exactly the features that its source,
 //!    the shared end-to-end harness and the examples it runs reach?
-//! 5. Does every declared feature have a row in the rustdoc feature table, and
+//! 5. Does every declared feature have a row in a rustdoc feature table, and
 //!    does every row name a feature that exists?
 //!
 //! Question 1 has no counterpart for tests. Counting `[[test]]` stanzas against
@@ -122,41 +122,70 @@ fn tests(pkg: &Package) -> Vec<&Target> {
 /// The attribute a scenario includes the shared harness with.
 const HARNESS: &str = r#"#[path = "e2e_support/mod.rs"]"#;
 
-/// The header row of the rustdoc feature table, and the prefix its lines carry.
-const FEATURE_TABLE: &str = "| Feature | Enables |";
+/// The header of the column that names a row's features, and the prefix the
+/// lines of the crate docs carry.
+const FEATURE_COLUMN: &str = "Feature";
 const DOC: &str = "//!";
 
-/// The feature names backticked in the first cell of each feature-table row,
-/// and any first cell carrying text outside the backticks. Both are empty when
-/// the header row is absent.
+/// The trimmed cells of one table row.
+fn cells(row: &str) -> impl Iterator<Item = &str> {
+    row.trim_matches('|').split('|').map(str::trim)
+}
+
+/// The feature names backticked in the `Feature` column of every table in the
+/// crate docs, and any such cell carrying text outside the backticks.
 ///
-/// A first cell is a list of feature names and separators. Prose there, such
-/// as a cross-reference to a feature whose row sits elsewhere, would otherwise
-/// read as that feature's own row.
+/// A cell is a list of feature names and separators. Prose there, such as a
+/// cross-reference to a feature whose row sits elsewhere, would otherwise read
+/// as that feature's own row.
 fn table_features(src: &str) -> (BTreeSet<String>, Vec<String>) {
     let mut lines = src
         .lines()
-        .map(|l| l.trim_start().trim_start_matches(DOC).trim())
-        .skip_while(|l| *l != FEATURE_TABLE)
-        .skip(2);
+        .filter_map(|l| l.trim_start().strip_prefix(DOC))
+        .map(str::trim);
     let (mut names, mut malformed) = (BTreeSet::new(), Vec::new());
-    for row in lines.by_ref().take_while(|l| l.starts_with('|')) {
-        let cell = row.trim_matches('|').split('|').next().unwrap_or_default();
-        // Backticked runs sit at the odd indices of a split on the delimiter,
-        // so one row can carry several names. The even indices hold the
-        // separators.
-        let parts = cell.split('`');
-        if parts
-            .clone()
-            .step_by(2)
-            .any(|gap| gap.chars().any(|c| c != ',' && !c.is_whitespace()))
-        {
-            malformed.push(cell.trim().to_owned());
-            continue;
+    while let Some(header) = lines.find(|l| l.starts_with('|')) {
+        let column = cells(header).position(|c| c == FEATURE_COLUMN);
+        // A table with no such column is still read to its end, so none of its
+        // rows is taken for the header of the next table.
+        for row in lines.by_ref().take_while(|l| l.starts_with('|')).skip(1) {
+            let Some(cell) = column.and_then(|n| cells(row).nth(n)) else {
+                continue;
+            };
+            // Backticked runs sit at the odd indices of a split on the
+            // delimiter, so one row can carry several names. The even indices
+            // hold the separators.
+            let parts = cell.split('`');
+            if parts
+                .clone()
+                .step_by(2)
+                .any(|gap| gap.chars().any(|c| c != ',' && !c.is_whitespace()))
+            {
+                malformed.push(cell.to_owned());
+                continue;
+            }
+            names.extend(parts.skip(1).step_by(2).map(str::to_owned));
         }
-        names.extend(parts.skip(1).step_by(2).map(str::to_owned));
     }
     (names, malformed)
+}
+
+/// A table with no `Feature` column adds no names, and the table after it is
+/// still read.
+#[test]
+fn a_table_without_a_feature_column_adds_no_names() {
+    let src = "//! | Module | Role |\n\
+               //! |---|---|\n\
+               //! | Feature | `not-a-feature` |\n\
+               //! | `other` | `not-one-either` |\n\
+               //! | `another` | `nor-this` |\n\
+               //!\n\
+               //! | Module | Feature |\n\
+               //! |---|---|\n\
+               //! | `module` | `real` |\n";
+    let (names, malformed) = table_features(src);
+    assert_eq!(names, BTreeSet::from(["real".to_owned()]));
+    assert_eq!(malformed, Vec::<String>::new());
 }
 
 /// Guards every assertion below: a filter that matched nothing would make
@@ -420,10 +449,10 @@ fn test_targets_require_what_they_reach() {
     );
 }
 
-/// Every declared feature has a row in the rustdoc feature table, and every
+/// Every declared feature has a row in a rustdoc feature table, and every
 /// row names a feature that exists.
 ///
-/// docs.rs renders that table and nothing reads it back, so a feature added
+/// docs.rs renders those tables and nothing reads them back, so a feature added
 /// without a row is documented nowhere and every gate stays green.
 #[test]
 fn every_feature_has_a_table_row() {
@@ -441,21 +470,21 @@ fn every_feature_has_a_table_row() {
 
     assert!(
         malformed.is_empty(),
-        "a feature-table row's first cell carries text outside the backticks:\n  {}\n\n\
+        "a cell in a `{FEATURE_COLUMN}` column carries text outside the backticks:\n  {}\n\n\
          A cell lists the row's own feature names, separated by commas. Prose there \
          reads the same as a name documented elsewhere, so the shape is refused.",
         malformed.join("\n  ")
     );
     assert!(
         !documented.is_empty(),
-        "no rows under `{FEATURE_TABLE}` in src/lib.rs; the header has moved, and \
+        "no table in src/lib.rs has rows under a `{FEATURE_COLUMN}` column, and \
          the comparison below would pass on an empty manifest"
     );
     let undocumented: Vec<&String> = declared.difference(&documented).collect();
     let stale: Vec<&String> = documented.difference(&declared).collect();
     assert!(
         undocumented.is_empty() && stale.is_empty(),
-        "the rustdoc feature table and the manifest disagree:\n  \
+        "the rustdoc feature tables and the manifest disagree:\n  \
          declared with no row: {undocumented:?}\n  \
          row naming no feature: {stale:?}"
     );

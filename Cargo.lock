@@ -4626,6 +4626,7 @@ dependencies = [
  "spate-json",
  "spate-object-store",
  "spate-test",
+ "spate-test-support",
  "tempfile",
  "tokio",
  "yaml_serde",

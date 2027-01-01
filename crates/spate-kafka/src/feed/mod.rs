@@ -751,7 +751,7 @@ impl KafkaFeed {
     /// reads the topic again for up to 5 seconds before it fails. Those 5
     /// seconds cover all four topics together. A client without the
     /// `DescribeConfigs` operation on a topic waits as long, because the
-    /// cluster's answer is the same.
+    /// Kafka client reports both cases the same way.
     ///
     /// With the store's `tls.root_ca` set, connecting first reads the
     /// system trust store and the file, on the calling thread.
@@ -895,14 +895,14 @@ impl KafkaFeed {
     }
 
     /// [`connect_without_config_checks`](Self::connect_without_config_checks)
-    /// with the feed's timed reads on `clock`: the connect bound, the commit
-    /// cadence, resend due times, the gate's pass bound and the durations it
-    /// logs.
+    /// with the feed's timed reads on `clock`: the connect bound, the wait for
+    /// a new topic, the commit cadence, resend due times, the gate's pass
+    /// bound and the durations it logs.
     ///
     /// librdkafka's timers stay on real time. A clock that does not move
     /// never ends the connect checks at the bound, and never refuses a topic
-    /// that no broker knows. A constructor, because
-    /// the connect checks read `clock`.
+    /// that no broker knows. A constructor, because the connect checks read
+    /// `clock`.
     ///
     /// # Errors
     ///

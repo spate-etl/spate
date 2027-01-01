@@ -182,7 +182,7 @@ impl KafkaFeedPublisher {
         config.validate()?;
         let config = Trusted::new(config, store, store_at, &PUBLISHER_ROLES)?;
         crate::security::warn_sasl_plaintext(&config.store().rdkafka, config.store_at());
-        // A publisher's only timed read is the connect bound, which the
+        // A publisher's only timed reads are in the connect checks, which the
         // feed's tests drive on a test clock.
         let clock = SyncClock::system();
         let checked = check_topics(&config, io, scope, bound, clock.clone())?;

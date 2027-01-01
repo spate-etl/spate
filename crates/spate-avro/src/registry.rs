@@ -815,7 +815,7 @@ mod tests {
     use hyper::server::conn::http1;
     use spate_core::clock::tokio::{Stopwatch, SystemClock};
     use spate_core::clock::{Clock, TestClock};
-    use spate_test_support::{TestCa, pem};
+    use spate_test_support::{TestCa, one_worker_runtime, pem};
 
     const SCHEMA: &str = r#"{"type":"record","name":"E","fields":[{"name":"id","type":"long"}]}"#;
 
@@ -1580,11 +1580,7 @@ mod tests {
     fn an_id_declined_in_backoff_leaves_the_set() {
         let stub = spate_test_support::RegistryStub::start();
         stub.script("/schemas/ids/7", 500, "{}", 0);
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_all()
-            .build()
-            .unwrap();
+        let runtime = one_worker_runtime();
         let clock = TestClock::frozen();
         let handle = {
             let _on = runtime.enter();

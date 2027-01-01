@@ -1,5 +1,6 @@
 use super::*;
 use crate::feed::startup::Scope;
+use spate_test_support::one_worker_runtime;
 
 /// Pins that the publish-only handle reports no depth, since it reads
 /// nothing, so a bounded job refuses it at startup.
@@ -95,11 +96,7 @@ fn an_unreadable_root_ca_refuses_the_worker_and_the_publisher() {
     let dir = tempfile::tempdir().unwrap();
     let not_pem = dir.path().join("not.pem");
     std::fs::write(&not_pem, "not a certificate").unwrap();
-    let io = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap();
+    let io = one_worker_runtime();
     let config = crate::KafkaFeedConfig::new(
         "workers",
         "units",
@@ -134,11 +131,7 @@ fn an_unreadable_root_ca_refuses_the_worker_and_the_publisher() {
 fn the_worker_and_the_publisher_refuse_a_config_validate_refuses() {
     let config =
         crate::KafkaFeedConfig::new("workers", "units", "units", "units-dead", "units-attempts");
-    let io = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap();
+    let io = one_worker_runtime();
     let bound = Duration::from_secs(1);
     for err in [
         KafkaFeed::connect_with(

@@ -227,11 +227,7 @@ fn the_teardown_stops_the_io_runtime_last() {
         done.recv_timeout(HANG).is_ok()
     }
 
-    let io = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap();
+    let io = spate_test_support::one_worker_runtime();
     let steps = Arc::new(Mutex::new(Vec::new()));
     let step = |name: &'static str| {
         let (steps, io) = (Arc::clone(&steps), io.handle().clone());

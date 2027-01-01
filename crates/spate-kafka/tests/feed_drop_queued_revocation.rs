@@ -135,11 +135,7 @@ fn the_drop_answers_a_revocation_queued_after_the_last_poll() {
          session.timeout.ms: \"45000\"\n      heartbeat.interval.ms: \"1000\"\n      \
          debug: consumer,cgrp\n"
     ));
-    let io = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap();
+    let io = spate_test_support::one_worker_runtime();
     let feed = KafkaFeed::connect_without_config_checks(
         spate_kafka::KafkaFeedConfig::from_section(&section).unwrap(),
         spate_kafka::KafkaStoreConfig::new(&brokers),

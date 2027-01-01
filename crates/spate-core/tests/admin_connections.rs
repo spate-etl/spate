@@ -18,7 +18,7 @@ use spate_core::clock::tokio::TestClock;
 use spate_core::task::spawn_on;
 use spate_test::{HANG, LogCapture, wait_until};
 use spate_test_support::descriptors::raise_to;
-use spate_test_support::http;
+use spate_test_support::{http, one_worker_runtime};
 use tokio::sync::watch;
 
 /// The clients the test lets wait for the server to accept them. macOS queues
@@ -51,11 +51,7 @@ fn admin_clients_hold_a_bounded_number_of_server_descriptors() {
     // Each client below and the server's side of it, with room to spare.
     raise_to(4 * MAX_CONNECTIONS).expect("enough descriptors for the clients");
     let logs = LogCapture::install_global(tracing::Level::DEBUG);
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .expect("runtime");
+    let runtime = one_worker_runtime();
     // The clock stays still, so no connection reaches its own deadline and
     // only the cap closes one.
     let server = runtime

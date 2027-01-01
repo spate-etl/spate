@@ -372,11 +372,7 @@ fn list_once(data: &Path, section: &str) {
     let config =
         PipelineConfig::from_str(&pipeline_yaml(&file_source(data, ""), section, CHECKPOINT))
             .unwrap();
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap();
+    let rt = spate_test_support::one_worker_runtime();
     let (lister, _) = scripted_feed();
     S3Source::from_component_config(
         &config.source,

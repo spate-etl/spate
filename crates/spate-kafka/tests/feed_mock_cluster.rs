@@ -22,6 +22,7 @@ use spate_core::pipeline::ExitState;
 use spate_core::task::spawn_thread;
 use spate_test::{HANG, WriteOutcome, wait_for_value, wait_until};
 use spate_test_s3_feed::{data_dir, recs, sorted, stage, written};
+use spate_test_support::one_worker_runtime;
 use std::collections::BTreeSet;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -1132,11 +1133,7 @@ fn the_startup_check_does_not_create_a_missing_topic() {
         "",
         "",
     ));
-    let io = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap();
+    let io = one_worker_runtime();
     match ON_MOCK(&feed, io.handle()) {
         Err(e) if e.kind() == ConnectErrorKind::Refused => {
             let message = e.reason().to_owned();
@@ -1156,11 +1153,7 @@ fn the_startup_check_does_not_create_a_missing_topic() {
 
 /// One startup attempt on `yaml`, the result's error.
 fn connect_error(yaml: &str) -> ConnectError {
-    let io = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap();
+    let io = one_worker_runtime();
     match ON_MOCK(&support::feed::section(yaml), io.handle()) {
         Err(e) => e,
         Ok(feed) => panic!("expected an error, got {feed:?}"),

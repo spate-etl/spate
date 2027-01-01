@@ -1126,6 +1126,7 @@ mod tests {
                 "operator",
                 "pipeline",
                 "queue",
+                "s3_source",
                 "sink",
                 "source",
                 "tsv_deser"

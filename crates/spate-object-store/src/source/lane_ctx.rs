@@ -5,6 +5,8 @@
 //! thread. These two seams are the state they share besides the fetcher
 //! channel.
 
+use spate_core::metric_label;
+use spate_core::metrics::names::L_REASON;
 use spate_core::record::PartitionId;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
@@ -79,32 +81,20 @@ impl SplitTracker {
     }
 }
 
-/// What kind of object-level poison a unit hit. This is the bounded
-/// `reason` label of `spate_s3_source_objects_failed_total`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PoisonKind {
-    /// A read of an object the unit names answered `404` (deleted after it
-    /// was listed or announced), or a listed key is not a valid object path.
-    NotFound,
-    /// The object's content changed under its pin: a failed `If-Match`
-    /// precondition, or content that no longer matches committed progress.
-    EtagDrift,
-    /// The object's content cannot be decoded (corrupt, truncated, over
-    /// the per-object record limit, or unverifiable without an ETag).
-    Undecodable,
-    /// Reads kept failing past the attempt budget.
-    RetriesExhausted,
-}
-
-impl PoisonKind {
-    /// The metric label value; bounded and stable.
-    pub(crate) fn reason_label(self) -> &'static str {
-        match self {
-            PoisonKind::NotFound => "not_found",
-            PoisonKind::EtagDrift => "etag_drift",
-            PoisonKind::Undecodable => "undecodable",
-            PoisonKind::RetriesExhausted => "retries_exhausted",
-        }
+metric_label! {
+    /// What kind of object-level poison a unit hit.
+    pub(crate) enum PoisonKind: L_REASON {
+        /// A read of an object the unit names answered `404` (deleted after it
+        /// was listed or announced), or a listed key is not a valid object path.
+        NotFound = "not_found",
+        /// The object's content changed under its pin: a failed `If-Match`
+        /// precondition, or content that no longer matches committed progress.
+        EtagDrift = "etag_drift",
+        /// The object's content cannot be decoded (corrupt, truncated, over
+        /// the per-object record limit, or unverifiable without an ETag).
+        Undecodable = "undecodable",
+        /// Reads kept failing past the attempt budget.
+        RetriesExhausted = "retries_exhausted",
     }
 }
 

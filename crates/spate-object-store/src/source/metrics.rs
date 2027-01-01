@@ -6,42 +6,54 @@
 //! incremented at batch/object/chunk boundaries per the taxonomy's
 //! hot-path discipline.
 
+use crate::source::config::COMPONENT_TYPE;
 use crate::source::lane_ctx::PoisonKind;
-use spate_core::metrics::names::L_REASON;
+use spate_core::metric;
 use spate_core::metrics::{Counter, Gauge, Meter};
 
-const OBJECTS_COMPLETED_TOTAL: &str = "objects_completed_total";
-const REMAINING_OBJECTS: &str = "remaining_objects";
-const BYTES_READ_TOTAL: &str = "bytes_read_total";
-const BYTES_DECODED_TOTAL: &str = "bytes_decoded_total";
-const GET_RETRIES_TOTAL: &str = "get_retries_total";
-const OBJECTS_OVERWRITTEN_TOTAL: &str = "objects_overwritten_total";
-const OVERWRITES_DROPPED_TOTAL: &str = "overwrites_dropped_total";
-const OBJECTS_FAILED_TOTAL: &str = "objects_failed_total";
+metric! {
+    in COMPONENT_TYPE.source;
+
+    /// Objects that the source read to the end. An object that is cut counts
+    /// once for each range.
+    OBJECTS_COMPLETED_TOTAL: CounterFamily<()> = "objects_completed_total";
+
+    /// Objects that the open lanes of this worker have not read to the end. An
+    /// object that is cut counts once for each range.
+    REMAINING_OBJECTS: GaugeFamily<()> = "remaining_objects";
+
+    /// Bytes read from the store, before decompression.
+    BYTES_READ_TOTAL: CounterFamily<()> = "bytes_read_total";
+
+    /// Bytes that the framer received, after decompression.
+    BYTES_DECODED_TOTAL: CounterFamily<()> = "bytes_decoded_total";
+
+    /// Times that the source tried a GET or HEAD of an object again after a
+    /// failure. The retries inside the S3 client do not count.
+    GET_RETRIES_TOTAL: CounterFamily<()> = "get_retries_total";
+
+    /// Objects that the source could not read. An object that is cut counts
+    /// once for each range that fails.
+    OBJECTS_FAILED_TOTAL: CounterFamily<PoisonKind> = "objects_failed_total";
+
+    /// Objects that were overwritten before or during the read. It counts only
+    /// an object that came from a notification with no version.
+    OBJECTS_OVERWRITTEN_TOTAL: CounterFamily<()> = "objects_overwritten_total";
+
+    /// Overwritten objects that the source did not publish to the feed again,
+    /// because they reached the limit. Their new content can be lost.
+    OVERWRITES_DROPPED_TOTAL: CounterFamily<()> = "overwrites_dropped_total";
+}
 
 /// Pre-registered `spate_s3_source_*` handles.
 #[derive(Clone, Debug)]
 pub(crate) struct S3SourceMetrics {
-    /// Objects, or byte ranges of one, fully framed and handed to the
-    /// pipeline.
     objects_completed: Counter,
-    /// Objects not yet completed across this worker's currently-held
-    /// units, a cut object counting once per range (rises by the objects a
-    /// lane reads when it opens, falls per completed object, settles when the
-    /// lane closes).
     remaining_objects: Gauge,
-    /// Bytes after decompression, as the framer receives them. For a plain
-    /// object read whole this equals `bytes_read`; the bytes a byte-range
-    /// read trims count in `bytes_read` alone.
     bytes_decoded: Counter,
-    /// Keys whose read an overwrite cut short in a notification unit, once
-    /// per key and delivery, whether or not the key was re-enqueued.
     objects_overwritten: Counter,
-    /// Of those, the keys acknowledged at the re-enqueue cap without a
-    /// re-enqueue.
     overwrites_dropped: Counter,
-    /// Objects, or byte ranges of one, that failed their unit, by bounded
-    /// reason, with one pre-registered handle per [`PoisonKind`].
+    /// One handle per [`PoisonKind`].
     objects_failed_not_found: Counter,
     objects_failed_etag_drift: Counter,
     objects_failed_undecodable: Counter,
@@ -55,22 +67,20 @@ impl S3SourceMetrics {
     /// Resolve every family under the runtime-minted scope. Build-time
     /// only.
     pub(crate) fn new(meter: &Meter) -> S3SourceMetrics {
-        let failed = |reason: &'static str| {
-            meter.counter_named(OBJECTS_FAILED_TOTAL, &[(L_REASON, reason.into())])
-        };
+        let failed = |kind| meter.counter(&OBJECTS_FAILED_TOTAL, kind);
         S3SourceMetrics {
-            objects_completed: meter.counter_named(OBJECTS_COMPLETED_TOTAL, &[]),
-            remaining_objects: meter.gauge_named(REMAINING_OBJECTS, &[]),
-            bytes_decoded: meter.counter_named(BYTES_DECODED_TOTAL, &[]),
-            objects_overwritten: meter.counter_named(OBJECTS_OVERWRITTEN_TOTAL, &[]),
-            overwrites_dropped: meter.counter_named(OVERWRITES_DROPPED_TOTAL, &[]),
-            objects_failed_not_found: failed(PoisonKind::NotFound.reason_label()),
-            objects_failed_etag_drift: failed(PoisonKind::EtagDrift.reason_label()),
-            objects_failed_undecodable: failed(PoisonKind::Undecodable.reason_label()),
-            objects_failed_retries_exhausted: failed(PoisonKind::RetriesExhausted.reason_label()),
+            objects_completed: meter.counter(&OBJECTS_COMPLETED_TOTAL, ()),
+            remaining_objects: meter.gauge(&REMAINING_OBJECTS, ()),
+            bytes_decoded: meter.counter(&BYTES_DECODED_TOTAL, ()),
+            objects_overwritten: meter.counter(&OBJECTS_OVERWRITTEN_TOTAL, ()),
+            overwrites_dropped: meter.counter(&OVERWRITES_DROPPED_TOTAL, ()),
+            objects_failed_not_found: failed(PoisonKind::NotFound),
+            objects_failed_etag_drift: failed(PoisonKind::EtagDrift),
+            objects_failed_undecodable: failed(PoisonKind::Undecodable),
+            objects_failed_retries_exhausted: failed(PoisonKind::RetriesExhausted),
             fetch: FetchCounters {
-                get_retries: meter.counter_named(GET_RETRIES_TOTAL, &[]),
-                bytes_read: meter.counter_named(BYTES_READ_TOTAL, &[]),
+                get_retries: meter.counter(&GET_RETRIES_TOTAL, ()),
+                bytes_read: meter.counter(&BYTES_READ_TOTAL, ()),
             },
         }
     }
@@ -100,12 +110,14 @@ impl S3SourceMetrics {
         self.fetch.read(bytes);
     }
 
-    /// Count `bytes` the framer received after decompression.
+    /// Count `bytes` the framer received after decompression. The bytes that a
+    /// range read trims never reach the framer, so only `bytes_read` has them.
     pub(crate) fn bytes_decoded(&self, bytes: u64) {
         self.bytes_decoded.increment(bytes);
     }
 
-    /// Count one key whose read an overwrite cut short.
+    /// Count one overwritten key. The caller calls this once for each key and
+    /// delivery.
     pub(crate) fn object_overwritten(&self) {
         self.objects_overwritten.increment(1);
     }
@@ -131,9 +143,7 @@ impl S3SourceMetrics {
 /// The handles a fetcher task counts into, cloned into each one.
 #[derive(Clone, Debug)]
 pub(crate) struct FetchCounters {
-    /// Object GET and HEAD attempts beyond the first (transient failures).
     get_retries: Counter,
-    /// Bytes read from the store (as stored, pre-decompression).
     bytes_read: Counter,
 }
 
@@ -162,6 +172,7 @@ impl FetchCounters {
 mod tests {
     use super::*;
     use crate::source::testutil::source_metrics;
+    use spate_core::metrics::MetricLabel as _;
     use spate_test::render_metrics;
 
     /// Each family renders under its exported name with what was counted
@@ -215,7 +226,7 @@ mod tests {
         ] {
             want.push(format!(
                 r#"spate_s3_source_objects_failed_total{{{labels},reason="{}"}} {value}"#,
-                kind.reason_label()
+                kind.value()
             ));
         }
         for line in want {
@@ -224,5 +235,22 @@ mod tests {
                 "missing {line} in:\n{rendered}"
             );
         }
+    }
+
+    /// Pins that `/metrics` describes each family of the source.
+    #[test]
+    fn every_family_has_a_description() {
+        let rendered = render_metrics(|| drop(source_metrics("metrics", "described")));
+        let of = |keyword: &str| {
+            let mut names: Vec<&str> = rendered
+                .lines()
+                .filter_map(|l| l.strip_prefix(keyword)?.split(' ').next())
+                .collect();
+            names.sort_unstable();
+            names
+        };
+        let described = of("# HELP ");
+        assert_eq!(described.len(), 8, "{rendered}");
+        assert_eq!(described, of("# TYPE "));
     }
 }

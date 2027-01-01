@@ -66,6 +66,7 @@ use spate_core::feed::{
     Confirmation, Delivery, Feed, FeedError, FeedErrorKind, FeedPark, FeedWaker, Receipt, Unit,
     wake_channel,
 };
+use spate_core::metrics::MetricLabel as _;
 use spate_core::record::PartitionId;
 use spate_core::source::{DrainBarrier, LaneId, SourceEvent};
 use spate_core::task;
@@ -710,7 +711,7 @@ impl UnitReader {
             };
             tracing::warn!(
                 unit = %held.unit,
-                reason = report.kind.reason_label(),
+                reason = &*report.kind.value(),
                 detail = %report.reason,
                 "object-level failure; failing the unit back to the feed"
             );

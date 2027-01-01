@@ -22,8 +22,10 @@ SVGs, names what it could not refresh, and exits non-zero.
 
 The logo is a symbol beside the word `spate`. The symbol is an S made of three streams
 that join into one. [`mark.py`](mark.py) holds it as path data on a 32-unit canvas: the
-body, and the two colored streams on top of it. The icon is a second drawing in the same
-file, with one stream. Use it where the symbol is under 24 px tall.
+body, and the two colored streams on top of it. Past the top bend each colored stream goes
+on as a tail, which widens round the lower bend and fades into the body. `brandgen.py` draws
+the fade as a linear gradient. The icon is a second drawing in the same file, with one
+stream. Use it where the symbol is under 24 px tall.
 
 The straight edges of the icon fall on even units, which are whole pixels at 16 px. Keep
 them there when you change it.
@@ -34,7 +36,8 @@ around that width, so run the `docs-layout` spec after a change to the word. Use
 88 px wide or more, which is 24 px tall. Below that, use the icon.
 
 The 404 page has a drawing of its own. Its streams run off the right of the window, its body
-runs off the left, and the orange stream turns back. The page's layout in
+runs off the left, and the orange stream turns back. The gray stream takes the room that the
+orange one leaves, and fades into the body alone. The page's layout in
 [`src/css/site.css`](../../src/css/site.css) works in units of that drawing: it is 28 units
 tall, the heavy bar is the last 8, and the bend is in the middle of the file.
 

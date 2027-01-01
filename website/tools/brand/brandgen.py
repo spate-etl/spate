@@ -186,6 +186,32 @@ def colors(ground):
     return c["ink"], c["dim"], c["accent"]
 
 
+def mix(a, b, share):
+    """The color `share` of the way from `a` to `b`."""
+    pairs = ((int(a[i:i + 2], 16), int(b[i:i + 2], 16)) for i in (1, 3, 5))
+    return "#" + "".join(f"{round(p + (q - p) * share):02x}" for p, q in pairs)
+
+
+def paint(shapes, fills, t):
+    """What `mark.streams` returns as SVG, mapped by `t`. Each tail fades from its stream's color to the body's."""
+    *solid, tails = shapes
+    (x1, y1), (x2, y2) = (t.transformPoint(p) for p in mark.FADE)
+    out = [path(f, mark.shape_d(s, t), EVEN_ODD) for f, s in zip(fills, solid)]
+    for color, tail in zip(fills[1:], tails):
+        name = f"spate-fade-{color[1:]}"
+        # Eased at both ends, so neither end of the fade shows as an edge.
+        stops = "".join(
+            f'<stop offset="{o}" stop-color="{mix(color, fills[0], o * o * (3 - 2 * o))}"/>'
+            for o in (0, 0.25, 0.5, 0.75, 1)
+        )
+        out.append(
+            f'<linearGradient id="{name}" gradientUnits="userSpaceOnUse" '
+            f'x1="{mark.fmt(x1)}" y1="{mark.fmt(y1)}" x2="{mark.fmt(x2)}" y2="{mark.fmt(y2)}">{stops}</linearGradient>'
+        )
+        out.append(path(f"url(#{name})", mark.shape_d(tail, t)))
+    return out
+
+
 def symbol(x, y, height, body, middle=None, lower=None):
     """The symbol `height` tall with its top left corner at (x, y), and its width.
 
@@ -194,8 +220,8 @@ def symbol(x, y, height, body, middle=None, lower=None):
     k = height / (y1 - y0)
     t = Transform(k, 0, 0, k, x - x0 * k, y - y0 * k)
     fills = (body, middle, lower) if middle else (body,)
-    shapes = mark.streams() if middle else (mark.outline(mark.BODY),)
-    return [path(f, mark.shape_d(s, t), EVEN_ODD) for f, s in zip(fills, shapes)], (x1 - x0) * k
+    shapes = mark.streams() if middle else (mark.outline(mark.BODY), ())
+    return paint(shapes, fills, t), (x1 - x0) * k
 
 
 def word(x, middle, size, fill):
@@ -245,7 +271,7 @@ def streams_across(ground, width, bend, unit, turned_back=False):
     left = x0 - bend / unit
     shapes = mark.streams(left, left + width / unit, turned_back)
     t = Transform(unit, 0, 0, unit, -left * unit, -y0 * unit)
-    return [path(f, mark.shape_d(s, t), EVEN_ODD) for f, s in zip(colors(ground), shapes)], (y1 - y0) * unit
+    return paint(shapes, colors(ground), t), (y1 - y0) * unit
 
 
 def gen_not_found():

@@ -60,8 +60,17 @@ for (const colorMode of MODES) {
         await expect(image).toHaveAttribute('src', `/img/brand/${file[colorMode]}`);
         const drawing = await (await request.get(`/img/brand/${file[colorMode]}`)).text();
         const fills = [...drawing.matchAll(/fill="([^"]+)"/g)].map((match) => match[1]);
-        // The body, the two colored streams, then the letters where the file has them.
-        expect(fills, holder).toEqual(holder === '.not-found__art' ? [ink, dim, accent] : [ink, dim, accent, ink]);
+        const fades = [...drawing.matchAll(/<linearGradient id="([^"]+)".*?<\/linearGradient>/g)].map(([gradient, id]) => {
+          const stops = [...gradient.matchAll(/stop-color="([^"]+)"/g)].map((match) => match[1]);
+          return {fill: `url(#${id})`, from: stops[0], to: stops.at(-1)};
+        });
+        // The body, the two colored streams, a tail for each stream that joins the body, then the letters.
+        const art = holder === '.not-found__art';
+        const tails = fades.map(({fill}) => fill);
+        expect(fills, holder).toEqual(art ? [ink, dim, accent, ...tails] : [ink, dim, accent, ...tails, ink]);
+        expect(fades.map(({from, to}) => [from, to]), `${holder} fades into the body`).toEqual(
+          art ? [[dim, ink]] : [[dim, ink], [accent, ink]],
+        );
       }
     });
 

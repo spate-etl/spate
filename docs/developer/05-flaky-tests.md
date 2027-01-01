@@ -80,9 +80,10 @@ For an async read, `spate_test::wait_for_value_async` also bounds each read, so 
 
 Outside a wait, read again until `HANG` passes, so one failed answer does not fail the test.
 
-After you create a topic, wait until the broker lists it.
-A broker can report a topic it just created as missing for a while.
-The Kafka test support's `create_visible` creates the topics and waits for each one.
+After you create a topic, wait until every broker lists it.
+Each broker of a cluster learns of a new topic on its own, and reports it as missing until then.
+A client can ask any of the brokers, so an answer from one of them is not enough.
+The Kafka test support's `create_visible` creates the topics and waits until every broker you name lists each one.
 
 ### Store the state before you send the signal
 

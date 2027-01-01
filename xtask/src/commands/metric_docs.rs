@@ -1127,6 +1127,7 @@ mod tests {
                 "operator",
                 "pipeline",
                 "queue",
+                "s3_source",
                 "sink",
                 "source",
                 "sqs_feed",

@@ -130,7 +130,7 @@ fn a_handed_back_unit_counts_no_object_failure() {
                     metric_value(
                         &rendered,
                         OBJECTS_FAILED,
-                        &[("pipeline", &pipeline), ("reason", kind.reason_label())],
+                        &[("pipeline", &pipeline), ("reason", &*kind.value())],
                     ),
                     Some(0.0),
                     "{kind:?}"
@@ -175,7 +175,8 @@ fn a_poisoned_range_counts_once_per_report() {
 
 /// Pins that each poison kind counts under its own `reason` label. Each
 /// kind sends a different number of reports, so two kinds that swap
-/// handles or labels move a count to the wrong series.
+/// handles or labels move a count to the wrong series. The log line of each
+/// report carries the same reason.
 #[test]
 fn each_poison_kind_counts_under_its_own_reason() {
     let kinds = [
@@ -198,7 +199,14 @@ fn each_poison_kind_counts_under_its_own_reason() {
                 report_poison(&reader, lanes[0], kind);
             }
         }
-        poll(&mut reader);
+        let lines = spate_test::capture_logs(tracing::Level::WARN, || {
+            poll(&mut reader);
+        });
+        for (_, reason, n) in kinds {
+            let field = format!("reason=\"{reason}\"");
+            let logged = lines.iter().filter(|l| l.contains(&field)).count();
+            assert_eq!(logged, n as usize, "{reason}: {lines:#?}");
+        }
         assert_eq!(script.failed().len(), 1);
     });
     for (_, reason, n) in kinds {

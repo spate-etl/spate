@@ -744,7 +744,16 @@ impl KafkaFeed {
     /// retry or dead-letter topic, an attempt topic that is not compacted
     /// only, or a work topic not stamped with `LogAppendTime`, fails here. The
     /// checks take at most 30 seconds. The feed itself runs on threads of its
-    /// own. With the store's `tls.root_ca` set, connecting first reads the
+    /// own.
+    ///
+    /// Each broker learns of a new topic on its own. When a broker does not
+    /// know a topic, or describes no configuration entry for it, connecting
+    /// reads the topic again for up to 5 seconds before it fails. Those 5
+    /// seconds cover all four topics together. A client without the
+    /// `DescribeConfigs` operation on a topic waits as long, because the
+    /// Kafka client reports both cases the same way.
+    ///
+    /// With the store's `tls.root_ca` set, connecting first reads the
     /// system trust store and the file, on the calling thread.
     ///
     /// # Errors
@@ -886,13 +895,14 @@ impl KafkaFeed {
     }
 
     /// [`connect_without_config_checks`](Self::connect_without_config_checks)
-    /// with the feed's timed reads on `clock`: the connect bound, the commit
-    /// cadence, resend due times, the gate's pass bound and the durations it
-    /// logs.
+    /// with the feed's timed reads on `clock`: the connect bound, the wait for
+    /// a new topic, the commit cadence, resend due times, the gate's pass
+    /// bound and the durations it logs.
     ///
     /// librdkafka's timers stay on real time. A clock that does not move
-    /// never ends the connect checks at the bound. A constructor, because
-    /// the connect checks read `clock`.
+    /// never ends the connect checks at the bound, and never refuses a topic
+    /// that no broker knows. A constructor, because the connect checks read
+    /// `clock`.
     ///
     /// # Errors
     ///

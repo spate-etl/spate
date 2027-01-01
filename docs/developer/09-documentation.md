@@ -441,6 +441,8 @@ The command fails if no page imports a root or a scope that a crate declares.
 - To change a description, edit the doc comment of the declaration, by [the rules for its rustdoc](08-code-and-comments.md#write-the-rustdoc-of-a-rendered-config-field-for-the-user).
 - To change the values of a label, edit its `metric_label!` declaration, or the `label` method of its type.
 - To explain a metric in more than two sentences, write prose under its table.
+- To use a metric of the framework on any other page, name it and link to the metrics reference.
+  Add only what is specific to the page, and never write a table that describes the metric again.
 - Declare a metric at the top level of its file, because the command reads no `mod` block.
 
 **Why:** the description of a metric was written in the rustdoc and in the table, and the two disagreed.

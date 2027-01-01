@@ -94,27 +94,27 @@ Re-running a stalled job:
 
 ## Everything is surfaced through metrics
 
-Every drop has a `reason`; every error has an `error_type`. The pattern is
-`*_dropped_total{reason}` for intentional removals and
-`*_errors_total{error_type}` for failures:
+The framework counts drops and errors for each stage:
 
-| Metric | Labels | Description |
-|---|---|---|
-| `spate_deser_records_dropped_total` | `reason` (`skip_policy`) | Payloads dropped by the deserializer's Skip policy. |
-| `spate_operator_records_dropped_total` | `reason` (`filtered`, `skip_policy` or `unrouted`) | Records removed by `filter`, dropped by a Skip policy, or matching no split-sink branch. Each keeps its own reason. |
-| `spate_operator_errors_total` | `error_type` (`record_level` or `fatal`) | Errors by what the stage did with them: `record_level` for a record a Skip policy dropped, `fatal` for a failure that stopped the pipeline. No error here is retryable, since an operator stage carries no error class to retry on. |
-| `spate_sink_errors_total` | `shard`, `error_type` | Write errors by taxonomy class. |
-| `spate_source_errors_total` | `op`, `error_type` | Errors the source returned, by the call and the class the source gave them. The runtime polls again after every class except `fatal`. |
-| `spate_feed_errors_total` | `op`, `error_type` | Feed calls answered with an error, by the call and the feed's error kind. |
-| `spate_deser_not_ready_replays_total` | — | Deserialization deferred because an upstream dependency was not yet available. |
+- Drops are in `spate_deser_records_dropped_total` and
+  `spate_operator_records_dropped_total`. The `reason` label gives the reason
+  for each drop. A drop by a Skip policy has `reason="skip_policy"`, except when
+  a record matches no branch of a split. That drop has `reason="unrouted"`.
+- Errors are in `spate_source_errors_total`, `spate_operator_errors_total`,
+  `spate_sink_errors_total` and `spate_feed_errors_total`. Each of these metrics
+  has an `error_type` label.
+- Errors of the deserializer are in `spate_deser_records_total`, with
+  `outcome="error"`.
 
-That last one is not an error. A deserializer can report that it is **not
-ready** rather than that it failed (waiting on a schema fetch, say). The
-framework retries it **without pausing the source**, because the source is
-not the problem and pausing it would slow a pipeline that is only waiting on
-a lookup. A rising count is
-normal during a cold start and suspicious in steady state: it means something
-upstream is repeatedly not answering in time.
+[Metrics](../07-reference/metrics.md) describes each metric and its labels.
+
+A deserializer can also report that it is **not ready**, for example while it
+waits for a schema. Such a wait is not an error, and
+`spate_deser_not_ready_replays_total` counts it. The framework tries the payload
+again **and does not pause the source**, because a pause would slow a pipeline
+that only waits for a lookup. During a cold start, an increase is normal. In
+steady state, an increase means that a dependency repeatedly does not answer in
+time.
 
 This is distinct from the sink being full, which *does* pause the source. Both
 report the push as blocked; only the reason differs. See

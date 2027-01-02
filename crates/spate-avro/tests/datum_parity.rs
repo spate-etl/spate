@@ -20,7 +20,7 @@ use spate_core::checkpoint::AckRef;
 use spate_core::deser::Deserializer;
 use spate_test::{EmitCollector, raw_payload};
 use spate_test_support::{avro_datum, sensor};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::f32::consts::PI;
 use std::fmt::Debug;
 
@@ -970,6 +970,29 @@ impl<'de> Visitor<'de> for FirstKey {
     }
 }
 
+/// Takes every key of a map or record, and no value.
+#[derive(Debug, PartialEq)]
+struct Keys(BTreeSet<String>);
+impl<'de> serde::Deserialize<'de> for Keys {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = Keys;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a map")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Keys, A::Error> {
+                let mut keys = BTreeSet::new();
+                while let Some(key) = map.next_key()? {
+                    keys.insert(key);
+                }
+                Ok(Keys(keys))
+            }
+        }
+        d.deserialize_map(V)
+    }
+}
+
 /// Reads `FirstValue` through `deserialize_any`.
 #[derive(Debug, PartialEq)]
 struct ValueByAny(i64);
@@ -1084,6 +1107,8 @@ fn a_malformed_rest_is_refused_on_both_paths() {
     refused::<[i64; 1]>(LONGS, &[4, 2]);
     refused::<ValueByMap>(LONG_MAP, &[4, 2, b'a', 2]);
     refused::<ValueByStruct>(TWO_LONGS, &[2]);
+    // A key that is not UTF-8, in an entry that the target leaves.
+    refused::<ValueByMap>(LONG_MAP, &[4, 2, b'a', 2, 2, 0xFF, 2, 0]);
     // An invalid boolean under the key that the target takes.
     refused::<KeyByMap>(r#"{"type":"map","values":"boolean"}"#, &[2, 2, b'a', 2, 0]);
     refused::<KeyByMap>(
@@ -1127,8 +1152,9 @@ fn invalid_utf8_after_a_fixed_size_target_diverges_by_design() {
     assert_eq!(single_pass, Some(Followed { v, next: 7 }));
 }
 
-/// A target that returns without reading its value, and one that hides a
-/// decode error, leave the value's bytes for the next field.
+/// A target that returns without reading its value, one that hides a decode
+/// error, and one that takes keys without their values leave bytes for the next
+/// field.
 #[test]
 fn a_value_left_unread_diverges_by_design() {
     #[derive(Debug, PartialEq)]
@@ -1161,6 +1187,13 @@ fn a_value_left_unread_diverges_by_design() {
             Ok(OrEmpty(String::deserialize(d).unwrap_or_default()))
         }
     }
+    let keys = || Keys(["a", "b"].map(String::from).into());
+    let (two_pass, single_pass) = decode_both(TWO_LONGS, &[2, 4, 14]);
+    let v = keys();
+    assert_eq!(two_pass, Some(Followed { v, next: 7 }));
+    let v = keys();
+    assert_eq!(single_pass, Some(Followed { v, next: 2 }));
+
     let (two_pass, single_pass) = decode_both("\"long\"", &[10, 14]);
     let v = OrEmpty(String::new());
     assert_eq!(two_pass, Some(Followed { v, next: 7 }));

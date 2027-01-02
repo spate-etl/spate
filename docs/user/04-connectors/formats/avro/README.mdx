@@ -152,6 +152,12 @@ schema is a record that does not decode.
 `datum_deserializer::<F>()` is the same as the first method, for a type that
 borrows its text from the payload.
 
+If you write your own `Deserialize` or `deserialize_with` code for these two
+methods, read every value and return every error. In a map or record, read the
+value of each key before the next key. If your code leaves a value unread or
+replaces an error with a default, the next field can get a wrong value, and the
+record does not fail. To ignore a value, read it as `serde::de::IgnoredAny`.
+
 ## Schema changes
 
 Without a `reader_schema`, a record has the fields that the producer wrote. Your

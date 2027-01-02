@@ -27,9 +27,11 @@
 //!   `org.apache.avro.rust.{u64,u128,i128}`. A field of one of those types
 //!   errors per record, under the deserializer's `ErrorPolicy`.
 //! - **A target must read the value it is given.** A hand-written
-//!   `Deserialize` can return without reading its value, or can replace a
-//!   decode error with a default. The next field is then read from the bytes
-//!   of that value, and gets a wrong value.
+//!   `Deserialize` or `deserialize_with` function can return without reading
+//!   its value, or can replace a decode error with a default. A visitor can
+//!   ask a map or record for its next key before it reads the value of the
+//!   last one. What is read next then starts at the bytes of the unread value,
+//!   so a later field gets a wrong value, or the datum fails to decode.
 //! - **Enum symbols and record field names are transient** (`visit_str`),
 //!   never `'de`-borrowed, because they live in the schema and not the payload. A
 //!   `&'de str` target works for string *contents* only.

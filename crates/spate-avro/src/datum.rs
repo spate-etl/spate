@@ -59,8 +59,8 @@ use std::marker::PhantomData;
 /// skipped-field contents (structurally validated only, not UTF-8-checked,
 /// and a skipped size-prefixed block is trusted at its declared byte
 /// size, so a corrupt block whose size field lies can skip differently
-/// than it decodes), the same rules for whatever a target leaves unread in an
-/// array, map or record, and schemas using the `duration` or `big-decimal`
+/// than it decodes), the same rules inside each item, map value or field that
+/// a target leaves unread, and schemas using the `duration` or `big-decimal`
 /// logical types, which are rejected up front (build error for fixed
 /// schemas, per-record `SchemaUnavailable` for registry ids) instead of
 /// failing on every record's type. Both paths refuse a datum whose
@@ -74,10 +74,13 @@ use std::marker::PhantomData;
 /// items read into `[i64; 2]`, decodes on both paths, and the extra items are
 /// dropped.
 ///
-/// If you write a `Deserialize` impl by hand, read the value it is given and
-/// return every decode error. This path decodes straight from the payload. If
-/// the impl returns `Ok` without reading the value, or replaces an error with a
-/// default, the next field is read from the wrong bytes and gets a wrong value.
+/// If you write a `Deserialize` impl or a `deserialize_with` function, read the
+/// value it is given and return every decode error. This path decodes straight
+/// from the payload. If your code returns `Ok` without reading the value, or
+/// replaces an error with a default, the next field is read from the wrong
+/// bytes and gets a wrong value. The same happens if a visitor asks a map or
+/// record for its next key before it reads the value of the last one. To ignore
+/// a value, read it as [`serde::de::IgnoredAny`].
 pub struct AvroDatumDeserializer<F: RecFamily> {
     core: DecoderCore,
     _f: PhantomData<fn() -> F>,

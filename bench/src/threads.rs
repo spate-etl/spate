@@ -261,10 +261,10 @@ impl Default for Bounds {
     /// | --- | --- | --- |
     /// | foreign free share at 16 | 6.9% to 7.0% | 18.6% to 69.7% |
     ///
-    /// It is set between one captured thread of sixteen and two. A captured
-    /// thread's large frees are all foreign, so one brings a healthy 7.0% to
-    /// about 12.8%, and two bring it to about 18.6%. One does no measurable
-    /// harm.
+    /// It is set between one captured thread of sixteen and two. When a
+    /// captured thread's large frees are all foreign, a healthy 7.0% works out
+    /// at about 12.8% with one such thread and 18.6% with two. No run here had
+    /// exactly one.
     ///
     /// The ratio bounds were set on 11 CPUs with glibc 2.41 and on 4 CPUs with
     /// glibc 2.39, two runs each:

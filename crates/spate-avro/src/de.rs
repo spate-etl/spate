@@ -1406,6 +1406,10 @@ impl<'a, 'de> BlockSeqAccess<'a, 'de> {
     /// allocated once. A `Vec` that grows calls `realloc`, and glibc before
     /// 2.42 can keep a thread growing its blocks in another thread's arena,
     /// under that arena's lock.
+    ///
+    /// Open maps share an allowance ([`Cursor::reserve`]), and open arrays do
+    /// not. A new map table writes to what it reserves. A new `Vec` does not,
+    /// so the reservations of nested arrays add little resident memory.
     fn new(
         cur: &'a mut Cursor<'de>,
         item: &'a Schema,
@@ -2392,6 +2396,26 @@ mod tests {
         assert_eq!(
             decode::<ArrayHint>(&schema(LONG_ARRAY), &datum).unwrap(),
             ArrayHint(Some(3))
+        );
+    }
+
+    /// An empty array's end marker is read though the target takes no element,
+    /// so the next field keeps its value.
+    #[test]
+    fn a_field_after_an_empty_array_into_a_zero_length_target_keeps_its_value() {
+        #[derive(Debug, PartialEq, Deserialize)]
+        struct Row {
+            a: [i64; 0],
+            b: i64,
+        }
+        let record = r#"{"type":"record","name":"R","fields":[
+            {"name":"a","type":{"type":"array","items":"long"}},
+            {"name":"b","type":"long"}]}"#;
+        let mut datum = zig(0);
+        datum.extend(zig(7));
+        assert_eq!(
+            decode::<Row>(&schema(record), &datum).unwrap(),
+            Row { a: [], b: 7 }
         );
     }
 

@@ -329,7 +329,9 @@ The contention comes from many threads in one arena.
 The runs at 16 threads all showed it, on 4 and 11 CPUs and on glibc 2.39 and 2.41.
 
 **Why 16%:** the bound sits between one thread with blocks in another arena and two.
-One such thread of 16 reads about 12.8%, and two read about 18.6%.
+From a healthy 7.0%, one such thread of 16 works out at about 12.8% and two at about 18.6%.
+These two figures are calculated.
+No recorded run had exactly one.
 
 **Why glibc only:** the probe reads glibc's own heap layout.
 The target refuses to run anywhere else, and refuses a `GLIBC_TUNABLES` setting that moves a bound the probe relies on.

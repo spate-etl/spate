@@ -59,6 +59,7 @@ pub struct RecordingFeed<F> {
     inner: Arc<F>,
     seen: Arc<Mutex<Vec<(u32, Receipt)>>>,
     read_depth_calls: Arc<AtomicUsize>,
+    dead_letter_reads: Arc<AtomicUsize>,
     stops: Arc<AtomicUsize>,
     handed_back: Arc<Mutex<Vec<Receipt>>>,
     closes: Arc<Mutex<Vec<Duration>>>,
@@ -71,6 +72,7 @@ impl<F> Clone for RecordingFeed<F> {
             inner: Arc::clone(&self.inner),
             seen: Arc::clone(&self.seen),
             read_depth_calls: Arc::clone(&self.read_depth_calls),
+            dead_letter_reads: Arc::clone(&self.dead_letter_reads),
             stops: Arc::clone(&self.stops),
             handed_back: Arc::clone(&self.handed_back),
             closes: Arc::clone(&self.closes),
@@ -96,6 +98,7 @@ impl<F> RecordingFeed<F> {
             inner,
             seen: Arc::default(),
             read_depth_calls: Arc::default(),
+            dead_letter_reads: Arc::default(),
             stops: Arc::default(),
             handed_back: Arc::default(),
             closes: Arc::default(),
@@ -191,9 +194,11 @@ impl<F: Feed> Feed for RecordingFeed<F> {
     }
 
     fn read_depth(&self, of: DepthOf) -> Option<DepthReading> {
-        if of == DepthOf::Feed {
-            self.read_depth_calls.fetch_add(1, Ordering::SeqCst);
-        }
+        match of {
+            DepthOf::Feed => self.read_depth_calls.fetch_add(1, Ordering::SeqCst),
+            DepthOf::DeadLetters => self.dead_letter_reads.fetch_add(1, Ordering::SeqCst),
+            _ => 0,
+        };
         self.inner.read_depth(of)
     }
 
@@ -266,7 +271,9 @@ impl<F> Worker<F> {
     /// The wait moves the clock one more step each time it finds the worker
     /// has taken deliveries. A delivery restarts the end check, and drops a
     /// read of the end marker still in flight, so the next read can fall due
-    /// a step after it.
+    /// a step after it. It moves the clock one more step for each read of the
+    /// dead-letter depth too: the end check reads that again a step after a
+    /// read that failed, and reads the feed no more.
     ///
     /// # Panics
     ///
@@ -274,13 +281,19 @@ impl<F> Worker<F> {
     /// a report.
     pub fn step_to_read(&self, clock: &IoTestClock) -> Option<ExitReport> {
         let reads = self.recording.read_depth_calls();
-        let mut taken = self.recording.deliveries().len();
+        let counts = || {
+            (
+                self.recording.deliveries().len(),
+                self.recording.dead_letter_reads.load(Ordering::SeqCst),
+            )
+        };
+        let (mut taken, mut dead_letters) = counts();
         clock.advance(STEP);
         let mut exit = None;
         wait_until(HANG, "the next depth read or the end", || {
-            let now = self.recording.deliveries().len();
-            if now > taken {
-                taken = now;
+            let now = counts();
+            if now.0 > taken || now.1 > dead_letters {
+                (taken, dead_letters) = now;
                 clock.advance(STEP);
             }
             if exit.is_none() {

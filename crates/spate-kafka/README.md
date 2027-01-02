@@ -295,7 +295,9 @@ says how to create each topic.
 - **Lease.** A unit has no lease. It stays with the worker whose consumer owns
   its partition, for as long as that member stays in the group. A worker that
   dies loses its partitions at the group's `session.timeout.ms`, and the next
-  owner reads their units again.
+  owner reads their units again. If the group leaves a partition without an
+  owner, a worker leaves the group and joins it again, so that the group assigns
+  every partition again.
 - **Attempt.** Before a unit is read, the feed records its attempt on the
   attempt topic. The unit reaches the reader once that write is confirmed, so
   every read counts, including one whose worker dies.
@@ -317,7 +319,8 @@ s while the worker still owns its partition, and only its own partition waits
 for it. Each wait is drawn at random between 80% and 100% of its step, so writes
 that fail together are sent again apart. A partition whose client librdkafka
 leaves on a broker that does not lead it stops the feed after
-`misplaced_partition_timeout`. The
+`misplaced_partition_timeout`. A group that still leaves a partition without an
+owner after five repairs stops the feed too. The
 [Delivery section](https://spate.kainth.dev/docs/user/connectors/feeds/kafka#delivery)
 of the feed page says when a unit is read again and when one is lost.
 

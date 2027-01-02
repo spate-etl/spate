@@ -116,6 +116,11 @@ pub(crate) struct Tracker {
 }
 
 impl Tracker {
+    /// The count of assignment changes, empty assignments included.
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+
     #[cfg(test)]
     pub(crate) fn new() -> Tracker {
         Tracker::default()

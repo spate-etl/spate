@@ -1184,6 +1184,177 @@ pub(crate) fn send_commit<C: ConsumerContext + 'static>(
     Ok(PendingCommit { reply })
 }
 
+/// Asks the coordinator of `group` to describe it, without waiting for the
+/// answer. The request fails after `timeout`, which librdkafka limits to an hour.
+fn describe_group<C: ConsumerContext + 'static>(
+    consumer: &Arc<BaseConsumer<C>>,
+    group: &CStr,
+    timeout: Duration,
+) -> ReplyQueue<C> {
+    use rdkafka::bindings::{
+        rd_kafka_AdminOptions_destroy, rd_kafka_AdminOptions_new,
+        rd_kafka_AdminOptions_set_request_timeout, rd_kafka_DescribeConsumerGroups,
+        rd_kafka_admin_op_t::RD_KAFKA_ADMIN_OP_DESCRIBECONSUMERGROUPS,
+    };
+    let timeout = i32::try_from(timeout.as_millis()).unwrap_or(i32::MAX);
+    let reply = ReplyQueue::new(consumer);
+    let mut groups = [group.as_ptr()];
+    // SAFETY: the client, the queue and `groups` are alive for the calls, and
+    // librdkafka copies the name and the options. A null error buffer of size
+    // zero is never written. The options are destroyed once, after their use.
+    unsafe {
+        let rk = consumer.client().native_ptr();
+        let options = rd_kafka_AdminOptions_new(rk, RD_KAFKA_ADMIN_OP_DESCRIBECONSUMERGROUPS);
+        rd_kafka_AdminOptions_set_request_timeout(options, timeout, std::ptr::null_mut(), 0);
+        rd_kafka_DescribeConsumerGroups(
+            rk,
+            groups.as_mut_ptr(),
+            groups.len(),
+            options,
+            reply.queue,
+        );
+        rd_kafka_AdminOptions_destroy(options);
+    }
+    reply
+}
+
+/// The description in `event`, the answer to a [`describe_group`], or the
+/// failure it carries. The pointer belongs to `event` and is not null.
+///
+/// # Safety
+///
+/// `event` is a live event of the request's queue.
+unsafe fn described(
+    event: *mut rdkafka::bindings::rd_kafka_event_t,
+) -> Result<*const rdkafka::bindings::rd_kafka_ConsumerGroupDescription_t, RDKafkaErrorCode> {
+    use rdkafka::bindings::{
+        rd_kafka_ConsumerGroupDescription_error, rd_kafka_DescribeConsumerGroups_result_groups,
+        rd_kafka_error_code, rd_kafka_event_DescribeConsumerGroups_result, rd_kafka_event_error,
+    };
+    // SAFETY: every pointer below belongs to `event`, which the caller keeps
+    // alive, and each one librdkafka may return null is checked before use.
+    // `groups` has `count` entries, so it is read only when `count` is not zero.
+    unsafe {
+        let code = rd_kafka_event_error(event);
+        if code.is_error() {
+            return Err(code.into());
+        }
+        let result = rd_kafka_event_DescribeConsumerGroups_result(event);
+        if result.is_null() {
+            return Err(RDKafkaErrorCode::BadMessage);
+        }
+        let mut count = 0;
+        let groups = rd_kafka_DescribeConsumerGroups_result_groups(result, &raw mut count);
+        if count == 0 {
+            return Err(RDKafkaErrorCode::BadMessage);
+        }
+        let group = *groups;
+        let error = rd_kafka_ConsumerGroupDescription_error(group);
+        if !error.is_null() {
+            return Err(rd_kafka_error_code(error).into());
+        }
+        Ok(group)
+    }
+}
+
+/// The partitions of some topics that a group's members own.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Owners {
+    pub(crate) partitions: Vec<(Arc<str>, i32)>,
+    /// The lowest member id in the group.
+    pub(crate) lowest: Option<String>,
+}
+
+/// A group as its coordinator describes it.
+#[derive(Debug)]
+pub(crate) struct GroupRead {
+    state: rdkafka::bindings::rd_kafka_consumer_group_state_t,
+    /// Each member's id, and the partitions it was assigned.
+    members: Vec<(String, Vec<(String, i32)>)>,
+}
+
+impl GroupRead {
+    /// The partitions of `topics` that the members own, and the lowest member
+    /// id, or `None` unless the group is stable. In any other state the members
+    /// can be listed without their partitions.
+    pub(crate) fn owners(self, topics: &[&Arc<str>]) -> Option<Owners> {
+        use rdkafka::bindings::rd_kafka_consumer_group_state_t::RD_KAFKA_CONSUMER_GROUP_STATE_STABLE;
+        if self.state != RD_KAFKA_CONSUMER_GROUP_STATE_STABLE {
+            return None;
+        }
+        let partitions = self
+            .members
+            .iter()
+            .flat_map(|(_, owned)| owned)
+            .filter_map(|(name, partition)| {
+                let topic = topics.iter().find(|t| t.as_ref() == name.as_str())?;
+                Some((Arc::clone(topic), *partition))
+            })
+            .collect();
+        let lowest = self.members.into_iter().map(|(id, _)| id).min();
+        Some(Owners { partitions, lowest })
+    }
+}
+
+/// Reads the members of `group` and their partitions from its coordinator,
+/// within `timeout`.
+///
+/// # Errors
+///
+/// The request's failure, or `OperationTimedOut` when no answer came in time.
+pub(crate) fn read_group<C: ConsumerContext + 'static>(
+    consumer: &Arc<BaseConsumer<C>>,
+    group: &str,
+    timeout: Duration,
+) -> KafkaResult<GroupRead> {
+    use rdkafka::bindings::{
+        rd_kafka_ConsumerGroupDescription_member, rd_kafka_ConsumerGroupDescription_member_count,
+        rd_kafka_ConsumerGroupDescription_state, rd_kafka_MemberAssignment_partitions,
+        rd_kafka_MemberDescription_assignment, rd_kafka_MemberDescription_consumer_id,
+    };
+    let reply = describe_group(consumer, &CString::new(group)?, timeout);
+    // SAFETY: `text` is called below on NUL-terminated strings the event owns.
+    let text = |s| unsafe { CStr::from_ptr(s) }.to_string_lossy().into_owned();
+    let read = reply.poll(timeout, |event| {
+        // SAFETY: `poll` passes a live event, and every pointer below belongs to
+        // it. Each member index is below the member count, and `elems` has `cnt`
+        // entries. An assignment and its list are checked for null.
+        unsafe {
+            let group = described(event)?;
+            let members = (0..rd_kafka_ConsumerGroupDescription_member_count(group))
+                .map(|i| {
+                    let member = rd_kafka_ConsumerGroupDescription_member(group, i);
+                    let id = text(rd_kafka_MemberDescription_consumer_id(member));
+                    let assignment = rd_kafka_MemberDescription_assignment(member);
+                    let list = if assignment.is_null() {
+                        std::ptr::null()
+                    } else {
+                        rd_kafka_MemberAssignment_partitions(assignment)
+                    };
+                    let owned = if list.is_null() {
+                        Vec::new()
+                    } else {
+                        let count = usize::try_from((*list).cnt).unwrap_or(0);
+                        (0..count)
+                            .map(|k| {
+                                let owned = &*(*list).elems.add(k);
+                                (text(owned.topic), owned.partition)
+                            })
+                            .collect()
+                    };
+                    (id, owned)
+                })
+                .collect();
+            Ok(GroupRead {
+                state: rd_kafka_ConsumerGroupDescription_state(group),
+                members,
+            })
+        }
+    });
+    read.unwrap_or(Err(RDKafkaErrorCode::OperationTimedOut))
+        .map_err(KafkaError::GroupListFetch)
+}
+
 /// What the group coordinator says about a static member's join.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum JoinAnswer {
@@ -1235,35 +1406,15 @@ impl<C: ConsumerContext + 'static> JoinQuery<C> {
         event: *mut rdkafka::bindings::rd_kafka_event_t,
     ) -> Result<JoinAnswer, RDKafkaErrorCode> {
         use rdkafka::bindings::{
-            rd_kafka_ConsumerGroupDescription_error, rd_kafka_ConsumerGroupDescription_member,
+            rd_kafka_ConsumerGroupDescription_member,
             rd_kafka_ConsumerGroupDescription_member_count,
-            rd_kafka_ConsumerGroupDescription_state, rd_kafka_DescribeConsumerGroups_result_groups,
-            rd_kafka_MemberDescription_group_instance_id, rd_kafka_error_code,
-            rd_kafka_event_DescribeConsumerGroups_result, rd_kafka_event_error,
+            rd_kafka_ConsumerGroupDescription_state, rd_kafka_MemberDescription_group_instance_id,
         };
-        // SAFETY: every pointer below belongs to `event`, which outlives this
-        // call, and each one librdkafka may return null is checked before use.
-        // `groups` has `count` entries, so it is read only when `count` is not
-        // zero. Each member index is below the group's member count.
+        // SAFETY: `event` outlives this call, and every pointer below belongs to
+        // it. Each member index is below the group's member count, and an
+        // instance id is checked for null.
         unsafe {
-            let code = rd_kafka_event_error(event);
-            if code.is_error() {
-                return Err(code.into());
-            }
-            let result = rd_kafka_event_DescribeConsumerGroups_result(event);
-            if result.is_null() {
-                return Err(RDKafkaErrorCode::BadMessage);
-            }
-            let mut count = 0;
-            let groups = rd_kafka_DescribeConsumerGroups_result_groups(result, &raw mut count);
-            if count == 0 {
-                return Err(RDKafkaErrorCode::BadMessage);
-            }
-            let group = *groups;
-            let error = rd_kafka_ConsumerGroupDescription_error(group);
-            if !error.is_null() {
-                return Err(rd_kafka_error_code(error).into());
-            }
+            let group = described(event)?;
             let listed = (0..rd_kafka_ConsumerGroupDescription_member_count(group)).any(|i| {
                 let member = rd_kafka_ConsumerGroupDescription_member(group, i);
                 let id = rd_kafka_MemberDescription_group_instance_id(member);
@@ -1287,32 +1438,9 @@ pub(crate) fn ask_for_join<C: ConsumerContext + 'static>(
     instance: &str,
     timeout: Duration,
 ) -> Option<JoinQuery<C>> {
-    use rdkafka::bindings::{
-        rd_kafka_AdminOptions_destroy, rd_kafka_AdminOptions_new,
-        rd_kafka_AdminOptions_set_request_timeout, rd_kafka_DescribeConsumerGroups,
-        rd_kafka_admin_op_t::RD_KAFKA_ADMIN_OP_DESCRIBECONSUMERGROUPS,
-    };
     let group = CString::new(group).ok()?;
     let instance = CString::new(instance).ok()?;
-    let timeout = i32::try_from(timeout.as_millis()).unwrap_or(i32::MAX);
-    let reply = ReplyQueue::new(consumer);
-    let mut groups = [group.as_ptr()];
-    // SAFETY: the client, the queue and `groups` are alive for the calls, and
-    // librdkafka copies the name and the options. A null error buffer of size
-    // zero is never written. The options are destroyed once, after their use.
-    unsafe {
-        let rk = consumer.client().native_ptr();
-        let options = rd_kafka_AdminOptions_new(rk, RD_KAFKA_ADMIN_OP_DESCRIBECONSUMERGROUPS);
-        rd_kafka_AdminOptions_set_request_timeout(options, timeout, std::ptr::null_mut(), 0);
-        rd_kafka_DescribeConsumerGroups(
-            rk,
-            groups.as_mut_ptr(),
-            groups.len(),
-            options,
-            reply.queue,
-        );
-        rd_kafka_AdminOptions_destroy(options);
-    }
+    let reply = describe_group(consumer, &group, timeout);
     Some(JoinQuery { reply, instance })
 }
 
@@ -1335,7 +1463,7 @@ pub(crate) fn listed_offset(elem: &TopicPartitionListElem<'_>) -> KafkaResult<i6
 /// What the group last told a consumer about its membership.
 struct Membership {
     generation: i32,
-    has_member_id: bool,
+    member_id: Option<String>,
 }
 
 /// The membership `consumer` holds, or `None` when it has no group. The call
@@ -1344,7 +1472,7 @@ fn membership<C: ConsumerContext>(consumer: &BaseConsumer<C>) -> Option<Membersh
     // SAFETY: the client pointer is valid while `consumer` is borrowed. The
     // metadata is owned here, is checked for NULL before it is read, and is
     // destroyed before the block ends. The member id is a NUL-terminated string
-    // the metadata owns, and only its first byte is read, before the destroy.
+    // the metadata owns, and is copied before the destroy.
     unsafe {
         let metadata =
             rdkafka::bindings::rd_kafka_consumer_group_metadata(consumer.client().native_ptr());
@@ -1354,7 +1482,8 @@ fn membership<C: ConsumerContext>(consumer: &BaseConsumer<C>) -> Option<Membersh
         let member_id = rdkafka::bindings::rd_kafka_consumer_group_metadata_member_id(metadata);
         let membership = Membership {
             generation: rdkafka::bindings::rd_kafka_consumer_group_metadata_generation_id(metadata),
-            has_member_id: !member_id.is_null() && *member_id != 0,
+            member_id: (!member_id.is_null() && *member_id != 0)
+                .then(|| CStr::from_ptr(member_id).to_string_lossy().into_owned()),
         };
         rdkafka::bindings::rd_kafka_consumer_group_metadata_destroy(metadata);
         Some(membership)
@@ -1373,7 +1502,13 @@ pub(crate) fn group_generation<C: ConsumerContext>(consumer: &BaseConsumer<C>) -
 /// member gets one only when its join completes. The call blocks on the client's
 /// main thread, as `assign` does.
 pub(crate) fn has_member_id<C: ConsumerContext>(consumer: &BaseConsumer<C>) -> bool {
-    membership(consumer).is_some_and(|m| m.has_member_id)
+    member_id(consumer).is_some()
+}
+
+/// The member id the group coordinator gave `consumer`. The call blocks on the
+/// client's main thread, as `assign` does.
+pub(crate) fn member_id<C: ConsumerContext>(consumer: &BaseConsumer<C>) -> Option<String> {
+    membership(consumer)?.member_id
 }
 
 /// Log a librdkafka error event under the `librdkafka` target, with the
@@ -1581,6 +1716,69 @@ mod tests {
         let query = ask_for_join(&consumer, "g", "a", spate_test::HANG).expect("no NUL");
         assert_eq!(query.poll(Duration::ZERO), None);
         drop(query);
+        assert_eq!(Arc::strong_count(&consumer), 1);
+    }
+
+    /// A described group in `state` with `members`, each an id and the
+    /// partitions it owns.
+    fn group(
+        state: rdkafka::bindings::rd_kafka_consumer_group_state_t,
+        members: &[(&str, &[(&str, i32)])],
+    ) -> GroupRead {
+        let owned = |list: &[(&str, i32)]| list.iter().map(|(t, p)| ((*t).into(), *p)).collect();
+        GroupRead {
+            state,
+            members: members
+                .iter()
+                .map(|(id, list)| ((*id).into(), owned(list)))
+                .collect(),
+        }
+    }
+
+    /// Only a stable group says who owns its partitions.
+    #[test]
+    fn a_group_that_is_not_stable_names_no_owners() {
+        use rdkafka::bindings::rd_kafka_consumer_group_state_t::*;
+        let work: Arc<str> = Arc::from("work");
+        for state in [
+            RD_KAFKA_CONSUMER_GROUP_STATE_UNKNOWN,
+            RD_KAFKA_CONSUMER_GROUP_STATE_PREPARING_REBALANCE,
+            RD_KAFKA_CONSUMER_GROUP_STATE_COMPLETING_REBALANCE,
+            RD_KAFKA_CONSUMER_GROUP_STATE_STABLE,
+            RD_KAFKA_CONSUMER_GROUP_STATE_DEAD,
+            RD_KAFKA_CONSUMER_GROUP_STATE_EMPTY,
+        ] {
+            let owners = group(state, &[("a", &[("work", 0)])]).owners(&[&work]);
+            let stable = state == RD_KAFKA_CONSUMER_GROUP_STATE_STABLE;
+            assert_eq!(owners.is_some(), stable, "{state:?}");
+        }
+    }
+
+    /// The owners are the partitions of the topics asked about, over every
+    /// member, with the lowest member id.
+    #[test]
+    fn a_stable_group_names_the_owners_of_the_topics_asked_about() {
+        use rdkafka::bindings::rd_kafka_consumer_group_state_t::RD_KAFKA_CONSUMER_GROUP_STATE_STABLE as STABLE;
+        let [work, retry]: [Arc<str>; 2] = [Arc::from("work"), Arc::from("work-retry")];
+        let members: &[(&str, &[(&str, i32)])] = &[
+            ("c", &[("work", 1), ("other", 0)]),
+            ("a", &[]),
+            ("b", &[("work-retry", 0), ("work", 0)]),
+        ];
+        let owners = group(STABLE, members).owners(&[&work, &retry]).unwrap();
+        let partitions = vec![(work.clone(), 1), (retry, 0), (work, 0)];
+        let lowest = Some("a".to_owned());
+        assert_eq!(owners, Owners { partitions, lowest });
+    }
+
+    /// A group read that no broker answers fails once its time is up, and
+    /// gives up its reference to the consumer.
+    #[test]
+    fn an_unanswered_group_read_fails_and_releases_the_consumer() {
+        let consumer = group_consumer(&crate::testutil::refused_broker());
+        let limit = Duration::from_millis(100);
+        let failed = read_group(&consumer, "g", limit).expect_err("no broker answers");
+        assert!(matches!(failed, KafkaError::GroupListFetch(_)), "{failed}");
         assert_eq!(Arc::strong_count(&consumer), 1);
     }
 
@@ -1977,10 +2175,11 @@ mod tests {
     /// Keys a role carries that the passthrough may still set: the CA
     /// default, the `client.id` default, each role's [`Role::defaults`], and
     /// the sink's typed compression, which is a conflict rule of its own.
-    const NOT_OWNED: [&str; 4] = [
+    const NOT_OWNED: [&str; 5] = [
         "ssl.ca.location",
         "client.id",
         "fetch.queue.backoff.ms",
+        "metadata.max.age.ms",
         "compression.codec",
     ];
 

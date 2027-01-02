@@ -72,7 +72,7 @@ pub(super) fn core(cap: u32) -> Core {
 }
 
 /// [`core`] with the feed's timed reads on `clock`.
-fn core_on(cap: u32, clock: Arc<TestClock>) -> Core {
+pub(super) fn core_on(cap: u32, clock: Arc<TestClock>) -> Core {
     let section: FeedSection = serde_yaml::from_str(&format!(
         "attempt_cap: {cap}\nkafka:\n  group_id: workers\n  topic: units\n  \
          retry_topic: units-retry\n  dead_letter_topic: units-dead\n  \

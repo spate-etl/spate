@@ -103,9 +103,13 @@ as v26.1.20 after v26.2.6, sorts below the pin and is not proposed.
 ## The three-node cluster
 
 `spate_test_support::KafkaCluster` starts three nodes of the selected broker on
-a Docker network the caller names, with node ids 1 to 3. Spate's
-`e2e_leader_move` and spate-kafka's `feed_leader_move`, on the primary lane
-only, and two tests of spate-kafka's `kafka_broker` suite run on it.
+a Docker network the caller names, with node ids 1 to 3. These suites run on it:
+
+- Spate's `e2e_leader_move` and spate-kafka's `feed_leader_move`, on the primary
+  lane only.
+- spate-kafka's `feed_group_repair`, and two tests of its `kafka_broker` suite,
+  on every lane.
+
 Each node is a `KafkaBroker` with a cluster arm per broker:
 
 - Apache Kafka runs three KRaft nodes, each a broker and a controller. Its

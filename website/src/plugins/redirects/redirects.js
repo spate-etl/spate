@@ -54,7 +54,7 @@ const moved = [
   {from: '/docs/developer/per-record-path', to: '/docs/developer/performance'},
   {from: '/docs/developer/code-style', to: '/docs/developer/code-and-comments'},
   {from: '/docs/developer/reading-a-review', to: '/docs/developer/before-review'},
-  // A system has a page once the benchmark has measured it.
+  // The benchmark removed both systems before it measured them.
   {from: '/benchmarks/systems/iggy', to: '/benchmarks'},
   {from: '/benchmarks/systems/redpanda-connect', to: '/benchmarks'},
   // One record replaced these six before a release held them (ADR-0134).

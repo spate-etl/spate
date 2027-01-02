@@ -5,7 +5,7 @@ import type {Attempt, Env, Row} from '../Results/data.ts';
 import {displayedGroup} from './select.ts';
 import {entrant, row} from './testRows.ts';
 
-const entrants = [entrant('alpha', 'self'), entrant('beta'), entrant('gamma', 'other', {status: 'planned'})];
+const entrants = [entrant('alpha', 'self'), entrant('beta'), entrant('gamma', 'other', {status: 'historical'})];
 const hosts: Env[] = [{id: 'host', class: 'authoritative'}, {id: 'laptop', class: 'indicative'}];
 const ran = (id: string, group: string, ts_ms: number, over: Partial<Row> = {}) => row(id, {}, {group, ts_ms, ...over});
 const failed = (id: string, group: string, ts_ms: number) => ({...ran(id, group, ts_ms), status: 'failed'}) as unknown as Attempt;
@@ -24,7 +24,7 @@ test('a newer run of some systems does not replace an older run of all of them',
 });
 
 test('the newest run wins among those that tried every active system', () => {
-  // The planned system has no result in either, so it cannot be what makes a run complete.
+  // The historical system has no result in either, so it cannot be what makes a run complete.
   assert.equal(shown([...old, ran('alpha', 'new', 8), ran('beta', 'new', 9)]), 'new');
 });
 

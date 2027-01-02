@@ -108,8 +108,9 @@ fn a_check_repairs_a_gap_and_follows_the_coordinator() {
         let mut since = Stopwatch::start(&SystemClock);
         clock.advance(CHECK);
         wait_until(HANG, what, || {
-            // The client forgets the coordinator in real time, so the checks
-            // stay as far apart as a feed on the system clock keeps them.
+            // Elapsed time is the property: the client forgets the coordinator
+            // after `metadata.max.age.ms` without a read, so the checks stay
+            // as far apart as a feed on the system clock keeps them.
             if since.elapsed(&SystemClock) >= SHORTEST_WAIT && !done() {
                 clock.advance(CHECK);
                 since = Stopwatch::start(&SystemClock);
@@ -125,6 +126,8 @@ fn a_check_repairs_a_gap_and_follows_the_coordinator() {
     });
     let settled = Stopwatch::start(&SystemClock);
     move_coordinators(&cluster, 2);
+    // Elapsed time is the property: `metadata.max.age.ms` runs out between two
+    // checks, and the next one looks the coordinator up again.
     wait_until(HANG, "the shortest wait between two checks", || {
         settled.elapsed(&SystemClock) >= SHORTEST_WAIT
     });

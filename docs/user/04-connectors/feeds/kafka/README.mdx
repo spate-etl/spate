@@ -79,6 +79,10 @@ The feed has several clients. Each one sends a `client.id` that starts with
 `spate-feed-`. If you set `client.id`, all of them send your value, and a broker
 quota on that value covers all of them.
 
+Do not set `metadata.max.age.ms` above `4000`. With a longer value, the feed can
+miss partitions without an owner after the coordinator of the group moves to
+another broker.
+
 ## Topics
 
 Create the four topics before the first worker starts:

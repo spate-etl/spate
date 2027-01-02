@@ -525,23 +525,30 @@ impl Follower {
             &self.consumer,
             "the attempt follower's poll",
             error,
+            &[],
         );
     }
 }
 
 /// Latch `core` on a Fatal poll `error` from `consumer`, an assign-only
-/// reader the feed runs beside its group member, and log any other. `poll`
-/// names the call, as in "the attempt follower's poll".
+/// reader the feed runs beside its group member, and log any other. An unknown
+/// topic goes to [`Core::unknown_topic`] with `read`, and librdkafka goes on
+/// reading the topic once it is listed. `poll` names the call, as in "the
+/// attempt follower's poll".
 pub(crate) fn poll_failed(
     core: &Core,
     consumer: &BaseConsumer<SourceContext>,
     poll: &str,
     error: &KafkaError,
+    read: &[&Arc<str>],
 ) {
     let code = error.rdkafka_error_code();
     let text = code.and_then(|code| consumer.context().take_error(code));
-    let (class, failed) = crate::error::poll_feed_error(poll, error, true, text.as_deref());
-    if class == ErrorClass::Fatal {
+    let unknown = super::unknown_topic(error);
+    let (class, failed) = crate::error::poll_feed_error(poll, error, !unknown, text.as_deref());
+    if unknown {
+        core.unknown_topic(failed, read);
+    } else if class == ErrorClass::Fatal {
         core.latch_error(failed);
     } else {
         tracing::warn!(
@@ -843,15 +850,17 @@ mod tests {
         );
     }
 
-    /// Pins that `UnknownTopicOrPartition` from a poll latches the feed.
+    /// Pins that `UnknownTopicOrPartition` from a poll is reported and does not
+    /// stop the feed: a broker answers it for a topic it has not learned of.
     #[test]
-    fn an_unknown_attempt_topic_latches_the_feed() {
+    fn an_unknown_attempt_topic_is_reported() {
         use rdkafka::error::RDKafkaErrorCode as C;
         let Ok(follower) = follower(&config()) else {
             panic!("the follower is refused");
         };
         follower.on_error(&KafkaError::MessageConsumption(C::UnknownTopicOrPartition));
-        assert!(follower.core.latched());
+        assert!(!follower.core.latched());
+        assert!(follower.core.lock().missing.is_some());
     }
 
     /// Pins that a TLS rejection reported through the error callback
@@ -894,6 +903,7 @@ mod tests {
         use crate::testutil::raw::{Raw as _, raw_config};
         use crate::testutil::wire::{self, Marker};
         use rdkafka::producer::{BaseProducer, BaseRecord, Producer};
+        use rdkafka::types::RDKafkaRespErr;
         use spate_core::clock::SyncClock;
         use spate_core::config::FeedSection;
         use spate_test::{HANG, wait_until};
@@ -1043,6 +1053,43 @@ mod tests {
             rig.caught_up(&ledger);
             assert_eq!(lock(&ledger).read_to(0), Some(2));
             drop(running);
+        }
+
+        /// Pins that the follower reads on once an attempt topic librdkafka
+        /// marked missing is listed again, from where it had read to.
+        #[test]
+        fn a_topic_listed_again_is_read_on() {
+            let mut rig = rig();
+            for (key, millis) in [
+                ("topic.metadata.propagation.max.ms", "1000"),
+                ("topic.metadata.refresh.interval.ms", "100"),
+            ] {
+                rig.config.rdkafka.insert(key.to_owned(), millis.to_owned());
+            }
+            let a = &b"units/0/0"[..];
+            rig.write(a, Some(&encode(1)));
+            let (running, ledger) = Running::start(&rig);
+            rig.caught_up(&ledger);
+
+            rig.cluster
+                .topic_error(
+                    ATTEMPTS,
+                    RDKafkaRespErr::RD_KAFKA_RESP_ERR_UNKNOWN_TOPIC_OR_PART,
+                )
+                .unwrap();
+            wait_until(HANG, "the follower is told its topic is unknown", || {
+                running.core.lock().missing.is_some()
+            });
+            rig.cluster
+                .topic_error(ATTEMPTS, RDKafkaRespErr::RD_KAFKA_RESP_ERR_NO_ERROR)
+                .unwrap();
+
+            rig.write(a, Some(&encode(2)));
+            rig.caught_up(&ledger);
+            assert_eq!(lock(&ledger).count(a), 2);
+            let core = Arc::clone(&running.core);
+            drop(running);
+            assert!(!core.latched(), "{:?}", core.lock().signal.latched());
         }
 
         /// Pins that a Fatal error the follower's poll returns stops the

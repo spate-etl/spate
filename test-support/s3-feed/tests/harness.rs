@@ -11,7 +11,7 @@ use object_store::{
 use spate_core::clock::tokio::{Clock as _, TestClock};
 use spate_core::config::{FeedSection, PipelineConfig};
 use spate_core::feed::memory::MemoryFeed;
-use spate_core::feed::{Depth, DepthOf, Feed, FeedErrorKind, Unit, wake_channel};
+use spate_core::feed::{Depth, DepthOf, Feed, FeedError, FeedErrorKind, Unit, wake_channel};
 use spate_core::pipeline::{ExitReport, ExitState};
 use spate_json::JsonFormat;
 use spate_object_store::SplitDescriptor;
@@ -602,4 +602,39 @@ fn a_step_passes_an_end_check_restarted_during_its_marker_read() {
     assert_eq!(worker.recording.read_depth_calls(), 3);
     assert_eq!(clock.now() - from, 2 * STEP, "one step, and one delivery's");
     assert_eq!(worker.stop(), ExitState::Completed);
+}
+
+/// Pins that a step reaches the end of a job after reads of the dead-letter
+/// depth that failed. The end check reads that depth again one step later, and
+/// reads the feed no more, so the wait has no other sign to move the clock on.
+#[test]
+fn a_step_passes_dead_letter_reads_that_failed() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = data_dir(&dir);
+    let jobs = dir.path().join("jobs");
+    let section = format!("{SCRIPTED}  location: \"file://{}/\"\n", jobs.display());
+    list_once(&data, &section);
+
+    let (feed, script) = scripted_feed();
+    let failed = || FeedError::new(FeedErrorKind::Retryable, "not yet");
+    // More than one in a row: a step's own move of the clock passes one.
+    for _ in 0..4 {
+        script.answer_depth(DepthOf::DeadLetters, Err(failed()));
+    }
+    let clock = TestClock::frozen();
+    let worker = {
+        let clock = Arc::clone(&clock);
+        launch_customized(
+            move |_, _| Ok(feed),
+            &file_source(&data, ""),
+            &section,
+            |_| {},
+            move |source| source.with_io_clock(clock),
+            CHECKPOINT,
+            None,
+        )
+    };
+    let report = (0..100).find_map(|_| worker.step_to_read(&clock));
+    assert_eq!(report.expect("the job ends").state, ExitState::Completed);
+    assert_eq!(script.read_depth_calls(DepthOf::DeadLetters), 5);
 }

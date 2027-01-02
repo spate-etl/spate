@@ -73,6 +73,9 @@ struct Partition {
     /// The committed offset this assignment started reading at, where the
     /// group had one.
     started_at: Option<i64>,
+    /// Whether the group's commit could not be read, so where this
+    /// assignment starts is not known.
+    start_unread: bool,
     /// The first offset delivered under this assignment.
     first: Option<i64>,
     /// Whether [`Tracker::skipped_below`] has answered for this assignment.
@@ -151,6 +154,7 @@ impl Tracker {
                     next: None,
                     taken: None,
                     started_at,
+                    start_unread: false,
                     first: None,
                     skip_checked: false,
                     first_checked: false,
@@ -158,6 +162,23 @@ impl Tracker {
                 },
             );
         }
+    }
+
+    /// Note that the commit `tp`'s assignment starts at could not be read.
+    pub(crate) fn start_unread(&mut self, tp: &Tp) {
+        if let Some(partition) = self.partitions.get_mut(tp) {
+            partition.start_unread = true;
+        }
+    }
+
+    /// Whether the next read of any owned partition of `topics` can start
+    /// past the first record of its log: the group had a commit, or may have
+    /// had one, or an offset was read.
+    pub(crate) fn past_the_start(&self, topics: &[&Arc<str>]) -> bool {
+        self.partitions.iter().any(|(tp, p)| {
+            topics.contains(&&tp.topic)
+                && (p.started_at.is_some() || p.start_unread || p.next.is_some())
+        })
     }
 
     /// Give up `tps`, and return the commit point of each that has one, for
@@ -1012,6 +1033,35 @@ mod tests {
         assert!(t.held.contains_key(&old.0));
         assert!(t.held(old).is_none());
         assert!(!t.held.contains_key(&old.0));
+    }
+
+    /// Pins when a topic counts as read: with a commit to start at, with one
+    /// that could not be read, after a delivery and after a retired marker. A
+    /// fresh partition, and one of another topic, do not count.
+    #[test]
+    fn a_topic_is_past_its_start_once_it_has_a_commit_or_a_read() {
+        let topic = Arc::clone(&tp(0).topic);
+        let other: Arc<str> = Arc::from("other");
+        type Change = fn(&mut Tracker);
+        let cases: [(Option<i64>, Change, bool); 5] = [
+            (None, |_| {}, false),
+            (Some(0), |_| {}, true),
+            (None, |t| t.start_unread(&tp(0)), true),
+            (None, |t| assert!(t.deliver(&tp(0), 0).is_some()), true),
+            (
+                None,
+                |t| assert!(t.retire_to(&tp(0), Offset::Offset(1), -1).is_some()),
+                true,
+            ),
+        ];
+        for (i, (start, change, past)) in cases.into_iter().enumerate() {
+            let mut t = Tracker::new();
+            t.assign_from([(tp(0), start, -1)]);
+            change(&mut t);
+            assert_eq!(t.past_the_start(&[&topic]), past, "case {i}");
+            assert!(!t.past_the_start(&[&other]), "case {i}");
+            assert!(!t.past_the_start(&[]), "case {i}");
+        }
     }
 }
 

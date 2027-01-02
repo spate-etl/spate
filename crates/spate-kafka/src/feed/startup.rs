@@ -47,11 +47,12 @@ pub(crate) const CONNECT_BOUND: Duration = Duration::from_secs(30);
 /// [`next_slice`].
 const SLICE: Duration = Duration::from_millis(100);
 
-/// How long the checks wait in all for the brokers to learn of the feed's
-/// topics.
+/// How long the feed gives the brokers to learn of its topics: the checks in
+/// all, and a running feed after a broker first answers that it does not know
+/// one.
 // About 20 times the longest lag seen on a three-node cluster. It stays well
 // under `CONNECT_BOUND`, so the refusal of a missing topic comes first.
-const TOPIC_WAIT: Duration = Duration::from_secs(5);
+pub(crate) const TOPIC_WAIT: Duration = Duration::from_secs(5);
 
 /// The configuration entry naming a topic's cleanup policies.
 const CLEANUP_POLICY: &str = "cleanup.policy";

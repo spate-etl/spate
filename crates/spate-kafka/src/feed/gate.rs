@@ -1038,13 +1038,18 @@ impl Gate {
     }
 
     /// The read of `partition` that failed with `error`. `Err`, latching
-    /// the feed, on a Fatal error.
+    /// the feed, on a Fatal error. An unknown topic is a failed read, and is
+    /// left for the depth thread to ask the cluster about.
     fn failed(&self, partition: i32, error: &KafkaError) -> Result<Read, Halt> {
-        if crate::error::classify_kafka_error(error, true) == ErrorClass::Fatal {
-            let reason = reading(&self.core.topics.attempt, &[partition]);
-            self.core.latch_error(
-                FeedError::new(FeedErrorKind::Fatal, reason).with_source(error.clone()),
-            );
+        let failed = |kind| {
+            FeedError::new(kind, reading(&self.core.topics.attempt, &[partition]))
+                .with_source(error.clone())
+        };
+        if super::unknown_topic(error) {
+            self.core
+                .unknown_topic(failed(FeedErrorKind::Retryable), &[]);
+        } else if crate::error::classify_kafka_error(error, true) == ErrorClass::Fatal {
+            self.core.latch_error(failed(FeedErrorKind::Fatal));
             return Err(Halt::Ended);
         }
         Ok(Read::Failed(error.to_string()))
@@ -1424,8 +1429,9 @@ mod tests {
     }
 
     /// Pins how a failed watermark read ends a pass: a refusal retrying
-    /// cannot fix stops the feed, naming the read, and a timeout leaves the
-    /// feed running for the next pass.
+    /// cannot fix stops the feed, naming the read, and a timeout or an unknown
+    /// topic leaves the feed running for the next pass. Only the unknown topic
+    /// is reported.
     #[test]
     fn only_a_refused_watermark_read_stops_the_feed() {
         let section: spate_core::config::FeedSection = serde_yaml::from_str(
@@ -1453,6 +1459,12 @@ mod tests {
         let read = gate.failed(0, &KafkaError::MetadataFetch(C::OperationTimedOut));
         assert!(matches!(read, Ok(Read::Failed(_))));
         assert!(!core.latched());
+        assert!(core.lock().missing.is_none());
+
+        let read = gate.failed(0, &KafkaError::MetadataFetch(C::UnknownTopicOrPartition));
+        assert!(matches!(read, Ok(Read::Failed(_))));
+        assert!(!core.latched());
+        assert!(core.lock().missing.is_some());
 
         let read = gate.failed(1, &KafkaError::MetadataFetch(C::TopicAuthorizationFailed));
         assert!(matches!(read, Err(Halt::Ended)));

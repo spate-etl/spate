@@ -7,8 +7,9 @@
 //! the attempt topic into memory. The gate thread records each delivered
 //! unit's attempt before the unit reaches the reader. The refetch thread
 //! reads back the units the gate parked. The depth thread
-//! answers a bounded job's end check and the runtime's dead-letter reads, and
-//! checks that the group gave every partition an owner.
+//! answers a bounded job's end check and the runtime's dead-letter reads,
+//! asks the cluster again about a topic one broker did not know, and checks
+//! that the group gave every partition an owner.
 //! One producer writes publishes, attempt records and their tombstones, the
 //! gate's fences, retries and dead letters. The [`Feed`] methods lock the
 //! shared state, change it, and hand any write to the producer, so none of
@@ -88,6 +89,7 @@ use inflight::{Tp, Tracker};
 use park::{PARKED_CAPACITY, Parked};
 use producer::FeedProducerHooks;
 use rdkafka::consumer::{BaseConsumer, Consumer};
+use rdkafka::error::{KafkaError, RDKafkaErrorCode};
 use rdkafka::statistics::Statistics;
 use spate_core::clock::SyncClock;
 use spate_core::error::ConnectError;
@@ -206,6 +208,9 @@ pub(crate) struct State {
     /// Whether the group gave every partition an owner, as the depth thread
     /// last found, and the repair it asks the consumer thread for.
     pub(crate) coverage: Coverage,
+    /// When a reader was first told that the work, retry or attempt topic is
+    /// unknown, until the depth thread has asked the cluster again.
+    pub(crate) missing: Option<Instant>,
     /// How many step waits on `gate_wake` the gate has begun, counted under
     /// this lock just before each.
     #[cfg(test)]
@@ -214,6 +219,14 @@ pub(crate) struct State {
     /// [`step_waits`](Self::step_waits).
     #[cfg(test)]
     pub(crate) step_left: Option<Duration>,
+}
+
+/// Whether `error` is a broker's answer that it does not know a topic. A broker
+/// that has not caught up gives it for a topic that exists, as it does for one
+/// that was deleted.
+pub(crate) fn unknown_topic(error: &KafkaError) -> bool {
+    !matches!(error, KafkaError::MessageConsumptionFatal(_))
+        && error.rdkafka_error_code() == Some(RDKafkaErrorCode::UnknownTopicOrPartition)
 }
 
 /// A close the consumer thread has not settled yet.
@@ -490,6 +503,46 @@ impl Core {
         if !st.stopping && !self.stopped() {
             self.latch_in(st, error);
         }
+    }
+
+    /// Take a reader's answer that the work, retry or attempt topic is
+    /// unknown. `read` names the work and retry topics it can be about.
+    ///
+    /// If the feed has read one of those, or started at a commit, latch the
+    /// feed. The topic can have been deleted, and one created in its place is
+    /// then read from the old offset: the units below it are never read, and
+    /// a commit passes them (INV-1). Otherwise every read starts at the first
+    /// record, and [`suspect_missing`](Self::suspect_missing) leaves the
+    /// depth thread to ask again. An attempt topic created again loses counts
+    /// and no unit.
+    pub(crate) fn unknown_topic(&self, failed: FeedError, read: &[&Arc<str>]) {
+        if self.lock().tracker.past_the_start(read) {
+            self.latch_error(failed);
+        } else {
+            self.suspect_missing(&failed);
+        }
+    }
+
+    /// Note that a broker did not know the work, retry or attempt topic, as
+    /// `failed` says, for the depth thread to ask the cluster about once
+    /// [`TOPIC_WAIT`](startup::TOPIC_WAIT) has passed. Logs the first report
+    /// until then, because librdkafka repeats a refused offset lookup about
+    /// every 100 ms.
+    fn suspect_missing(&self, failed: &FeedError) {
+        let now = self.clock.now();
+        {
+            let mut st = self.lock();
+            if st.missing.is_some() || st.signal.latched().is_some() {
+                return;
+            }
+            st.missing = Some(now);
+        }
+        tracing::warn!(
+            error = %spate_core::error::chain(failed),
+            wait = ?startup::TOPIC_WAIT,
+            "a broker does not know one of the feed's topics; the feed asks again after the wait \
+             and stops if the topic is still unknown"
+        );
     }
 
     fn latch_in(&self, mut st: MutexGuard<'_, State>, error: FeedError) -> FeedError {

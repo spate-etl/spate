@@ -6,7 +6,7 @@ const REFETCH_STEP: Duration = Duration::from_millis(100);
 
 /// The refetch thread of `core`, not started, with each of `offsets` of
 /// work partition 0 parked and due under a receipt of its own.
-fn refetching(config: &Trusted, core: &Arc<Core>, offsets: &[i64]) -> Refetch {
+pub(super) fn refetching(config: &Trusted, core: &Arc<Core>, offsets: &[i64]) -> Refetch {
     let mut st = core.lock();
     for &offset in offsets {
         let receipt = st.tracker.deliver(&tp(0), offset).unwrap();

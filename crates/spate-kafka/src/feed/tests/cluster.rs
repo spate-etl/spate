@@ -43,6 +43,7 @@ mod gate;
 mod held_commits;
 mod leaders;
 mod metrics;
+mod missing_topic;
 mod parking;
 mod publisher;
 mod refetch;

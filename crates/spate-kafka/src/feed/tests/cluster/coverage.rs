@@ -115,7 +115,7 @@ fn a_feed_not_assigned_its_retry_topic_recovers() {
 /// A driver that owns both partitions, and its clock.
 fn steady(cluster: &MockKafka) -> (Arc<Core>, Driver, Arc<TestClock>) {
     let clock = TestClock::frozen();
-    let (_config, core, _producer, mut d) = short_parts(&cluster, SyncClock::new(clock.clone()));
+    let (_config, core, _producer, mut d) = short_parts(cluster, SyncClock::new(clock.clone()));
     drive(&mut d, "both partitions owned", |d| owns(d) == 2);
     d.waits.lock().unwrap().clear();
     (core, d, clock)

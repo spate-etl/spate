@@ -391,7 +391,11 @@ Each worker reads the whole attempt topic before its first unit.
 `spate_kafka_feed_group_rebalances_total` increases often.
 
 1. Find the workers that restart.
-2. If the workers do not restart, increase `session.timeout.ms`.
+2. If the log has `the group left partitions of the Kafka feed without an
+   owner`, a worker left the group and joined it again to repair this. Make sure
+   that every broker lists the work and retry topics.
+3. If the workers do not restart and the log does not have this line, increase
+   `session.timeout.ms`.
 
 ## Metrics
 
@@ -437,6 +441,7 @@ Set an alert for each of these conditions:
 | `certificate verify failed` | The client does not trust the broker certificate, or the certificate is not valid. | Examine the name and the expiry date of the certificate. For a private CA, set `tls.root_ca`. |
 | `No provider for SASL mechanism GSSAPI` | `sasl.mechanism` is not set. | Set it to `PLAIN`, `SCRAM-SHA-256` or `SCRAM-SHA-512`. |
 | `which does not lead it` | The client continued to use the old broker after the partition moved. | Restart the process. If the brokers send reads to followers, set `misplaced_partition_timeout: 0s`. |
+| `the group left partitions without an owner 5 times in a row` | The group assigned some partitions to no worker, and five repairs did not help. A broker that does not list the work or retry topic can cause this. | Make sure that every broker lists both topics. Then restart the workers. |
 | `the attempt record at offset … cannot be read` | Another program or a newer version of Spate wrote to the attempt topic. | Upgrade all workers to the same version, and stop the other program. |
 | The feed stops at a damaged message | `check.crcs` is on, or the client cannot read the batch. | See [Troubleshooting](../../sources/kafka/README.mdx#troubleshooting) for the Kafka source. |
 | `bounded feed job stalled:` | The dead-letter topic is not empty. | Correct the cause, then start a new job with [new topics](#topics-for-more-than-one-job). |

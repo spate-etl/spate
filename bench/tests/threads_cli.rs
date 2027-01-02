@@ -8,8 +8,8 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
-/// The target prints one reading per run. `FAKE_FOREIGN` sets the foreign
-/// growths at 16 threads, out of 1000. With `FAKE_SHORT_FIRST` set, the
+/// The target prints one reading per run. `FAKE_FOREIGN` sets the
+/// foreign large frees at 16 threads, out of 1000. With `FAKE_SHORT_FIRST` set, the
 /// target's first run in the directory delivers 999 rows of 1000; the driver
 /// makes that run the warm-up.
 const TARGET: &str = r#"
@@ -28,7 +28,7 @@ fn main() {
     let short = first && std::env::var_os("FAKE_SHORT_FIRST").is_some();
     let rows = if short { 999 } else { 1000 };
     println!("warming up");
-    println!("spate-threads\t{threads}\t{rows}\t1000\t1000000\t1000\t1000\t{foreign}\t1\t0");
+    println!("spate-threads\t{threads}\t{rows}\t1000\t1000000\t1000\t1000\t2\t1000\t{foreign}");
 }
 "#;
 

@@ -232,7 +232,7 @@ export function Failures(): React.JSX.Element {
   );
 }
 
-/** The headline configuration of each system in the benchmark's largest group. Without one of Spate's there is no section. */
+/** The default setup of each system in the results that the benchmarks page shows. Without one of Spate's there is no section. */
 export function Speed({rows, attempts, entrants, environments, basePath}: Field): React.JSX.Element | null {
   const lanes = headlineLanes(rows, entrants);
   const ours = vendorLane(lanes, entrants);

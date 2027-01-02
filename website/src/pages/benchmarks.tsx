@@ -6,7 +6,7 @@ import {PRIMARY, type Entrant, type Env, type Row} from '../components/Results/d
 import SiteLayout from '../components/SiteLayout';
 import Bars from '../components/benchmarks/Bars';
 import Calculator from '../components/benchmarks/Calculator';
-import {capital, explanation, inWords, pageClaims, rate, run} from '../components/benchmarks/claims';
+import {capital, explanation, gibibytes, gigabytes, pageClaims, rate, testFacts} from '../components/benchmarks/claims';
 import CpuStack from '../components/benchmarks/CpuStack';
 import {useField, type Field} from '../components/benchmarks/field';
 import {headlineLanes, vendorLane} from '../components/benchmarks/headline';
@@ -16,9 +16,6 @@ import Band from '../components/home/Band';
 
 const DESCRIPTION =
   'A reproducible comparison of streaming ETL systems on one pipeline, Kafka to Avro to ClickHouse, each on the same hardware under the same delivery guarantee.';
-
-/** `96g` as `96 GiB`. */
-const gibibytes = (limit: string | undefined) => limit?.replace(/g$/i, ' GiB');
 
 function PerCore({lanes, entrants, ours, title, speed, memory, notes}: {
   lanes: Row[];
@@ -45,7 +42,7 @@ function PerCore({lanes, entrants, ours, title, speed, memory, notes}: {
             <h3>{speed}</h3>
             <p>Rows written a second. Higher is better.</p>
             <Bars lanes={lanes} entrants={entrants} of={(r) => r.metrics.rows_per_s?.value} format={rate} compact />
-            <p>This is the whole system at full speed, inside the same {envelope?.cpus}-core limit.</p>
+            <p>This is the whole system at full speed. Each one had {envelope?.cpus} cores to move the data.</p>
           </div>
         )}
         {memory && (
@@ -56,11 +53,11 @@ function PerCore({lanes, entrants, ours, title, speed, memory, notes}: {
               lanes={lanes}
               entrants={entrants}
               of={(r) => r.metrics.peak_anon_bytes?.value}
-              format={(v) => (v / 1e9).toFixed(1)}
+              format={gigabytes}
               compact
             />
             <p>
-              Each system could use {gibibytes(envelope?.memory)}. This is what it used, and it might run with less.{' '}
+              Each system could use {gibibytes(envelope?.memory)} to move the data. This is what it used, and it might run with less.{' '}
               {why('peak_anon_bytes').join(' ')}
             </p>
           </div>
@@ -86,14 +83,7 @@ function Rules({lanes, entrants, env, eventsPerMessage, basePath, repoUrl}: Omit
   const tested = entrants.filter((e) => lanes.some((r) => r.entrant === e.entrant.id));
   const envelope = tested[0]?.envelope;
   const broker = env?.infra?.broker;
-  const wrote = lanes.map(run).find((x) => x !== undefined);
-  const messages = lanes[0]?.messages;
-  const save = Math.max(...tested.map((e) => e.guarantees?.interval_ms ?? 0)) / 1000;
-  const runs = Math.min(...lanes.map((r) => r.reps_counted));
-  const duplicates = lanes.some((r) => r.metrics.duplicate_rows?.value);
-  const reviewed = tested
-    .filter((e) => e.entrant.vendor !== 'self' && e.maintainer?.reviewed_upstream)
-    .map((e) => e.display?.short ?? e.entrant.name);
+  const facts = testFacts(lanes, entrants, eventsPerMessage);
   return (
     <Band
       id="rules"
@@ -103,7 +93,8 @@ function Rules({lanes, entrants, env, eventsPerMessage, basePath, repoUrl}: Omit
         <>
           <p>
             Each one had {envelope?.cpus} cores and {gibibytes(envelope?.memory)} to move the data. Kafka’s protocol was served by{' '}
-            {capital(broker?.kind ?? 'the broker')} on {broker?.cpus} cores, and ClickHouse had {env?.infra?.clickhouse?.cpus}.
+            {capital(broker?.kind ?? 'the broker')} on {broker?.cpus} cores, and ClickHouse had {env?.infra?.clickhouse?.cpus}.{' '}
+            {facts.extra.join(' ')}
           </p>
           <p>
             <Link to={`${basePath}contract/rules`}>Read the full rules</Link>
@@ -111,30 +102,20 @@ function Rules({lanes, entrants, env, eventsPerMessage, basePath, repoUrl}: Omit
         </>
       }>
       <ul className="bench-facts bench-facts--three">
-        {wrote && messages && eventsPerMessage && (
-          <Fact title="The same work">
-            Read {messages / 1e6} million Avro messages, split each one into {eventsPerMessage} events, filter them, and write{' '}
-            {(wrote.rows / 1e9).toFixed(2)} billion rows.
-          </Fact>
-        )}
-        {tested.every((e) => e.guarantees?.delivery === 'at-least-once') && (
-          <Fact title="The same guarantee">
-            Every system delivers at least once and saves its progress at least every {inWords(save)} seconds.
-          </Fact>
-        )}
+        {facts.work && <Fact title="The same work">{facts.work}</Fact>}
+        {facts.guarantee && <Fact title="The same guarantee">{facts.guarantee}</Fact>}
         <Fact title="Measured from outside">
           ClickHouse counts the rows. A separate container reads CPU and memory. No system reports its own result.
         </Fact>
         <Fact title="Checked for lost rows">
-          A run counts only if no row is lost and the checksum matches. A check on a sample{' '}
-          {duplicates ? 'found some duplicates, which at-least-once delivery allows.' : 'found no duplicates.'}
+          A run counts only if no row is lost and the checksum matches. {facts.duplicates}
         </Fact>
-        <Fact title={`${capital(inWords(runs))} runs each`}>
+        <Fact title={facts.runs}>
           The systems take turns, and each figure is the median of a system’s runs.
         </Fact>
         <Fact title="Run by Spate’s author">
           Every setup is public.{' '}
-          {reviewed.length ? `Reviewed by the projects themselves: ${reviewed.join(', ')}.` : 'No other project has reviewed its setup yet.'}{' '}
+          {facts.reviewed}{' '}
           <Link to={`${repoUrl}/blob/main/CONTRIBUTING.md`}>Suggest a better one</Link>
         </Fact>
       </ul>

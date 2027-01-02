@@ -1,10 +1,8 @@
 import Link from '@docusaurus/Link';
 import React from 'react';
 
-import {armLabel, isRanked, laneRank, limitedBy, unrankedBecause, variantOf, type Entrant, type Row} from '../Results/data';
-import {coreMinutes, nameOf, rate} from './claims';
-
-const gigabytes = (v: number) => (v / 1e9).toFixed(1);
+import {armLabel, isRanked, laneRank, limitedBy, unrankedBecause, variantOf, wireFormat, type Entrant, type Row} from '../Results/data';
+import {coreMinutes, gigabytes, nameOf, rate} from './claims';
 
 const COLUMNS: {title: string; metric: string; format: (v: number) => string}[] = [
   {title: 'Rows a second per core', metric: 'rows_per_s_per_core', format: rate},
@@ -45,6 +43,7 @@ export default function ResultsTable({rows, entrants, basePath}: {rows: Row[]; e
                     {armLabel(e, variantOf(e, r.variant_id), r.variant_id)}
                     {!isRanked(r) && `, not ranked: ${unrankedBecause(r)}`}
                   </span>
+                  <span>Insert format: {wireFormat(r.wire_format)}</span>
                 </th>
                 {COLUMNS.map(({metric, format}) => (
                   <td key={metric}>{r.metrics[metric] ? format(r.metrics[metric].value) : 'Not measured'}</td>

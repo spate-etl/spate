@@ -583,9 +583,8 @@ module.exports = function benchData(context, options = {}) {
             dataset_version: any.dataset_version,
           };
         })
-        // Ordered by key so an unchanged tree builds to an identical list — the
-        // page re-sorts by richness before rendering, so this order only has to
-        // be deterministic, not meaningful.
+        // Ordered by key so an unchanged tree builds to an identical list. The
+        // page picks its own group, so the order has no other meaning.
         .sort((a, b) => a.key.localeCompare(b.key));
 
       // Build determinism: derived from the newest record rather than the wall

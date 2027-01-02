@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 
 import type {Attempt, Entrant, Metric, Row} from '../Results/data.ts';
-import {durationInWords, fractionInWords, measuredOn, MEASURES, pageClaims, standing, timesInWords} from './claims.ts';
+import {durationInWords, fractionInWords, measuredOn, MEASURES, pageClaims, standing, testFacts, timesInWords} from './claims.ts';
 import {entrant, metric, row} from './testRows.ts';
 
 const more = MEASURES.speed;
@@ -168,6 +168,42 @@ test('a default setup that produced no figure is named', () => {
   assert.deepEqual(c.failed, ['Gamma produced no valid result in this run.']);
   // Gamma has no lane here either, but only its other setup failed.
   assert.deepEqual(claimsOf([ahead, beta], [failed('Gamma', 'fast')]).failed, []);
+});
+
+test('the facts about the test come from the descriptors and the records', () => {
+  const told = (id: string, over: Partial<Entrant> = {}): Entrant => ({
+    ...entrant(id), guarantees: {delivery: 'at-least-once', interval_ms: 2000}, ...over,
+  });
+  const sampled = (r: Row, hi: number) => ({...r, messages: 2e6, metrics: {...r.metrics, duplicate_rows: metric(0, 0, hi)}});
+  const split = told('Beta', {
+    guarantees: {delivery: 'at-least-once', interval_ms: 5000},
+    envelope: {cpus: '4', memory: '8g', container: [{role: 'data-plane', cpus: '4'}, {role: 'control-plane', cpus: '1', memory: '2g'}]},
+  });
+  const lanes = [sampled(ahead, 0), sampled(beta, 0)];
+  assert.deepEqual(testFacts(lanes, [told('Alpha'), split, told('Gamma', {guarantees: {delivery: 'at-most-once'}})], 50), {
+    work: 'Read 2 million Avro messages, split each one into 50 events, filter them, and write 3.00 billion rows.',
+    guarantee: 'Every system delivers at least once and saves its progress at least every five seconds.',
+    duplicates: 'A check on a sample found no duplicates.',
+    runs: 'Three runs each',
+    reviewed: 'No other project has reviewed its setup yet.',
+    extra: ['Beta also had 1 core and 2 GiB for the process that coordinates it.'],
+  });
+  // The median of these runs is still zero.
+  assert.equal(
+    testFacts([lanes[0], sampled(beta, 5000)], [told('Alpha'), split], 50).duplicates,
+    'A check on a sample found some duplicates, which at-least-once delivery allows.',
+  );
+  const bare = testFacts([ahead, {...lanes[1], reps_counted: 2}], [told('Alpha', {guarantees: {delivery: 'at-most-once'}}), split], null);
+  assert.deepEqual([bare.work, bare.guarantee, bare.duplicates, bare.runs], [null, null, null, 'Two runs each']);
+  // One system with a weaker guarantee is enough to drop the sentence, whatever it saves.
+  const weaker = told('Beta', {guarantees: {delivery: 'at-most-once', interval_ms: 5000}});
+  assert.equal(testFacts(lanes, [told('Alpha'), weaker], 50).guarantee, null);
+  // The author's review of their own system is not a review by another project.
+  const reviewed = {maintainer: {reviewed_upstream: true}};
+  assert.equal(
+    testFacts(lanes, [{...told('Alpha', reviewed), entrant: entrant('Alpha', 'self').entrant}, told('Beta', reviewed)], 50).reviewed,
+    'Reviewed by the projects themselves: Beta.',
+  );
 });
 
 test('without a vendor result the title is plain and nothing is claimed', () => {

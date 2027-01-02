@@ -50,6 +50,13 @@ test('every chart that draws a limited run says so', async ({page, colorMode}) =
   );
 });
 
+test('every row of the results names its insert format', async ({page, colorMode}) => {
+  await gotoRoute(page, 'benchmarks', colorMode);
+  const rows = page.locator('.bench-table tbody tr');
+  expect(await rows.count()).toBeGreaterThan(0);
+  await expect(rows.filter({hasText: /Insert format: [A-Z]/})).toHaveCount(await rows.count());
+});
+
 test('the bars have one thickness and one gap between them', async ({page, colorMode}) => {
   await gotoRoute(page, 'benchmarks', colorMode);
   const boxes = await page.locator('.bench-blocks__box, .bench-hero__flood').evaluateAll((all) =>

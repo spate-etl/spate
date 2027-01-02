@@ -532,6 +532,7 @@ html:not([data-has-hydrated='true']) .bench-rate input {
 
 .bench-table tbody th span {
   display: block;
+  overflow-wrap: anywhere;
   font-size: 1rem;
   font-weight: 400;
 }

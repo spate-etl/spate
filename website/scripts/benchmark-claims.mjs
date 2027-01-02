@@ -2,17 +2,20 @@
 import {createRequire} from 'node:module';
 import {fileURLToPath} from 'node:url';
 
-import {pageClaims} from '../src/components/benchmarks/claims.ts';
+import {headlineLanes} from '../src/components/benchmarks/headline.ts';
+import {pageClaims, testFacts} from '../src/components/benchmarks/claims.ts';
 import {displayedGroup} from '../src/components/benchmarks/select.ts';
 
 const benchData = createRequire(import.meta.url)('../src/plugins/benchData/index.js');
 const siteDir = fileURLToPath(new URL('..', import.meta.url));
-const {rows, attempts, entrants, environments} = await benchData({siteDir, baseUrl: '/'}).loadContent();
+const {rows, attempts, entrants, environments, eventsPerMessage} = await benchData({siteDir, baseUrl: '/'}).loadContent();
 const group = displayedGroup(rows, attempts, entrants, environments);
 const shown = (x) => x.group === group;
 
 console.log(`The benchmarks page shows ${group}`);
-for (const [name, text] of Object.entries(pageClaims(rows.filter(shown), attempts.filter(shown), entrants))) {
+const claims = pageClaims(rows.filter(shown), attempts.filter(shown), entrants);
+const facts = testFacts(headlineLanes(rows.filter(shown), entrants), entrants, eventsPerMessage);
+for (const [name, text] of Object.entries({...claims, ...facts})) {
   console.log(`  ${name}: ${[text].flat().join(' ') || '(nothing)'}`);
 }
 for (const e of entrants) {

@@ -1,5 +1,6 @@
-// What the site says about the results, worked out from the results. `scripts/benchmark-claims.mjs`
-// prints every claim during the build, so a change of results shows what the page will say.
+// What the site says about the results and the test, worked out from the records and the descriptors.
+// `scripts/benchmark-claims.mjs` prints all of it during the build, so a change of results shows what
+// the page will say.
 //
 // Kept free of React and `@docusaurus/*` so that script and `node --test` can load it.
 import {longDate} from '../../longDate.ts';
@@ -245,6 +246,52 @@ export function pageClaims(rows: Row[], attempts: Attempt[], entrants: Entrant[]
   claims.trade = trade(ours, lanes, name);
   return claims;
 }
+
+/** What the page says about how the charted systems were tested. A fact the data does not hold is `null`. */
+export type TestFacts = {work: string | null; guarantee: string | null; duplicates: string | null; runs: string; reviewed: string; extra: string[]};
+
+export function testFacts(lanes: Row[], entrants: Entrant[], eventsPerMessage: number | null): TestFacts {
+  const tested = entrants.filter((e) => lanes.some((r) => r.entrant === e.entrant.id));
+  const wrote = lanes.map(run).find((x) => x !== undefined);
+  const messages = lanes[0]?.messages;
+  const intervals = tested.map((e) => e.guarantees?.interval_ms);
+  const samples = lanes.map((r) => r.metrics.duplicate_rows);
+  const reviewed = tested.filter((e) => e.entrant.vendor !== 'self' && e.maintainer?.reviewed_upstream);
+  return {
+    work:
+      wrote && messages && eventsPerMessage
+        ? `Read ${messages / 1e6} million Avro messages, split each one into ${eventsPerMessage} events, filter them, and write ${(wrote.rows / 1e9).toFixed(2)} billion rows.`
+        : null,
+    guarantee:
+      tested.every((e) => e.guarantees?.delivery === 'at-least-once') && intervals.every((ms) => ms !== undefined)
+        ? `Every system delivers at least once and saves its progress at least every ${inWords(Math.max(...intervals) / 1000)} seconds.`
+        : null,
+    // The largest run counts. The median hides duplicates that one run found.
+    duplicates: samples.some((m) => m && m.hi > 0)
+      ? 'A check on a sample found some duplicates, which at-least-once delivery allows.'
+      : samples.every((m) => m)
+        ? 'A check on a sample found no duplicates.'
+        : null,
+    runs: `${capital(inWords(Math.min(...lanes.map((r) => r.reps_counted))))} runs each`,
+    reviewed: reviewed.length
+      ? `Reviewed by the projects themselves: ${list(reviewed.map((e) => nameOf(entrants, e.entrant.id)))}.`
+      : 'No other project has reviewed its setup yet.',
+    extra: tested.flatMap((e) =>
+      (e.envelope?.container ?? [])
+        .filter((c) => c.role === 'control-plane')
+        .map(
+          (c) =>
+            `${nameOf(entrants, e.entrant.id)} also had ${c.cpus} ${c.cpus === '1' ? 'core' : 'cores'} and ${gibibytes(c.memory)} for the process that coordinates it.`,
+        ),
+    ),
+  };
+}
+
+/** `96g` as `96 GiB`. */
+export const gibibytes = (limit: string | undefined): string | undefined => limit?.replace(/g$/i, ' GiB');
+
+/** Bytes as the page prints them, in GB. */
+export const gigabytes = (bytes: number): string => (bytes / 1e9).toFixed(1);
 
 /** The systems that beat `ours` in a column, the one with most columns first, and what they gave up. */
 function trade(ours: Row, lanes: Row[], name: (r: Row) => string): string[] {

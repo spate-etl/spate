@@ -18,7 +18,7 @@ import {test} from 'node:test';
 
 // The `.ts` extension is required by `node --test`, which resolves this path
 // itself rather than through the bundler.
-import {armLabel, type Entrant, type Variant} from './data.ts';
+import {armLabel, wireFormat, type Entrant, type Variant} from './data.ts';
 
 /** An entrant carrying only the two fields the stripping matches against. */
 const system = (name: string, short?: string): Entrant =>
@@ -64,17 +64,24 @@ test('the separator goes with the prefix, whichever one the descriptor used', ()
 
 // The prefix has to end where a word ends, so a short that runs out mid-word
 // does not strip. Every case above ends its prefix on whitespace or a
-// separator, Flink's " 2.2.1 …" included, so the boundary is invisible to them.
+// separator, so the boundary is invisible to them.
 //
 // The boundary does not reach a prefix that ends on a real word ending and is
 // followed by more of the system's own name. "ClickHouse Kafka" against
 // "ClickHouse Kafka engine · Distributed forward" strips to "engine ·
-// Distributed forward", and nothing syntactic separates that from Flink's
-// " 2.2.1 · RowBinary", which strips on purpose. That one is answered in the
+// Distributed forward", and nothing syntactic separates that from
+// a version number after the name, which strips on purpose. That one is answered in the
 // descriptor, by a variant label the short is an exact prefix of.
 test('a label that merely opens with the same letters as the short is left alone', () => {
   assert.equal(
     armLabel(system('Vector', 'Vector'), arm('batched', 'Vectorised batch · RowBinary'), 'batched'),
     'Vectorised batch · RowBinary',
+  );
+});
+
+test('an insert format has the name that ClickHouse gives it', () => {
+  assert.deepEqual(
+    ['native', 'rowbinary', 'rowbinary_nt', 'json_each_row', 'arrow_stream', null].map(wireFormat),
+    ['Native', 'RowBinary', 'RowBinaryWithNamesAndTypes', 'JSONEachRow', 'arrow_stream', 'not declared'],
   );
 });

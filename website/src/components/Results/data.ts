@@ -231,8 +231,9 @@ export const isRanked = (r: Row) => unrankedBecause(r) === '';
 /**
  * What slowed a run, as the start of a sentence, or `null` when nothing in the test did.
  *
- * The record has a flag for each ClickHouse limit. It has none for the broker, so a run that is
- * `infra_bound` without a ClickHouse flag gets the general name.
+ * The record has a flag for each limit that ClickHouse's own counters show. It has none for the
+ * broker, or for the ingest ceiling that applies when the counters are missing. An `infra_bound` run
+ * without a ClickHouse flag gets the general name.
  */
 export function limitedBy(r: Pick<Row, 'status' | 'flags'>): 'ClickHouse' | 'The test machine' | null {
   if (r.status !== 'infra_bound') return null;
@@ -292,6 +293,17 @@ export function laneRank(
 // How a number is PRINTED lives in `format.ts`. What follows is only the
 // non-numeric formatting the contract needs.
 // ---------------------------------------------------------------------------
+
+/** An insert format by ClickHouse's own name for it. Rule 5 puts it beside every setup. */
+export function wireFormat(id: string | null): string {
+  const names: Record<string, string> = {
+    native: 'Native',
+    rowbinary: 'RowBinary',
+    rowbinary_nt: 'RowBinaryWithNamesAndTypes',
+    json_each_row: 'JSONEachRow',
+  };
+  return id === null ? 'not declared' : (names[id] ?? id);
+}
 
 export const iso = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 

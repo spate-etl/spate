@@ -115,6 +115,10 @@ use std::time::{Duration, Instant};
 /// How often finished offsets are committed.
 pub(crate) const COMMIT_INTERVAL: Duration = Duration::from_secs(1);
 
+/// How librdkafka's text begins when a broker refuses the lookup of the offset
+/// a partition starts at.
+const START_LOOKUP: &str = "Failed to query logical offset";
+
 /// The longest one poll waits for a message.
 pub(crate) const POLL_TIMEOUT: Duration = Duration::from_millis(100);
 
@@ -508,19 +512,28 @@ impl Driver {
         }
     }
 
-    fn on_error(&self, error: &KafkaError) {
+    pub(crate) fn on_error(&self, error: &KafkaError) {
         let code = error.rdkafka_error_code();
         let text = code.and_then(|code| self.consumer.context().take_error(code));
+        let unknown = super::unknown_topic(error);
         let (class, failed) = crate::error::poll_feed_error(
             "consumer poll",
             error,
-            self.assigned_once,
+            self.assigned_once && !unknown,
             text.as_deref(),
         );
-        // Before the first assignment the class is Retryable, and the startup
-        // deadline covers a topic that stays unknown.
-        if self.assigned_once && super::unknown_topic(error) {
-            self.core.suspect_missing(&failed);
+        // Before the first assignment the client joins once it finds the
+        // topics, so an unknown one is only a failed read.
+        if self.assigned_once && unknown {
+            let topics = self.core.topics();
+            let refused_start = text.is_some_and(|t| t.starts_with(START_LOOKUP));
+            // A partition that looks up its start reads the log from there.
+            let read: &[_] = if refused_start {
+                &[]
+            } else {
+                &[&topics.work, &topics.retry]
+            };
+            self.core.unknown_topic(failed, read);
         } else if class == ErrorClass::Fatal {
             self.core.latch_error(failed);
         } else {
@@ -678,6 +691,13 @@ impl Driver {
             .collect();
         let budget = self.budget(until);
         let refused = seek_starts(seek, budget, |list, budget| self.seek(list, budget));
+        let unread: Vec<Tp> = self
+            .tps(&start)
+            .into_iter()
+            .zip(start.elements())
+            .filter(|(_, e)| matches!(e.offset(), Offset::Stored | Offset::Invalid))
+            .map(|(tp, _)| tp)
+            .collect();
         let now = self.core.clock().now();
         for (tp, offset, epoch) in targets {
             if named_in(&refused, &tp) {
@@ -688,6 +708,9 @@ impl Driver {
         let owned = {
             let mut st = self.core.lock();
             st.tracker.assign_from(started);
+            for tp in &unread {
+                st.tracker.start_unread(tp);
+            }
             st.coverage.assigned(self.core.clock().now(), member);
             st.tracker.owned().cloned().collect::<Vec<_>>()
         };

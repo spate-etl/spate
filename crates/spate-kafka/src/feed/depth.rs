@@ -275,7 +275,7 @@ pub(crate) fn dead_letter_depth(
 /// most.
 ///
 /// It also gives an unknown topic [`TOPIC_WAIT`] to be listed. The work, retry
-/// and attempt topics go to [`Core::suspect_missing`], except from the check
+/// and attempt topics go to [`Core::unknown_topic`], except from the check
 /// of the group, which tries again later. An unknown dead-letter topic only
 /// fails the read, with a Fatal error once the wait has passed: a bounded job
 /// ends on that error, and a continuous run warns and goes on.
@@ -329,7 +329,7 @@ impl Offsets for ForFeed<'_> {
             Err(failed) if let Some(source) = unlisted(failed) => {
                 if !dead_letter {
                     if self.reports {
-                        self.core.suspect_missing(failed);
+                        self.core.unknown_topic(failed.clone(), &[topic]);
                     }
                     return read;
                 }
@@ -2028,7 +2028,10 @@ mod tests {
 
     /// Report the work topic unknown, as a reader does.
     fn report(core: &Core) {
-        core.suspect_missing(&topic_error("units", &KafkaError::MetadataFetch(UNKNOWN)));
+        core.unknown_topic(
+            topic_error("units", &KafkaError::MetadataFetch(UNKNOWN)),
+            &[],
+        );
     }
 
     const LISTINGS: [&str; 3] = [

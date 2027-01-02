@@ -505,12 +505,30 @@ impl Core {
         }
     }
 
+    /// Take a reader's answer that the work, retry or attempt topic is
+    /// unknown. `read` names the work and retry topics it can be about.
+    ///
+    /// If the feed has read one of those, or started at a commit, latch the
+    /// feed. The topic can have been deleted, and one created in its place is
+    /// then read from the old offset: the units below it are never read, and
+    /// a commit passes them (INV-1). Otherwise every read starts at the first
+    /// record, and [`suspect_missing`](Self::suspect_missing) leaves the
+    /// depth thread to ask again. An attempt topic created again loses counts
+    /// and no unit.
+    pub(crate) fn unknown_topic(&self, failed: FeedError, read: &[&Arc<str>]) {
+        if self.lock().tracker.past_the_start(read) {
+            self.latch_error(failed);
+        } else {
+            self.suspect_missing(&failed);
+        }
+    }
+
     /// Note that a broker did not know the work, retry or attempt topic, as
     /// `failed` says, for the depth thread to ask the cluster about once
     /// [`TOPIC_WAIT`](startup::TOPIC_WAIT) has passed. Logs the first report
     /// until then, because librdkafka repeats a refused offset lookup about
     /// every 100 ms.
-    pub(crate) fn suspect_missing(&self, failed: &FeedError) {
+    fn suspect_missing(&self, failed: &FeedError) {
         let now = self.clock.now();
         {
             let mut st = self.lock();

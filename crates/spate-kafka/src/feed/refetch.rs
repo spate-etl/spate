@@ -175,6 +175,7 @@ impl Refetch {
                     &self.consumer,
                     "the refetch reader's poll",
                     &error,
+                    &self.topics_read(),
                 );
             }
         }
@@ -355,6 +356,7 @@ impl Refetch {
                     &self.consumer,
                     "the refetch reader's poll",
                     &error,
+                    &self.topics_read(),
                 ),
             }
         };
@@ -386,16 +388,22 @@ impl Refetch {
         true
     }
 
+    /// The topics this thread reads parked units back from.
+    fn topics_read(&self) -> [&Arc<str>; 2] {
+        let topics = self.core.topics();
+        [&topics.work, &topics.retry]
+    }
+
     /// Latch the feed on a Fatal `error`, and log any other, met while
     /// `doing`, as in "reading the log start of `units` partition 0". An
-    /// unknown topic is left for the depth thread to ask the cluster about,
-    /// and the units stay parked.
+    /// unknown topic goes to [`Core::unknown_topic`], which latches while this
+    /// worker owns the partition of a parked unit.
     fn on_error(&self, doing: &str, error: &KafkaError) {
         let failed = format!("the refetch reader failed while {doing}");
         if super::unknown_topic(error) {
-            self.core.suspect_missing(
-                &FeedError::new(FeedErrorKind::Retryable, failed).with_source(error.clone()),
-            );
+            let failed =
+                FeedError::new(FeedErrorKind::Retryable, failed).with_source(error.clone());
+            self.core.unknown_topic(failed, &self.topics_read());
         } else if crate::error::classify_kafka_error(error, true) == ErrorClass::Fatal {
             self.core.latch_error(
                 FeedError::new(FeedErrorKind::Fatal, failed).with_source(error.clone()),

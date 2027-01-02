@@ -6,6 +6,7 @@ use super::refetch::refetching;
 use super::*;
 use crate::feed::attempt::{encode, lock, partition_of};
 use crate::feed::startup::TOPIC_WAIT;
+use rdkafka::error::{KafkaError, RDKafkaErrorCode};
 
 const UNKNOWN: RDKafkaRespErr = RDKafkaRespErr::RD_KAFKA_RESP_ERR_UNKNOWN_TOPIC_OR_PART;
 const DENIED: RDKafkaRespErr = RDKafkaRespErr::RD_KAFKA_RESP_ERR_TOPIC_AUTHORIZATION_FAILED;
@@ -78,12 +79,13 @@ fn a_member_refused_its_first_lookup_reads_on_unless_denied() {
     }
 }
 
-/// Pins the refetch reader's answer to a refused log-start read: an unknown
-/// topic is reported and the units are read back, and an authorization failure
-/// stops the feed.
+/// Pins that a log-start read refused as an unknown topic, or for
+/// authorization, stops a refetch reader with a unit parked. The unit was read
+/// from the topic, and a topic created in its place would have another unit at
+/// that offset.
 #[test]
-fn a_refetch_refused_its_log_start_reads_on_unless_denied() {
-    for (answer, stops) in [(UNKNOWN, false), (DENIED, true)] {
+fn a_refetch_refused_its_log_start_stops_the_feed() {
+    for answer in [UNKNOWN, DENIED] {
         let cluster = cluster_with(10);
         let (config, core) = gate_parts(&cluster, "refetch-unknown", SyncClock::system());
         let core = Arc::new(core);
@@ -91,11 +93,10 @@ fn a_refetch_refused_its_log_start_reads_on_unless_denied() {
         cluster.request_errors(RDKafkaApiKey::ListOffsets, &[answer]);
         let job = refetch.next_job().expect("a job");
         refetch.run_job(job);
-        let stopped = stopped_by(&core);
-        assert_eq!(stopped.is_some(), stops, "{answer:?}: {stopped:?}");
+        assert!(core.latched(), "{answer:?}");
         let st = core.lock();
-        assert_eq!(st.missing.is_some(), !stops, "{answer:?}");
-        assert_eq!(st.gating.len(), usize::from(!stops), "{answer:?}");
+        assert!(st.missing.is_none(), "{answer:?}");
+        assert!(st.gating.is_empty(), "{answer:?}");
     }
 }
 
@@ -154,4 +155,68 @@ fn a_missing_retry_topic_stops_an_idle_feed() {
 #[test]
 fn a_missing_attempt_topic_stops_an_idle_feed() {
     a_missing_topic_stops_an_idle_feed(ATTEMPTS);
+}
+
+/// Pins that a member told that a topic it has read is unknown stops the feed
+/// at once. A topic created in its place would be read from the old offset.
+#[test]
+fn a_topic_that_was_read_stops_the_feed_when_it_is_gone() {
+    let cluster = cluster_with(1);
+    let group = spate_test::unique_name("member-read");
+    let section = section_with(
+        &group,
+        "    topic.metadata.propagation.max.ms: \"1000\"\n    \
+         topic.metadata.refresh.interval.ms: \"100\"\n",
+    );
+    let config = Trusted::from_section(&section, &cluster.bootstrap_servers()).unwrap();
+    let (core, _producer, mut d) =
+        crate::feed::parts(&config, TWO, SyncClock::new(TestClock::frozen())).unwrap();
+    drive(&mut d, "the unit is read", |d| {
+        !d.core.lock().gating.is_empty()
+    });
+    cluster.topic_error("units", UNKNOWN).unwrap();
+    drive(&mut d, "the feed stops", |d| d.core.latched());
+    assert!(core.lock().missing.is_none());
+    assert!(stopped_by(&core).unwrap().contains("units"));
+}
+
+/// Pins that a partition refused its first lookup is not taken for a deleted
+/// topic while another topic has been read.
+#[test]
+fn a_refused_first_lookup_reads_on_beside_a_topic_that_was_read() {
+    let cluster = cluster_with(1);
+    let group = spate_test::unique_name("member-beside");
+    let (_config, core, _producer, mut d) = parts_for(&cluster.bootstrap_servers(), &group);
+    drive(&mut d, "the unit is read", |d| {
+        !d.core.lock().gating.is_empty()
+    });
+    rdkafka::ClientContext::error(
+        &**d.consumer.context(),
+        KafkaError::Global(RDKafkaErrorCode::UnknownTopicOrPartition),
+        "Failed to query logical offset BEGINNING: Broker: Unknown topic or partition",
+    );
+    d.on_error(&KafkaError::MessageConsumption(
+        RDKafkaErrorCode::UnknownTopicOrPartition,
+    ));
+    assert_eq!(stopped_by(&core), None);
+    assert!(core.lock().missing.is_some());
+}
+
+/// Pins that a member told its topics are unknown before its first assignment
+/// reports nothing. The client joins the group once it finds the topics, so a
+/// broker that is slow to list them does not stop the feed.
+#[test]
+fn an_unknown_topic_before_the_first_assignment_is_not_reported() {
+    let cluster = cluster_with(1);
+    for topic in ["units", "units-retry"] {
+        cluster.topic_error(topic, UNKNOWN).unwrap();
+    }
+    let group = spate_test::unique_name("member-unassigned");
+    let (_config, core, _producer, mut d) = parts_for(&cluster.bootstrap_servers(), &group);
+    drive(&mut d, "the member is told", |d| {
+        d.core.lock().signal.check().is_err()
+    });
+    let st = core.lock();
+    assert!(st.missing.is_none());
+    assert!(st.signal.latched().is_none());
 }

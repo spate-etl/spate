@@ -525,26 +525,29 @@ impl Follower {
             &self.consumer,
             "the attempt follower's poll",
             error,
+            &[],
         );
     }
 }
 
 /// Latch `core` on a Fatal poll `error` from `consumer`, an assign-only
 /// reader the feed runs beside its group member, and log any other. An unknown
-/// topic is left for the depth thread to ask the cluster about, and librdkafka
-/// goes on reading the topic once it is listed. `poll` names the call, as in
-/// "the attempt follower's poll".
+/// topic goes to [`Core::unknown_topic`] with `read`, and librdkafka goes on
+/// reading the topic once it is listed. `poll` names the call, as in "the
+/// attempt follower's poll".
 pub(crate) fn poll_failed(
     core: &Core,
     consumer: &BaseConsumer<SourceContext>,
     poll: &str,
     error: &KafkaError,
+    read: &[&Arc<str>],
 ) {
     let code = error.rdkafka_error_code();
     let text = code.and_then(|code| consumer.context().take_error(code));
-    let (class, failed) = crate::error::poll_feed_error(poll, error, true, text.as_deref());
-    if super::unknown_topic(error) {
-        core.suspect_missing(&failed);
+    let unknown = super::unknown_topic(error);
+    let (class, failed) = crate::error::poll_feed_error(poll, error, !unknown, text.as_deref());
+    if unknown {
+        core.unknown_topic(failed, read);
     } else if class == ErrorClass::Fatal {
         core.latch_error(failed);
     } else {

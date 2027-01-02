@@ -1046,7 +1046,8 @@ impl Gate {
                 .with_source(error.clone())
         };
         if super::unknown_topic(error) {
-            self.core.suspect_missing(&failed(FeedErrorKind::Retryable));
+            self.core
+                .unknown_topic(failed(FeedErrorKind::Retryable), &[]);
         } else if crate::error::classify_kafka_error(error, true) == ErrorClass::Fatal {
             self.core.latch_error(failed(FeedErrorKind::Fatal));
             return Err(Halt::Ended);

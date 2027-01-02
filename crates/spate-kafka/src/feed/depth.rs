@@ -275,9 +275,10 @@ pub(crate) fn dead_letter_depth(
 /// most.
 ///
 /// It also gives an unknown topic [`TOPIC_WAIT`] to be listed. The work, retry
-/// and attempt topics go to [`Core::suspect_missing`]. An unknown dead-letter
-/// topic only fails the read, with a Fatal error once the wait has passed: a
-/// bounded job ends on that error, and a continuous run warns and goes on.
+/// and attempt topics go to [`Core::suspect_missing`], except from the check
+/// of the group, which tries again later. An unknown dead-letter topic only
+/// fails the read, with a Fatal error once the wait has passed: a bounded job
+/// ends on that error, and a continuous run warns and goes on.
 struct ForFeed<'a> {
     offsets: &'a dyn Offsets,
     core: &'a Core,

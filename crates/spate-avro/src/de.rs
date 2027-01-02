@@ -25,8 +25,13 @@
 //! - **Four target types decode on the two-pass path and not here**: `char`,
 //!   and `u64`, `u128` and `i128` over the named `fixed` schemas
 //!   `org.apache.avro.rust.{u64,u128,i128}`. A field of one of those types
-//!   errors per record, under the deserializer's `ErrorPolicy`. Every other
-//!   target the two-pass path decodes, this decodes identically.
+//!   errors per record, under the deserializer's `ErrorPolicy`.
+//! - **A target must read the value it is given.** A hand-written
+//!   `Deserialize` or `deserialize_with` function can return without reading
+//!   its value, or can replace a decode error with a default. A visitor can
+//!   ask a map or record for its next key before it reads the value of the
+//!   last one. What is read next then starts at the bytes of the unread value,
+//!   so a later field gets a wrong value, or the datum fails to decode.
 //! - **Enum symbols and record field names are transient** (`visit_str`),
 //!   never `'de`-borrowed, because they live in the schema and not the payload. A
 //!   `&'de str` target works for string *contents* only.
@@ -41,7 +46,10 @@
 //!   size-prefixed array/map block is trusted at its declared byte size,
 //!   where the decode paths (both of them) walk the items and ignore the
 //!   size, so a corrupt payload whose size field lies about the block can
-//!   skip differently than it decodes.
+//!   skip differently than it decodes. The items, entries and fields that a
+//!   target leaves unread follow the same rules, such as the third item of an
+//!   array read into `[i64; 2]`. Only the keys of a map are still checked as
+//!   UTF-8, and the outer blocks are walked item by item.
 //! - **The depth limits differ.** This decode allows [`MAX_DEPTH`] levels of
 //!   nesting. The two-pass path allows [`VALUE_MAX_DEPTH`], checked by
 //!   [`check_datum`], because apache-avro's decode and the conversions over
@@ -1309,6 +1317,22 @@ fn skip_blocks<'de>(
     }
 }
 
+/// Read the entries a visitor left in `map`, without decoding them.
+/// `value_pending` says that the visitor took a key and not its value.
+fn skip_entries<'de, A: de::MapAccess<'de>>(
+    map: &mut A,
+    value_pending: bool,
+) -> Result<(), A::Error> {
+    if value_pending {
+        map.next_value::<de::IgnoredAny>()?;
+    }
+    while map
+        .next_entry::<de::IgnoredAny, de::IgnoredAny>()?
+        .is_some()
+    {}
+    Ok(())
+}
+
 /// Iterates a record's fields in schema order as a serde map.
 struct RecordAccess<'a, 'de> {
     cur: &'a mut Cursor<'de>,
@@ -1347,6 +1371,18 @@ impl<'a, 'de> RecordAccess<'a, 'de> {
             enclosing: None,
             depth,
         }
+    }
+
+    /// As [`BlockSeqAccess::visit`], for a record.
+    fn visit<V: Visitor<'de>>(mut self, visitor: V) -> Result<V::Value, DatumError> {
+        let value = visitor.visit_map(&mut self)?;
+        let value_pending = self.pending.is_some();
+        // A derived struct leaves nothing, and the call costs instructions on
+        // every record.
+        if value_pending || !self.fields.as_slice().is_empty() {
+            skip_entries(&mut self, value_pending)?;
+        }
+        Ok(value)
     }
 }
 
@@ -1444,6 +1480,15 @@ impl<'a, 'de> BlockSeqAccess<'a, 'de> {
         }
     }
 
+    /// Hand the array to `visitor`, then read the items it left. The next
+    /// field starts after the array's end marker, and the visitor of a
+    /// fixed-size target stops before that marker.
+    fn visit<V: Visitor<'de>>(mut self, visitor: V) -> Result<V::Value, DatumError> {
+        let value = visitor.visit_seq(&mut self)?;
+        while de::SeqAccess::next_element::<de::IgnoredAny>(&mut self)?.is_some() {}
+        Ok(value)
+    }
+
     /// Advance to the next block header when the current block is drained:
     /// `count > 0` opens a block, `count < 0` opens a block of `-count`
     /// items prefixed with its byte size (read and discarded, as
@@ -1507,6 +1552,8 @@ struct BlockMapAccess<'a, 'de> {
     done: bool,
     /// Entries this map holds of [`Cursor::reservable`] until it is dropped.
     reserved: usize,
+    /// The visitor took a key and not yet its value.
+    value_pending: bool,
 }
 
 impl<'a, 'de> BlockMapAccess<'a, 'de> {
@@ -1534,7 +1581,16 @@ impl<'a, 'de> BlockMapAccess<'a, 'de> {
             remaining,
             done,
             reserved,
+            value_pending: false,
         })
+    }
+
+    /// As [`BlockSeqAccess::visit`], for a map.
+    fn visit<V: Visitor<'de>>(mut self, visitor: V) -> Result<V::Value, DatumError> {
+        let value = visitor.visit_map(&mut self)?;
+        let value_pending = self.value_pending;
+        skip_entries(&mut self, value_pending)?;
+        Ok(value)
     }
 }
 
@@ -1559,6 +1615,7 @@ impl<'de> de::MapAccess<'de> for BlockMapAccess<'_, 'de> {
         }
         self.remaining -= 1;
         let key = self.cur.utf8()?;
+        self.value_pending = true;
         seed.deserialize(de::value::BorrowedStrDeserializer::new(key))
             .map(Some)
     }
@@ -1567,6 +1624,7 @@ impl<'de> de::MapAccess<'de> for BlockMapAccess<'_, 'de> {
     where
         V: DeserializeSeed<'de>,
     {
+        self.value_pending = false;
         seed.deserialize(DatumDeserializer {
             cur: self.cur,
             schema: self.value,
@@ -1731,29 +1789,17 @@ impl<'de> de::Deserializer<'de> for DatumDeserializer<'_, 'de> {
             }
             Schema::Record(rec) => {
                 let depth = self.deeper()?;
-                visitor.visit_map(RecordAccess::new(
-                    self.cur, rec, self.names, enclosing, depth,
-                ))
+                RecordAccess::new(self.cur, rec, self.names, enclosing, depth).visit(visitor)
             }
             Schema::Array(a) => {
                 let depth = self.deeper()?;
-                visitor.visit_seq(BlockSeqAccess::new(
-                    self.cur,
-                    a.items.as_ref(),
-                    self.names,
-                    enclosing,
-                    depth,
-                )?)
+                BlockSeqAccess::new(self.cur, a.items.as_ref(), self.names, enclosing, depth)?
+                    .visit(visitor)
             }
             Schema::Map(m) => {
                 let depth = self.deeper()?;
-                visitor.visit_map(BlockMapAccess::new(
-                    self.cur,
-                    m.types.as_ref(),
-                    self.names,
-                    enclosing,
-                    depth,
-                )?)
+                BlockMapAccess::new(self.cur, m.types.as_ref(), self.names, enclosing, depth)?
+                    .visit(visitor)
             }
             Schema::Union(u) => {
                 let (_, branch) = Self::union_branch(self.cur, u)?;
@@ -1924,25 +1970,18 @@ impl<'de> de::Deserializer<'de> for DatumDeserializer<'_, 'de> {
         match schema {
             Schema::Array(a) => {
                 let depth = self.deeper()?;
-                visitor.visit_seq(BlockSeqAccess::new(
-                    self.cur,
-                    a.items.as_ref(),
-                    self.names,
-                    enclosing,
-                    depth,
-                )?)
+                BlockSeqAccess::new(self.cur, a.items.as_ref(), self.names, enclosing, depth)?
+                    .visit(visitor)
             }
             Schema::Union(u) => {
                 let (_, branch) = Self::union_branch(self.cur, u)?;
                 match branch {
                     // A null branch reads as an empty sequence, as
                     // `from_value` maps `Union(null)` for a seq target.
-                    Schema::Null => visitor.visit_seq(BlockSeqAccess::empty(
-                        self.cur,
-                        &Schema::Null,
-                        self.names,
-                        self.depth,
-                    )),
+                    Schema::Null => {
+                        BlockSeqAccess::empty(self.cur, &Schema::Null, self.names, self.depth)
+                            .visit(visitor)
+                    }
                     _ => self.child(branch, enclosing)?.deserialize_seq(visitor),
                 }
             }
@@ -1979,19 +2018,12 @@ impl<'de> de::Deserializer<'de> for DatumDeserializer<'_, 'de> {
         match schema {
             Schema::Map(m) => {
                 let depth = self.deeper()?;
-                visitor.visit_map(BlockMapAccess::new(
-                    self.cur,
-                    m.types.as_ref(),
-                    self.names,
-                    enclosing,
-                    depth,
-                )?)
+                BlockMapAccess::new(self.cur, m.types.as_ref(), self.names, enclosing, depth)?
+                    .visit(visitor)
             }
             Schema::Record(rec) => {
                 let depth = self.deeper()?;
-                visitor.visit_map(RecordAccess::new(
-                    self.cur, rec, self.names, enclosing, depth,
-                ))
+                RecordAccess::new(self.cur, rec, self.names, enclosing, depth).visit(visitor)
             }
             Schema::Union(u) => {
                 let (_, branch) = Self::union_branch(self.cur, u)?;
@@ -2016,9 +2048,7 @@ impl<'de> de::Deserializer<'de> for DatumDeserializer<'_, 'de> {
         match schema {
             Schema::Record(rec) => {
                 let depth = self.deeper()?;
-                visitor.visit_map(RecordAccess::new(
-                    self.cur, rec, self.names, enclosing, depth,
-                ))
+                RecordAccess::new(self.cur, rec, self.names, enclosing, depth).visit(visitor)
             }
             Schema::Union(u) => {
                 let (_, branch) = Self::union_branch(self.cur, u)?;
@@ -2027,10 +2057,10 @@ impl<'de> de::Deserializer<'de> for DatumDeserializer<'_, 'de> {
                     // A null branch reads as a record with no fields, as
                     // `from_value` maps `Union(null)` for a struct target.
                     (Schema::Null, _) => {
-                        visitor.visit_map(RecordAccess::empty(self.cur, self.names, depth))
+                        RecordAccess::empty(self.cur, self.names, depth).visit(visitor)
                     }
                     (Schema::Record(rec), ns) => {
-                        visitor.visit_map(RecordAccess::new(self.cur, rec, self.names, ns, depth))
+                        RecordAccess::new(self.cur, rec, self.names, ns, depth).visit(visitor)
                     }
                     (other, _) => Err(DatumError(format!(
                         "expected a record or null union branch, got {other:?}"
@@ -2300,7 +2330,8 @@ mod tests {
                 maps: 3,
                 any,
             };
-            hints
+            // The maps claim more entries than the datum holds.
+            let err = hints
                 .deserialize(DatumDeserializer {
                     cur: &mut Cursor::new(&datum),
                     schema: &sch,
@@ -2308,7 +2339,8 @@ mod tests {
                     enclosing: None,
                     depth: 0,
                 })
-                .unwrap();
+                .unwrap_err();
+            assert!(err.0.contains("truncated"), "{err}");
             assert_eq!(
                 seen.into_inner(),
                 [Some(4_096), Some(2_048), Some(1_024)],
@@ -2393,10 +2425,9 @@ mod tests {
     fn an_array_hint_is_capped_by_the_bytes_left() {
         let mut datum = zig(1000);
         datum.extend([2, 4, 6]);
-        assert_eq!(
-            decode::<ArrayHint>(&schema(LONG_ARRAY), &datum).unwrap(),
-            ArrayHint(Some(3))
-        );
+        let (mut cur, names) = (Cursor::new(&datum), Names::default());
+        let array = BlockSeqAccess::new(&mut cur, &Schema::Long, &names, None, 1).unwrap();
+        assert_eq!(de::SeqAccess::size_hint(&array), Some(3));
     }
 
     /// An empty array's end marker is read though the target takes no element,

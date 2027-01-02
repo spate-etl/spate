@@ -80,7 +80,9 @@ pub(crate) fn classify_kafka_error(e: &KafkaError, after_startup: bool) -> Error
 /// before the first partition assignment it is a benign
 /// metadata-propagation race (the source's startup deadline guards that
 /// window), but once partitions are owned it means the topic was deleted
-/// under a live consumer and can never recover on retry.
+/// under a live consumer and can never recover on retry. A running feed asks
+/// the cluster again before it decides that
+/// ([`unknown_topic`](crate::feed::unknown_topic)).
 pub(crate) fn classify_consumer_error(code: RDKafkaErrorCode, after_startup: bool) -> ErrorClass {
     use RDKafkaErrorCode as C;
     match code {

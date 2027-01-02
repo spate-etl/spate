@@ -297,7 +297,7 @@ Each run reports four figures, and the driver judges two of them:
 
 | Figure | Gate | Healthy build | Build that contends |
 | --- | --- | --- | --- |
-| Foreign free share, each 16-thread run | At most 12.5% | 6.96% to 6.97% | 29.97% to 58.32% |
+| Foreign free share, each 16-thread run | At most 16% | 6.96% to 6.97% | 29.97% to 58.32% |
 | Foreign growth share, each 16-thread run | None, reported | 9.54% to 9.60% | 24.75% to 54.48% |
 | Voluntary context switches per million rows, 16 threads over 8 | At most 1.5 | 1.27 to 1.30 | 1.33 to 1.58 |
 | System time per million rows, 16 threads over 8 | None, reported | 1.00 to 1.14 | 1.02 to 1.17 |
@@ -323,9 +323,12 @@ System time overlapped between the two builds, so it stays ungated.
 Pass `--system-bound` to gate it on a machine where it separates.
 
 **Why 16 threads:** at 8, a healthy build often has one thread with blocks in another arena.
-That reads as one-eighth of the calls and costs nothing measurable.
+That raises the foreign free share to about 18%, and costs nothing measurable.
 The contention comes from many threads in one arena.
 The runs at 16 threads all showed it, on 4 and 11 CPUs and on glibc 2.39 and 2.41.
+
+**Why 16%:** the bound sits between one thread with blocks in another arena and two.
+One such thread of 16 reads about 12.8%, and two read about 18.6%.
 
 **Why glibc only:** the probe reads glibc's own heap layout.
 The target refuses to run anywhere else, and refuses a `GLIBC_TUNABLES` setting that moves a bound the probe relies on.

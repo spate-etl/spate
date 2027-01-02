@@ -261,6 +261,11 @@ impl Default for Bounds {
     /// | --- | --- | --- |
     /// | foreign free share at 16 | 6.9% to 7.0% | 18.6% to 69.7% |
     ///
+    /// It is set between one captured thread of sixteen and two. A captured
+    /// thread's large frees are all foreign, so one brings a healthy 7.0% to
+    /// about 12.8%, and two bring it to about 18.6%. One does no measurable
+    /// harm.
+    ///
     /// The ratio bounds were set on 11 CPUs with glibc 2.41 and on 4 CPUs with
     /// glibc 2.39, two runs each:
     ///
@@ -273,7 +278,7 @@ impl Default for Bounds {
     /// regressed readings came within 0.16 of each other.
     fn default() -> Self {
         Self {
-            foreign_free_share: 0.125,
+            foreign_free_share: 0.16,
             switch_ratio: 1.5,
             system_ratio: None,
         }
@@ -701,6 +706,18 @@ mod tests {
         assert!(!with_share(126).passed());
     }
 
+    /// The default bound passes one captured thread of sixteen and fails two.
+    #[test]
+    fn the_default_share_bound_sits_between_one_captured_thread_and_two() {
+        let with_share = |foreign| {
+            let mut readings = healthy();
+            readings[1].foreign_large_frees = foreign;
+            judge(&readings, &Bounds::default()).expect("judged")
+        };
+        assert!(with_share(128).passed());
+        assert!(!with_share(186).passed());
+    }
+
     /// Every many-thread run is held to the bound, so one captured run among
     /// clean ones fails, which a median or a minimum would let pass.
     #[test]
@@ -910,7 +927,7 @@ mod tests {
         );
         assert!(report.contains("A gate failed."), "{report}");
         assert!(
-            report.contains("| 50.00% | 12.50% | **failed** |"),
+            report.contains("| 50.00% | 16.00% | **failed** |"),
             "{report}"
         );
         assert!(report.contains("| 1.00 | 1.50 | held |"), "{report}");

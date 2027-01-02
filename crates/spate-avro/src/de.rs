@@ -1376,9 +1376,10 @@ struct BlockSeqAccess<'a, 'de> {
 
 impl<'a, 'de> BlockSeqAccess<'a, 'de> {
     /// Reads the first block header, so [`size_hint`](de::SeqAccess::size_hint)
-    /// carries that block's count and a `Vec` is allocated once. A `Vec` that
-    /// grows calls `realloc`, and glibc before 2.42 can keep a thread growing
-    /// its blocks in another thread's arena, under that arena's lock.
+    /// carries that block's count and a `Vec` of up to 1 MiB, serde's cap, is
+    /// allocated once. A `Vec` that grows calls `realloc`, and glibc before
+    /// 2.42 can keep a thread growing its blocks in another thread's arena,
+    /// under that arena's lock.
     fn new(
         cur: &'a mut Cursor<'de>,
         item: &'a Schema,

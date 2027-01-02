@@ -11,7 +11,7 @@ const REPLAY_SPEED = 60;
 
 type Props = {lanes: Row[]; entrants: Entrant[]; env: Env | undefined; claims: Claims};
 
-/** `m min s s`, for a label beside a block. */
+/** `m min s s`, for a bar's label. */
 function shortDuration(seconds: number): string {
   const s = Math.round(seconds);
   return s < 100 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`;
@@ -50,7 +50,7 @@ function useReplay(end: number): {time: number | null; play: () => void; stop: (
   return {time, play, stop};
 }
 
-/** The time and the cores each system needed for the same rows, each drawn as one block. */
+/** The time each system needed for the same rows, with its cores and CPU as text. */
 export default function Hero({lanes, entrants, env, claims}: Props): React.JSX.Element {
   const ours = vendorLane(lanes, entrants);
   const blocks = lanes.flatMap((row) => {
@@ -64,7 +64,7 @@ export default function Hero({lanes, entrants, env, claims}: Props): React.JSX.E
       `${Math.round((coreMinutes(cpu) * done.rows) / 1e9)} core-minutes of CPU`,
       ...(by ? [`${by} slowed this run`] : []),
     ];
-    return [{row, name: nameOf(entrants, row.entrant), seconds: done.seconds, cores, lines}];
+    return [{row, name: nameOf(entrants, row.entrant), seconds: done.seconds, lines}];
   });
   const end = Math.max(0, ...blocks.map((b) => b.seconds));
   const {time, play, stop} = useReplay(end);
@@ -89,19 +89,19 @@ export default function Hero({lanes, entrants, env, claims}: Props): React.JSX.E
           </div>
         </div>
         {blocks.length > 0 && (
-          <ol className="bench-blocks" aria-label="Time and cores each system needed for the same rows">
-            {blocks.map(({row, name, seconds, cores, lines}) => {
+          <ol className="bench-blocks" aria-label="Time each system needed for the same rows">
+            {blocks.map(({row, name, seconds, lines}) => {
               const share = seconds / end;
               const text = [<strong key="name">{name}</strong>, ...lines.map((l) => <span key={l}>{l}</span>)];
-              // A long block has no room beside it, so its text goes inside where the block is tall enough.
-              const place = share < 0.5 ? 'beside' : cores >= text.length * 7.2 ? 'inside' : 'above';
+              // A long bar has no room beside it, so its text goes inside.
+              const place = share < 0.5 ? 'beside' : 'inside';
               const filled = time === null ? 1 : Math.min(1, time / seconds);
               return (
                 <li
                   key={row.key}
                   data-ours={row === ours ? '' : undefined}
                   data-text={place}
-                  style={{'--share': `${(share * 100).toFixed(2)}%`, '--cores': cores.toFixed(2)} as React.CSSProperties}>
+                  style={{'--share': `${(share * 100).toFixed(2)}%`} as React.CSSProperties}>
                   <div className="bench-blocks__box">
                     <div className="bench-blocks__fill" style={{width: `${(filled * 100).toFixed(2)}%`}}>
                       {place === 'inside' && (
@@ -130,7 +130,7 @@ export default function Hero({lanes, entrants, env, claims}: Props): React.JSX.E
             </div>
             <div className="bench-hero__caption">
               <p>
-                Width is time and height is cores, so the area of a block is the CPU time it used.{' '}
+                A shorter bar is a faster run.{' '}
                 {ours && `${nameOf(entrants, ours.entrant)} ${ours.version ?? ours.commit} and the others`}
                 {!ours && 'The systems'} ran on a {host?.cores}-core {host?.cpu} machine, {measuredOn(lanes)}.{' '}
                 {[...claims.limitedWhy, ...claims.failed].join(' ')}

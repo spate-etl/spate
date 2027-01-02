@@ -134,7 +134,7 @@
 }
 
 .bench-hero__frame {
-  padding-bottom: 0;
+  padding-bottom: 0.75rem;
 }
 
 .bench-hero__head {
@@ -157,8 +157,8 @@
   color: inherit;
 }
 
-/* Each block is as wide as the time a system took and as tall as the cores it
- * used. `--share` and `--cores` come from the measurement. */
+/* Each bar is as wide as the time a system took. `--share` comes from the
+ * measurement. */
 .bench-blocks {
   display: grid;
   gap: 1.25rem;
@@ -179,7 +179,7 @@
 .bench-blocks__box {
   flex: none;
   width: var(--share);
-  height: calc(var(--cores) * 0.125rem);
+  height: 1.875rem;
   background: color-mix(in srgb, var(--spate-ink) 9%, transparent);
 }
 
@@ -282,26 +282,23 @@
     gap: 0.75rem;
   }
 
-  .bench-blocks li:not([data-text='above']) {
+  .bench-blocks li {
     flex-direction: row;
     justify-content: flex-start;
     align-items: center;
     gap: 1.25rem;
   }
 
-  .bench-blocks [data-text='beside'] {
-    min-height: 4.25rem;
-  }
-
   .bench-blocks__box {
-    height: calc(var(--cores) * 0.2rem);
+    /* Four lines of text. */
+    height: 5.75rem;
   }
 
   .bench-blocks__inside {
     display: flex;
   }
 
-  /* The text inside the block is a copy that assistive technology skips. */
+  /* The text inside the bar is a copy that assistive technology skips. */
   .bench-blocks [data-text='inside'] .bench-blocks__text {
     position: absolute;
     width: 1px;

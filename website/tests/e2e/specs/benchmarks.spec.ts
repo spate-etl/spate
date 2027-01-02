@@ -50,6 +50,21 @@ test('every chart that draws a limited run says so', async ({page, colorMode}) =
   );
 });
 
+test('the bars have one thickness and one gap between them', async ({page, colorMode}) => {
+  await gotoRoute(page, 'benchmarks', colorMode);
+  const boxes = await page.locator('.bench-blocks__box, .bench-hero__flood').evaluateAll((all) =>
+    all.map((el) => {
+      const {top, bottom, height} = el.getBoundingClientRect();
+      return {top, bottom, height};
+    }),
+  );
+  const bars = boxes.slice(0, -1);
+  expect(new Set(bars.map((b) => Math.round(b.height))).size).toBe(1);
+  // The last gap is the one above the orange band.
+  const gaps = boxes.slice(1).map((b, i) => Math.round(b.top - boxes[i].bottom));
+  expect(new Set(gaps).size, `gaps: ${gaps}`).toBe(1);
+});
+
 test('the slider changes the cores and stops at its ends', async ({page, colorMode}) => {
   await gotoRoute(page, 'benchmarks', colorMode);
   const before = await cores(page);

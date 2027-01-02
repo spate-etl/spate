@@ -12,14 +12,10 @@
 
 mod support;
 
-use rdkafka::admin::{NewTopic, TopicReplication};
-use rdkafka::consumer::{BaseConsumer, Consumer as _};
 use spate_kafka::KafkaFeed;
 use spate_test::{HANG, LogCapture, wait_until};
 use spate_test_support::{KafkaBroker, SingleBroker, one_worker_runtime};
-use std::time::Duration;
-use support::Raw as _;
-use support::feed::{create_topics, feed_yaml, section};
+use support::feed::{WORK, feed_yaml, section};
 
 /// The line the feed logs on each assignment it accepts.
 const ASSIGNED: &str = "the Kafka feed accepted an assignment";
@@ -28,42 +24,44 @@ const OWNED: &str = "every partition of the Kafka feed has an owner";
 /// The line a check logs when it finds a partition with none.
 const UNOWNED: &str = "without an owner";
 
-/// Pins what the check reads from a real group: with one partition of each
-/// topic and two workers, one worker owns nothing, and both find an owner for
-/// every partition. A third member, on a topic that is not the feed's, leaves
-/// that as it is. No worker leaves the group to repair it.
-#[test]
-#[ignore = "requires Docker"]
-fn two_workers_on_one_partition_find_an_owner_for_each() {
-    let capture = LogCapture::install_global(tracing::Level::DEBUG);
-    let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
-    let brokers = kafka.bootstrap().to_owned();
-    let io = one_worker_runtime();
-    create_topics(&brokers);
-    let other = NewTopic::new("other", 1, TopicReplication::Fixed(1));
-    support::create_visible(&brokers, &[other]);
-
-    let group = spate_test::unique_name("coverage");
-    let section = section(&feed_yaml(&brokers, &group, "", ""));
-    let connect = || KafkaFeed::from_section(&section, io.handle()).expect("connect");
-    let _workers = [connect(), connect()];
-    let member: BaseConsumer = support::raw_config()
-        .set("bootstrap.servers", &brokers)
-        .set("group.id", &group)
-        .set("partition.assignment.strategy", "range,roundrobin")
-        .build()
-        .expect("the third member");
-    member.subscribe(&["other"]).expect("subscribe");
-
-    wait_until(HANG, "both workers check the last assignment", || {
-        drop(member.poll(Duration::from_millis(100)));
+/// Wait until `workers` workers have each checked the last assignment the
+/// group made, and found an owner for every partition.
+fn all_checked(capture: &LogCapture, assignments: usize, workers: usize) {
+    wait_until(HANG, "every worker checks the last assignment", || {
         let lines = capture.lines();
+        let assigned = lines.iter().filter(|line| line.contains(ASSIGNED)).count();
         let last = lines.iter().rposition(|line| line.contains(ASSIGNED));
         let checked = lines.iter().skip(last.unwrap_or(0));
-        let joined = member.assignment().is_ok_and(|owned| owned.count() == 1);
-        joined && checked.filter(|line| line.contains(OWNED)).count() == 2
+        assigned >= assignments && checked.filter(|line| line.contains(OWNED)).count() == workers
     });
     let lines = capture.lines();
     let unowned: Vec<_> = lines.iter().filter(|l| l.contains(UNOWNED)).collect();
     assert!(unowned.is_empty(), "{unowned:#?}");
+}
+
+/// Pins what the check reads from a real group. Two workers own one work
+/// partition each, so a member missing from the read would leave a gap. A
+/// third worker then owns nothing, and every worker still finds an owner for
+/// every partition. No worker leaves the group to repair it.
+#[test]
+#[ignore = "requires Docker"]
+fn every_worker_finds_an_owner_for_each_partition() {
+    let capture = LogCapture::install_global(tracing::Level::DEBUG);
+    let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
+    let brokers = kafka.bootstrap().to_owned();
+    let io = one_worker_runtime();
+    let mut topics = support::topics::feed_topics();
+    for topic in topics.iter_mut().filter(|topic| topic.name == WORK) {
+        topic.num_partitions = 2;
+    }
+    support::create_visible(&brokers, &topics);
+
+    let group = spate_test::unique_name("coverage");
+    let section = section(&feed_yaml(&brokers, &group, "", ""));
+    let connect = || KafkaFeed::from_section(&section, io.handle()).expect("connect");
+    let _two = [connect(), connect()];
+    all_checked(&capture, 2, 2);
+    let _third = connect();
+    // Each of the three accepts an assignment once the third has joined.
+    all_checked(&capture, 5, 3);
 }

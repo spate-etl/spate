@@ -69,6 +69,10 @@
 //! guard of [`MAX_DEPTH`] bounds it; nothing here panics or loops
 //! unboundedly on any input.
 //!
+//! Nested maps are open together, and each holds its table. The open maps of
+//! a datum therefore share an allowance of 8,192 reserved entries. A map over
+//! its share still decodes, and its table grows as it fills.
+//!
 //! Collections carry a per-datum item budget of `max(payload length,
 //! 65 536)` claimed items, charged as each block opens. A legitimate item
 //! costs at least one wire byte except for zero-width shapes (an array of
@@ -126,6 +130,10 @@ pub(crate) const VALUE_MAX_DEPTH: u16 = {
 /// datum's collections may claim at most `max(payload length, this)` items
 /// in total, so zero-width items cannot drive an unbounded walk.
 const MIN_ITEMS_BUDGET: u64 = 1 << 16;
+
+/// Map entries one datum may have reserved and not yet returned (see
+/// [`Cursor::reserve`]).
+const RESERVABLE_ENTRIES: usize = 1 << 13;
 
 /// Bytes [`check_datum`] admits per byte of datum, and per byte of the item
 /// budget's floor, for the `Value` tree apache-avro builds from it.
@@ -244,6 +252,8 @@ pub(crate) struct Cursor<'de> {
     items_budget: u64,
     built_budget: u64,
     built_limit: u64,
+    /// What is left of [`RESERVABLE_ENTRIES`].
+    reservable: usize,
 }
 
 impl<'de> Cursor<'de> {
@@ -256,6 +266,7 @@ impl<'de> Cursor<'de> {
             items_budget,
             built_budget: built_limit,
             built_limit,
+            reservable: RESERVABLE_ENTRIES,
             buf,
         }
     }
@@ -279,6 +290,21 @@ impl<'de> Cursor<'de> {
                 self.items_budget
             ))),
         }
+    }
+
+    /// Take the entries a map that claims `claimed` of them may reserve. The
+    /// map adds them back to `reservable` when it ends.
+    #[inline]
+    fn reserve(&mut self, claimed: u64) -> usize {
+        // Nested maps are open together, and the same bytes left would justify
+        // the claim of each. A map takes at most half of what is left, so a
+        // large map leaves some for the maps inside it.
+        let entries = usize::try_from(claimed)
+            .unwrap_or(usize::MAX)
+            .min(self.remaining())
+            .min(self.reservable / 2);
+        self.reservable -= entries;
+        entries
     }
 
     /// Charge `bytes` of the `Value` tree a decode would build against the
@@ -1467,15 +1493,18 @@ struct BlockMapAccess<'a, 'de> {
     depth: u16,
     remaining: u64,
     done: bool,
+    /// Entries this map holds of [`Cursor::reservable`] until it is dropped.
+    reserved: usize,
 }
 
 impl<'a, 'de> BlockMapAccess<'a, 'de> {
     /// Reads the first block header, so [`size_hint`](de::MapAccess::size_hint)
-    /// carries that block's count before the visitor builds its table. A table
-    /// grows by rehashing every entry, so one reservation pays for the header
-    /// read. [`BlockSeqAccess`] leaves its header to the first element on
-    /// purpose: a `Vec` grows through `realloc`, which an allocator that
-    /// extends in place serves for almost nothing.
+    /// carries that block's count before the visitor builds its table, up to
+    /// what [`Cursor::reserve`] grants. A table grows by rehashing every entry,
+    /// so one reservation pays for the header read. [`BlockSeqAccess`] leaves
+    /// its header to the first element on purpose: a `Vec` grows through
+    /// `realloc`, which an allocator that extends in place serves for almost
+    /// nothing.
     fn new(
         cur: &'a mut Cursor<'de>,
         value: &'a Schema,
@@ -1486,6 +1515,7 @@ impl<'a, 'de> BlockMapAccess<'a, 'de> {
         let mut done = false;
         let mut remaining = 0;
         BlockSeqAccess::refill(cur, &mut done, &mut remaining)?;
+        let reserved = cur.reserve(remaining);
         Ok(BlockMapAccess {
             cur,
             value,
@@ -1494,7 +1524,14 @@ impl<'a, 'de> BlockMapAccess<'a, 'de> {
             depth,
             remaining,
             done,
+            reserved,
         })
+    }
+}
+
+impl Drop for BlockMapAccess<'_, '_> {
+    fn drop(&mut self) {
+        self.cur.reservable += self.reserved;
     }
 }
 
@@ -1533,7 +1570,7 @@ impl<'de> de::MapAccess<'de> for BlockMapAccess<'_, 'de> {
     fn size_hint(&self) -> Option<usize> {
         usize::try_from(self.remaining)
             .ok()
-            .map(|r| r.min(self.cur.remaining()))
+            .map(|r| r.min(self.reserved))
     }
 }
 
@@ -2068,6 +2105,7 @@ impl<'de> de::Deserializer<'de> for DatumDeserializer<'_, 'de> {
 mod tests {
     use super::*;
     use serde::Deserialize;
+    use serde::de::MapAccess as _;
 
     /// Zigzag-varint encode, the test-side twin of `Cursor::zag_i64`.
     fn zig(n: i64) -> Vec<u8> {
@@ -2145,6 +2183,154 @@ mod tests {
 
         let err = decode::<Ignores>(&schema(MAP), &zig(1_000_000)).unwrap_err();
         assert!(err.0.contains("item budget"), "{err}");
+    }
+
+    /// Opens the map at the cursor, as both map entry points do.
+    fn open<'a, 'de>(cur: &'a mut Cursor<'de>, names: &'a Names) -> BlockMapAccess<'a, 'de> {
+        BlockMapAccess::new(cur, &Schema::Long, names, None, 1).unwrap()
+    }
+
+    /// The hint of a map that claims `entries`, with enough bytes after it.
+    fn hint_for(entries: i64) -> Option<usize> {
+        let mut datum = zig(entries);
+        datum.resize(datum.len() + 20_000, 0);
+        open(&mut Cursor::new(&datum), &Names::default()).size_hint()
+    }
+
+    #[test]
+    fn a_map_hints_its_claim_up_to_half_the_allowance() {
+        assert_eq!(hint_for(4_095), Some(4_095));
+        assert_eq!(hint_for(4_096), Some(4_096));
+        assert_eq!(hint_for(4_097), Some(4_096));
+    }
+
+    #[test]
+    fn a_map_hint_is_capped_by_the_bytes_left() {
+        let mut datum = zig(1_000);
+        datum.extend([2, b'k', 2]);
+        let mut cur = Cursor::new(&datum);
+        assert_eq!(open(&mut cur, &Names::default()).size_hint(), Some(3));
+    }
+
+    #[test]
+    fn a_map_hint_falls_to_the_entries_still_to_come() {
+        let mut datum = zig(3);
+        datum.extend([2, b'a', 2, 2, b'b', 4, 2, b'c', 6, 0]);
+        let (mut cur, names) = (Cursor::new(&datum), Names::default());
+        let mut map = open(&mut cur, &names);
+        assert_eq!(map.size_hint(), Some(3));
+        assert_eq!(map.next_entry::<&str, i64>().unwrap(), Some(("a", 1)));
+        assert_eq!(map.size_hint(), Some(2));
+    }
+
+    /// A map returns exactly its own share when it is dropped, whether or not
+    /// its entries were read.
+    #[test]
+    fn a_dropped_map_returns_its_share() {
+        let mut datum = zig(5_000).repeat(4);
+        datum.resize(datum.len() + 20_000, 0);
+        let (mut cur, names) = (Cursor::new(&datum), Names::default());
+        let outer = open(&mut cur, &names);
+        assert_eq!(outer.size_hint(), Some(4_096));
+        assert_eq!(open(outer.cur, &names).size_hint(), Some(2_048));
+        assert_eq!(open(outer.cur, &names).size_hint(), Some(2_048));
+        drop(outer);
+        assert_eq!(open(&mut cur, &names).size_hint(), Some(4_096));
+    }
+
+    /// Records the hint of each map it opens, `maps` levels deep.
+    struct Hints<'h> {
+        seen: &'h std::cell::RefCell<Vec<Option<usize>>>,
+        maps: usize,
+        any: bool,
+    }
+
+    impl<'de> DeserializeSeed<'de> for Hints<'_> {
+        type Value = ();
+        fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
+            if self.any {
+                d.deserialize_any(self)
+            } else {
+                d.deserialize_map(self)
+            }
+        }
+    }
+
+    impl<'de> Visitor<'de> for Hints<'_> {
+        type Value = ();
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a map")
+        }
+        fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+            self.seen.borrow_mut().push(map.size_hint());
+            if self.maps > 1 {
+                map.next_key::<&str>()?;
+                map.next_value_seed(Hints {
+                    maps: self.maps - 1,
+                    ..self
+                })?;
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn nested_maps_share_one_allowance_at_both_entry_points() {
+        const NESTED: &str =
+            r#"{"type":"map","values":{"type":"map","values":{"type":"map","values":"long"}}}"#;
+        let sch = schema(NESTED);
+        let names = compile_names(&sch).unwrap();
+        let mut level = zig(5_000);
+        level.extend([2, b'k']);
+        let mut datum = level.repeat(3);
+        datum.resize(datum.len() + 20_000, 0);
+        for any in [false, true] {
+            let seen = std::cell::RefCell::default();
+            let hints = Hints {
+                seen: &seen,
+                maps: 3,
+                any,
+            };
+            hints
+                .deserialize(DatumDeserializer {
+                    cur: &mut Cursor::new(&datum),
+                    schema: &sch,
+                    names: &names,
+                    enclosing: None,
+                    depth: 0,
+                })
+                .unwrap();
+            assert_eq!(
+                seen.into_inner(),
+                [Some(4_096), Some(2_048), Some(1_024)],
+                "any: {any}"
+            );
+        }
+    }
+
+    /// The allowance limits what is reserved and no map's length.
+    #[test]
+    fn a_map_over_the_allowance_decodes_every_entry() {
+        const NESTED: &str = r#"{"type":"map","values":{"type":"map","values":"long"}}"#;
+        let mut datum = zig(10_000);
+        for i in 0..10_000 {
+            let key = format!("k{i}");
+            datum.extend(zig(key.len() as i64));
+            datum.extend(key.bytes());
+            datum.extend([2, 2, b'v']);
+            datum.extend(zig(i));
+            datum.push(0);
+        }
+        datum.push(0);
+        let got: QualityMap<String, QualityMap<String, i64>> =
+            decode(&schema(NESTED), &datum).unwrap();
+        let want: QualityMap<_, _> = (0..10_000)
+            .map(|i| {
+                let inner: QualityMap<_, _> = [("v".to_owned(), i)].into_iter().collect();
+                (format!("k{i}"), inner)
+            })
+            .collect();
+        assert!(got == want, "{} entries decoded", got.len());
     }
 
     const LONG_ARRAY: &str = r#"{"type":"array","items":"long"}"#;

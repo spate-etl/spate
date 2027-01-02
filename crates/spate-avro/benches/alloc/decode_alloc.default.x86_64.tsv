@@ -10,7 +10,7 @@ decode_datum_typed.flat_record	8	0	142
 decode_long_text.long_text	4000	0	640000
 decode_malformed_datum_typed.truncated_datum	11666	2000	354161
 decode_malformed_serde_typed.truncated_datum	4000	2000	266024
-decode_map_heavy.large_map	200020	0	11791560
+decode_map_heavy.large_map	200040	0	17198600
 decode_map_heavy.map_heavy	2050000	0	143220000
 decode_nested_maps.nested_maps	520002	0	23923844
 decode_recursive.recursive_refs	62000	0	992000

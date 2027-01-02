@@ -281,6 +281,7 @@ mod tests {
     use crate::client::Owners;
     use crate::feed::tests::core_on;
     use crate::feed::{depth, inflight::Tp};
+    use rdkafka::error::{KafkaError, RDKafkaErrorCode};
     use spate_core::clock::TestClock;
     use std::sync::Mutex;
     use std::sync::mpsc;
@@ -467,7 +468,7 @@ mod tests {
 
     /// Pins that an answer the check cannot go by counts as no gap, asks for
     /// no repair and never stops the feed, and that the first failure ends
-    /// the check. A deleted topic fails the read as Fatal.
+    /// the check.
     #[test]
     fn a_read_that_fails_is_tried_again() {
         let fatal = || error(FeedErrorKind::Fatal);
@@ -667,6 +668,30 @@ mod tests {
         drop(requests);
         depth::run(&core, &group, &received);
         assert_eq!(asked(&group), 1);
+    }
+
+    /// Pins that a check told a topic is unknown does not report it, which
+    /// would stop the feed if the topic stayed unknown.
+    #[test]
+    fn a_check_does_not_report_an_unknown_topic() {
+        for (topic, calls) in [(WORK, 1), (RETRY, 2)] {
+            let (core, clock) = assigned(&[WORK, RETRY]);
+            clock.advance(FIRST_WAIT);
+            let mut group = Group::of(&[WORK, RETRY], ME);
+            let unknown = KafkaError::MetadataFetch(RDKafkaErrorCode::UnknownTopicOrPartition);
+            group.unlisted = Some((topic, error(FeedErrorKind::Retryable).with_source(unknown)));
+            let (requests, received) = mpsc::channel();
+            std::thread::scope(|s| {
+                let (core, group) = (&core, &group);
+                s.spawn(move || depth::run(core, group, &received));
+                spate_test::wait_until(spate_test::HANG, "the check", || {
+                    left(core) == Some(2 * FIRST_WAIT)
+                });
+                drop(requests);
+            });
+            assert_eq!(group.calls().len(), calls);
+            assert!(core.lock().missing.is_none(), "{topic}");
+        }
     }
 
     /// Pins that a check the feed's stop overtakes sends no further request.

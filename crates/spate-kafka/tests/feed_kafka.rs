@@ -1661,8 +1661,9 @@ fn an_open_transaction_on_the_attempt_topic_keeps_the_attempt_cap() {
     });
 }
 
-/// A dead-letter topic deleted while a bounded job runs fails the job at its
-/// next read of the topic, naming it. Regression for #1756.
+/// A dead-letter topic deleted while a bounded job runs fails the job, naming
+/// it, at a read of the topic once it has been unknown for 5 s. The feed's
+/// clock is the system's, so the job waits that long. Regression for #1756.
 #[test]
 #[ignore = "requires Docker"]
 fn a_deleted_dead_letter_topic_fails_the_bounded_job() {

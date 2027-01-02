@@ -387,10 +387,16 @@ impl Refetch {
     }
 
     /// Latch the feed on a Fatal `error`, and log any other, met while
-    /// `doing`, as in "reading the log start of `units` partition 0".
+    /// `doing`, as in "reading the log start of `units` partition 0". An
+    /// unknown topic is left for the depth thread to ask the cluster about,
+    /// and the units stay parked.
     fn on_error(&self, doing: &str, error: &KafkaError) {
         let failed = format!("the refetch reader failed while {doing}");
-        if crate::error::classify_kafka_error(error, true) == ErrorClass::Fatal {
+        if super::unknown_topic(error) {
+            self.core.suspect_missing(
+                &FeedError::new(FeedErrorKind::Retryable, failed).with_source(error.clone()),
+            );
+        } else if crate::error::classify_kafka_error(error, true) == ErrorClass::Fatal {
             self.core.latch_error(
                 FeedError::new(FeedErrorKind::Fatal, failed).with_source(error.clone()),
             );

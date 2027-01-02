@@ -517,7 +517,11 @@ impl Driver {
             self.assigned_once,
             text.as_deref(),
         );
-        if class == ErrorClass::Fatal {
+        // Before the first assignment the class is Retryable, and the startup
+        // deadline covers a topic that stays unknown.
+        if self.assigned_once && super::unknown_topic(error) {
+            self.core.suspect_missing(&failed);
+        } else if class == ErrorClass::Fatal {
             self.core.latch_error(failed);
         } else {
             self.core.lock().signal.fail_soon(failed);

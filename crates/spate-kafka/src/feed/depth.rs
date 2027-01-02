@@ -9,6 +9,10 @@
 //! the group member's poll thread and none counts against its poll
 //! interval (INV-2). [`Offsets`] is the seam the unit tests script.
 //!
+//! The thread also asks the cluster again about a topic one broker did not
+//! know, and stops the feed when the topic is still unknown after
+//! [`TOPIC_WAIT`].
+//!
 //! That consumer reads at `read_uncommitted`, so an end offset is the high
 //! watermark and counts a confirmed write behind another writer's open
 //! transaction. At `read_committed` it would read the last stable offset, and
@@ -17,7 +21,8 @@
 //! record behind an open transaction each read as one.
 
 use super::inflight::Tp;
-use super::{Core, LatchOnPanic, Topics, coverage};
+use super::startup::TOPIC_WAIT;
+use super::{Core, LatchOnPanic, Topics, coverage, unknown_topic};
 use crate::client::{Owners, list_offsets, read_group};
 use rdkafka::consumer::{BaseConsumer, Consumer, ConsumerContext};
 use rdkafka::error::{KafkaError, RDKafkaErrorCode};
@@ -25,9 +30,10 @@ use rdkafka::{Offset, TopicPartitionList};
 use spate_core::clock::{Clock as _, SystemClock};
 use spate_core::error::ErrorClass;
 use spate_core::feed::{Depth, DepthOf, DepthReporter, FeedError, FeedErrorKind};
+use std::cell::Cell;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The bound on each metadata, offset and group request.
 const REQUEST_BOUND: Duration = Duration::from_secs(5);
@@ -262,15 +268,45 @@ pub(crate) fn dead_letter_depth(
     Ok(depth)
 }
 
-/// [`Offsets`] that refuses a request once the feed has stopped, so a read
-/// in flight ends after the request it is on and the feed's drop waits for
-/// one request at most.
-struct UntilStopped<'a> {
+/// [`Offsets`] as the depth thread reads them.
+///
+/// It refuses a request once the feed has stopped, so a read in flight ends
+/// after the request it is on and the feed's drop waits for one request at
+/// most.
+///
+/// It also gives an unknown topic [`TOPIC_WAIT`] to be listed. The work, retry
+/// and attempt topics go to [`Core::suspect_missing`]. An unknown dead-letter
+/// topic only fails the read, with a Fatal error once the wait has passed: a
+/// bounded job ends on that error, and a continuous run warns and goes on.
+struct ForFeed<'a> {
     offsets: &'a dyn Offsets,
     core: &'a Core,
+    /// Whether an unknown work, retry or attempt topic is reported.
+    reports: bool,
+    /// When the dead-letter topic was first unknown, cleared once it is
+    /// listed.
+    dead_letter_missing: Cell<Option<Instant>>,
 }
 
-impl UntilStopped<'_> {
+impl<'a> ForFeed<'a> {
+    fn new(offsets: &'a dyn Offsets, core: &'a Core) -> Self {
+        ForFeed {
+            offsets,
+            core,
+            reports: true,
+            dead_letter_missing: Cell::new(None),
+        }
+    }
+
+    /// The same reads for the check of the group, which never stops the feed
+    /// over a topic it cannot read.
+    fn for_coverage(offsets: &'a dyn Offsets, core: &'a Core) -> Self {
+        ForFeed {
+            reports: false,
+            ..Self::new(offsets, core)
+        }
+    }
+
     fn check(&self) -> Result<(), FeedError> {
         if self.core.stopped() {
             return Err(FeedError::new(
@@ -282,10 +318,31 @@ impl UntilStopped<'_> {
     }
 }
 
-impl Offsets for UntilStopped<'_> {
+impl Offsets for ForFeed<'_> {
     fn partitions(&self, topic: &Arc<str>) -> Result<Vec<i32>, FeedError> {
         self.check()?;
-        self.offsets.partitions(topic)
+        let read = self.offsets.partitions(topic);
+        let dead_letter = *topic == self.core.topics().dead_letter;
+        match &read {
+            Ok(_) if dead_letter => self.dead_letter_missing.set(None),
+            Err(failed) if let Some(source) = unlisted(failed) => {
+                if !dead_letter {
+                    if self.reports {
+                        self.core.suspect_missing(failed);
+                    }
+                    return read;
+                }
+                let now = self.core.clock().now();
+                let since = self.dead_letter_missing.get().unwrap_or(now);
+                self.dead_letter_missing.set(Some(since));
+                if now.saturating_duration_since(since) >= TOPIC_WAIT {
+                    return Err(FeedError::new(FeedErrorKind::Fatal, failed.reason())
+                        .with_source(source.clone()));
+                }
+            }
+            _ => {}
+        }
+        read
     }
 
     fn committed(&self, partitions: &[Partition]) -> Result<Vec<Offset>, FeedError> {
@@ -308,8 +365,41 @@ impl Offsets for UntilStopped<'_> {
     }
 }
 
-/// Answer each depth request from `requests`, and check between them that
-/// every partition has an owner, until the feed drops its sender or stops.
+/// The client's error behind a metadata read that `failed` because the cluster
+/// does not list the topic.
+fn unlisted(failed: &FeedError) -> Option<&KafkaError> {
+    spate_core::error::find_source::<KafkaError>(failed).filter(|e| unknown_topic(e))
+}
+
+/// Ask the cluster again about a topic a broker did not know, once
+/// [`TOPIC_WAIT`] has passed since the first report. Stops the feed when the
+/// work, retry or attempt topic is still unknown, and clears the report when
+/// all three are listed. A read that fails for another reason keeps the report
+/// for the next call.
+fn settle_missing(core: &Core, offsets: &dyn Offsets) {
+    let Some(since) = core.lock().missing else {
+        return;
+    };
+    if core.latched() || core.clock().now().saturating_duration_since(since) < TOPIC_WAIT {
+        return;
+    }
+    let topics = core.topics();
+    for topic in [&topics.work, &topics.retry, &topics.attempt] {
+        if let Err(failed) = offsets.partitions(topic) {
+            if unlisted(&failed).is_some() {
+                core.latch_running(failed);
+            }
+            // Each further read could wait out its bound as well.
+            return;
+        }
+    }
+    core.lock().missing = None;
+    tracing::info!("the cluster lists the feed's topics again; the feed goes on");
+}
+
+/// Answer each depth request from `requests` until the feed drops its
+/// sender or stops. Between them, settle a topic reported unknown and check
+/// that every partition has an owner.
 pub(crate) fn run(
     core: &Arc<Core>,
     offsets: &dyn Offsets,
@@ -320,7 +410,8 @@ pub(crate) fn run(
         thread: "depth",
     };
     let mut hold = Hold::default();
-    let offsets: &dyn Offsets = &UntilStopped { offsets, core };
+    let group: &dyn Offsets = &ForFeed::for_coverage(offsets, core);
+    let offsets: &dyn Offsets = &ForFeed::new(offsets, core);
     loop {
         let (of, reporter) = match requests.recv_timeout(SERVE_EVERY) {
             Ok(request) => request,
@@ -328,7 +419,8 @@ pub(crate) fn run(
                 if let Some(rejected) = offsets.serve(SERVE_WAIT) {
                     core.latch_error(rejected);
                 }
-                coverage::check(core, offsets);
+                settle_missing(core, offsets);
+                coverage::check(core, group);
                 continue;
             }
             Err(RecvTimeoutError::Disconnected) => return,
@@ -376,24 +468,17 @@ pub(crate) fn run(
         // The source checks a reading only when it polls, so the answer
         // ends its park.
         core.lock().signal.wake();
-        coverage::check(core, offsets);
+        settle_missing(core, offsets);
+        coverage::check(core, group);
     }
 }
 
-/// What a failed read asked the cluster about.
-#[derive(Clone, Copy, Debug)]
-enum Asked {
-    /// A topic's metadata. Startup found every topic before the first read,
-    /// so a topic the cluster does not know has been deleted.
-    Topic,
-    /// The offsets of partitions the metadata listed. A broker can answer
-    /// that it does not know a partition just added to its topic.
-    Partitions,
-}
-
-/// The class of a failed read, from the crate's table of consumer codes.
-fn classify_read(e: &KafkaError, asked: Asked) -> FeedErrorKind {
-    match crate::error::classify_kafka_error(e, matches!(asked, Asked::Topic)) {
+/// The class of a failed read, from the crate's table of consumer codes. An
+/// unknown topic or partition is Retryable: a broker answers so for a partition
+/// just added to its topic, and for a topic it has not learned of, and
+/// [`ForFeed`] decides when a topic has been unknown for too long.
+fn classify_read(e: &KafkaError) -> FeedErrorKind {
+    match crate::error::classify_kafka_error(e, false) {
         ErrorClass::Fatal => FeedErrorKind::Fatal,
         _ => FeedErrorKind::Retryable,
     }
@@ -401,13 +486,13 @@ fn classify_read(e: &KafkaError, asked: Asked) -> FeedErrorKind {
 
 /// A failed read of partitions' offsets.
 fn partitions_error(doing: &str, e: &KafkaError) -> FeedError {
-    FeedError::new(classify_read(e, Asked::Partitions), doing).with_source(e.clone())
+    FeedError::new(classify_read(e), doing).with_source(e.clone())
 }
 
 /// A failed read of `topic`'s metadata.
 fn topic_error(topic: &str, e: &KafkaError) -> FeedError {
     FeedError::new(
-        classify_read(e, Asked::Topic),
+        classify_read(e),
         format!("reading the partitions of `{topic}`"),
     )
     .with_source(e.clone())
@@ -626,9 +711,9 @@ mod tests {
     use crate::client::testing::raw;
     use crate::context::SourceHooks;
     use crate::feed::KafkaFeed;
-    use crate::feed::tests::core;
+    use crate::feed::tests::{core, core_on};
     use crate::testutil::mock::MockKafka;
-    use spate_core::clock::{Stopwatch, SystemClock};
+    use spate_core::clock::{Stopwatch, SystemClock, TestClock};
     use spate_core::hash::FastMap;
     use spate_test::HANG;
     use spate_test_support::one_worker_runtime;
@@ -645,6 +730,8 @@ mod tests {
         ends: FastMap<(String, i32), i64>,
         fail_committed: Option<FeedError>,
         fail_listed: Option<FeedError>,
+        /// The code each topic's metadata read fails with.
+        fail_topics: Mutex<FastMap<String, RDKafkaErrorCode>>,
         calls: Mutex<Vec<String>>,
     }
 
@@ -666,6 +753,26 @@ mod tests {
         fn calls(&self) -> Vec<String> {
             self.calls.lock().unwrap().clone()
         }
+
+        /// One empty partition of each of `core`'s topics.
+        fn listing(core: &Core) -> Scripted {
+            let t = core.topics();
+            [&t.work, &t.retry, &t.dead_letter, &t.attempt]
+                .into_iter()
+                .fold(Scripted::default(), |scripted, topic| {
+                    scripted.topic(topic, &[(0, Offset::Invalid, 0, 0)])
+                })
+        }
+
+        /// Fail each metadata read of `topic` with `code`, or answer it again
+        /// on `None`.
+        fn answer(&self, topic: &str, code: Option<RDKafkaErrorCode>) {
+            let mut failing = self.fail_topics.lock().unwrap();
+            match code {
+                Some(code) => failing.insert(topic.to_owned(), code),
+                None => failing.remove(topic),
+            };
+        }
     }
 
     impl Offsets for Scripted {
@@ -678,6 +785,9 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push(format!("partitions {topic}"));
+            if let Some(code) = self.fail_topics.lock().unwrap().get(&**topic) {
+                return Err(topic_error(topic, &KafkaError::MetadataFetch(*code)));
+            }
             Ok(self.partitions.get(&**topic).cloned().unwrap_or_default())
         }
 
@@ -1308,11 +1418,11 @@ mod tests {
         assert_eq!(named(&partitions[..1]), "`units`");
     }
 
-    /// Pins that a topic the cluster no longer knows fails the read for good,
-    /// so a deleted topic never reads as drained and is not read again.
+    /// Pins that a topic the cluster does not know fails the read, so a deleted
+    /// topic never reads as drained, with an error [`unlisted`] recognizes.
     /// Regression for #1756.
     #[test]
-    fn a_topic_the_cluster_does_not_know_fails_the_read_for_good() {
+    fn a_topic_the_cluster_does_not_know_fails_the_read() {
         use rdkafka::types::RDKafkaRespErr;
         let cluster = MockKafka::new();
         cluster.create_topic("dead", 1, 1).expect("create topic");
@@ -1331,12 +1441,9 @@ mod tests {
         );
         let reads = Brokers::new(consumer, "workers");
         let e = reads.partitions(&Arc::from("dead")).unwrap_err();
-        assert_eq!(e.kind(), FeedErrorKind::Fatal, "{e}");
+        assert_eq!(e.kind(), FeedErrorKind::Retryable, "{e}");
         assert!(e.reason().contains("`dead`"), "{e}");
-        assert!(
-            spate_core::error::find_source::<rdkafka::error::KafkaError>(&e).is_some(),
-            "{e:?}"
-        );
+        assert!(unlisted(&e).is_some(), "{e:?}");
     }
 
     /// A panic on the depth thread latches the feed, so the run fails where
@@ -1391,43 +1498,45 @@ mod tests {
         assert_eq!(e.kind(), FeedErrorKind::Retryable);
     }
 
+    /// [`Scripted`] that stops the feed during request `at`.
+    struct StopsAt {
+        scripted: Scripted,
+        core: Arc<Core>,
+        at: usize,
+        seen: AtomicUsize,
+    }
+    impl StopsAt {
+        fn tick(&self) {
+            if self.seen.fetch_add(1, Ordering::SeqCst) + 1 == self.at {
+                self.core.stop.store(true, Ordering::Release);
+            }
+        }
+    }
+    impl Offsets for StopsAt {
+        fn owners(&self, _: &[&Arc<str>]) -> Result<Option<Owners>, FeedError> {
+            Ok(None)
+        }
+
+        fn partitions(&self, topic: &Arc<str>) -> Result<Vec<i32>, FeedError> {
+            self.tick();
+            self.scripted.partitions(topic)
+        }
+        fn committed(&self, partitions: &[Partition]) -> Result<Vec<Offset>, FeedError> {
+            self.tick();
+            self.scripted.committed(partitions)
+        }
+        fn listed(&self, partitions: &[Partition], at: Offset) -> Result<Vec<i64>, FeedError> {
+            self.tick();
+            self.scripted.listed(partitions, at)
+        }
+    }
+
     /// Pins that a feed stopped during any request of a read, of the feed or
     /// of the dead letters, sends none of the requests after it. The read
     /// settles Retryable, and the feed's drop waits for one request at most.
     /// Regression for #1761.
     #[test]
     fn a_feed_stopped_at_any_request_of_a_read_sends_no_further_request() {
-        struct StopsAt {
-            scripted: Scripted,
-            core: Arc<Core>,
-            at: usize,
-            seen: AtomicUsize,
-        }
-        impl StopsAt {
-            fn tick(&self) {
-                if self.seen.fetch_add(1, Ordering::SeqCst) + 1 == self.at {
-                    self.core.stop.store(true, Ordering::Release);
-                }
-            }
-        }
-        impl Offsets for StopsAt {
-            fn owners(&self, _: &[&Arc<str>]) -> Result<Option<Owners>, FeedError> {
-                Ok(None)
-            }
-
-            fn partitions(&self, topic: &Arc<str>) -> Result<Vec<i32>, FeedError> {
-                self.tick();
-                self.scripted.partitions(topic)
-            }
-            fn committed(&self, partitions: &[Partition]) -> Result<Vec<Offset>, FeedError> {
-                self.tick();
-                self.scripted.committed(partitions)
-            }
-            fn listed(&self, partitions: &[Partition], at: Offset) -> Result<Vec<i64>, FeedError> {
-                self.tick();
-                self.scripted.listed(partitions, at)
-            }
-        }
         for (of, requests_in_a_read) in [(DepthOf::Feed, 5), (DepthOf::DeadLetters, 2)] {
             for at in 1..requests_in_a_read {
                 let core = Arc::new(core(3));
@@ -1798,19 +1907,16 @@ mod tests {
             RDKafkaErrorCode::TopicAuthorizationFailed,
             RDKafkaErrorCode::ClusterAuthorizationFailed,
         ] {
-            for asked in [Asked::Topic, Asked::Partitions] {
-                assert_eq!(
-                    classify_read(&KafkaError::MetadataFetch(code), asked),
-                    FeedErrorKind::Fatal,
-                    "{code:?} {asked:?}"
-                );
-            }
+            assert_eq!(
+                classify_read(&KafkaError::MetadataFetch(code)),
+                FeedErrorKind::Fatal,
+                "{code:?}"
+            );
         }
         assert_eq!(
-            classify_read(
-                &KafkaError::MetadataFetch(RDKafkaErrorCode::RequestTimedOut),
-                Asked::Topic
-            ),
+            classify_read(&KafkaError::MetadataFetch(
+                RDKafkaErrorCode::RequestTimedOut
+            )),
             FeedErrorKind::Retryable
         );
     }
@@ -1846,30 +1952,24 @@ mod tests {
     }
 
     /// A read classes its failure by the crate's table of consumer codes: a
-    /// code no retry clears is fatal. A topic the cluster does not know is
-    /// one of them for a metadata read, where it means a deleted topic, and
-    /// is retried for an offset read, where a partition just added answers
-    /// the same code. Regression for #1756.
+    /// code no retry clears is fatal. An unknown topic or partition is
+    /// retried, because a broker answers so for a topic it has not learned of
+    /// and for a partition just added. Regression for #1756 and #3219.
     #[test]
     fn a_read_classes_its_failure_by_the_consumer_table() {
         use FeedErrorKind::{Fatal, Retryable};
-        for (code, of_topic, of_partitions) in [
-            (RDKafkaErrorCode::UnknownTopicOrPartition, Fatal, Retryable),
-            (RDKafkaErrorCode::Authentication, Fatal, Fatal),
-            (RDKafkaErrorCode::SaslAuthenticationFailed, Fatal, Fatal),
-            (RDKafkaErrorCode::InvalidTopic, Fatal, Fatal),
-            (RDKafkaErrorCode::LeaderNotAvailable, Retryable, Retryable),
+        for (code, kind) in [
+            (RDKafkaErrorCode::UnknownTopicOrPartition, Retryable),
+            (RDKafkaErrorCode::Authentication, Fatal),
+            (RDKafkaErrorCode::SaslAuthenticationFailed, Fatal),
+            (RDKafkaErrorCode::InvalidTopic, Fatal),
+            (RDKafkaErrorCode::LeaderNotAvailable, Retryable),
         ] {
             let e = KafkaError::MetadataFetch(code);
-            assert_eq!(classify_read(&e, Asked::Topic), of_topic, "{code:?}");
-            assert_eq!(
-                classify_read(&e, Asked::Partitions),
-                of_partitions,
-                "{code:?}"
-            );
+            assert_eq!(classify_read(&e), kind, "{code:?}");
         }
         let no_code = KafkaError::Subscription("no code".into());
-        assert_eq!(classify_read(&no_code, Asked::Topic), Retryable);
+        assert_eq!(classify_read(&no_code), Retryable);
     }
 
     /// Pins that an offset read a broker answers `UnknownTopicOrPartition`
@@ -1913,5 +2013,223 @@ mod tests {
         ] {
             assert_eq!(kind(code), FeedErrorKind::Retryable, "{code:?}");
         }
+    }
+
+    const UNKNOWN: RDKafkaErrorCode = RDKafkaErrorCode::UnknownTopicOrPartition;
+
+    /// A core on `clock` that was told a topic is unknown.
+    fn suspecting(clock: &Arc<TestClock>) -> Core {
+        let core = core_on(3, Arc::clone(clock));
+        report(&core);
+        assert!(core.lock().missing.is_some());
+        core
+    }
+
+    /// Report the work topic unknown, as a reader does.
+    fn report(core: &Core) {
+        core.suspect_missing(&topic_error("units", &KafkaError::MetadataFetch(UNKNOWN)));
+    }
+
+    const LISTINGS: [&str; 3] = [
+        "partitions units",
+        "partitions units-retry",
+        "partitions units-attempts",
+    ];
+
+    /// Pins when the cluster is asked again: with nothing reported or a
+    /// nanosecond before [`TOPIC_WAIT`] it is not, and at it the work, retry
+    /// and attempt topics are each read. All three listed clears the report,
+    /// and a later one waits [`TOPIC_WAIT`] of its own.
+    #[test]
+    fn an_unknown_topic_is_asked_about_again_after_the_wait() {
+        let clock = TestClock::frozen();
+        let core = core_on(3, Arc::clone(&clock));
+        let offsets = Scripted::listing(&core);
+        clock.advance(TOPIC_WAIT);
+        settle_missing(&core, &offsets);
+        assert!(offsets.calls().is_empty(), "nothing was reported");
+        for round in 1..=2 {
+            let before = offsets.calls().len();
+            report(&core);
+            clock.advance(TOPIC_WAIT - Duration::from_nanos(1));
+            settle_missing(&core, &offsets);
+            assert_eq!(offsets.calls().len(), before, "round {round}, too early");
+            // A repeat does not put the check off.
+            report(&core);
+            clock.advance(Duration::from_nanos(1));
+            settle_missing(&core, &offsets);
+            assert_eq!(offsets.calls()[before..], LISTINGS, "round {round}");
+            assert!(core.lock().missing.is_none(), "round {round}");
+        }
+        assert!(!core.latched());
+    }
+
+    /// Pins that each of the three topics stops the feed when it is still
+    /// unknown after the wait, naming that topic, and that the cluster is not
+    /// asked again after that.
+    #[test]
+    fn a_topic_still_unknown_after_the_wait_stops_the_feed() {
+        for topic in ["units", "units-retry", "units-attempts"] {
+            let clock = TestClock::frozen();
+            let core = suspecting(&clock);
+            let offsets = Scripted::listing(&core);
+            offsets.answer(topic, Some(UNKNOWN));
+            clock.advance(TOPIC_WAIT);
+            settle_missing(&core, &offsets);
+            let stopped = core.lock().signal.latched().cloned().expect(topic);
+            assert_eq!(
+                stopped.reason(),
+                format!("reading the partitions of `{topic}`")
+            );
+            let asked = offsets.calls().len();
+            settle_missing(&core, &offsets);
+            assert_eq!(offsets.calls().len(), asked, "{topic}");
+        }
+    }
+
+    /// Pins that a check whose read fails for another reason reads no further
+    /// topic and decides nothing, and that the next one settles it.
+    #[test]
+    fn a_check_that_times_out_is_made_again() {
+        let clock = TestClock::frozen();
+        let core = suspecting(&clock);
+        let offsets = Scripted::listing(&core);
+        offsets.answer("units", Some(RDKafkaErrorCode::OperationTimedOut));
+        clock.advance(TOPIC_WAIT);
+        settle_missing(&core, &offsets);
+        assert_eq!(offsets.calls(), LISTINGS[..1]);
+        assert!(core.lock().missing.is_some() && !core.latched());
+
+        offsets.answer("units", None);
+        settle_missing(&core, &offsets);
+        assert_eq!(offsets.calls()[1..], LISTINGS);
+        assert!(core.lock().missing.is_none() && !core.latched());
+    }
+
+    /// Pins that a feed stopped during a check's first read sends no second
+    /// one, so its drop waits for one request at most.
+    #[test]
+    fn a_feed_stopped_during_a_check_reads_no_further_topic() {
+        let clock = TestClock::frozen();
+        let core = Arc::new(suspecting(&clock));
+        let offsets = StopsAt {
+            scripted: Scripted::listing(&core),
+            core: Arc::clone(&core),
+            at: 1,
+            seen: AtomicUsize::new(0),
+        };
+        clock.advance(TOPIC_WAIT);
+        settle_missing(&core, &ForFeed::new(&offsets, &core));
+        assert_eq!(offsets.scripted.calls(), LISTINGS[..1]);
+        assert!(!core.latched());
+    }
+
+    /// Pins that a check does not stop a feed that is already stopping, which
+    /// would lose its last commit.
+    #[test]
+    fn a_check_does_not_stop_a_stopping_feed() {
+        let clock = TestClock::frozen();
+        let core = suspecting(&clock);
+        core.lock().stopping = true;
+        let offsets = Scripted::listing(&core);
+        offsets.answer("units", Some(UNKNOWN));
+        clock.advance(TOPIC_WAIT);
+        settle_missing(&core, &offsets);
+        assert_eq!(offsets.calls(), LISTINGS[..1]);
+        assert!(!core.latched());
+    }
+
+    /// Pins that `run` checks after a depth request too, so requests that
+    /// follow one another do not put the check off.
+    #[test]
+    fn a_check_follows_a_depth_request() {
+        let clock = TestClock::frozen();
+        let core = Arc::new(suspecting(&clock));
+        let offsets = Scripted::listing(&core);
+        clock.advance(TOPIC_WAIT);
+        let (requests, received) = mpsc::channel();
+        let (reporter, mut reading) = spate_core::feed::depth_reading();
+        requests.send((DepthOf::DeadLetters, reporter)).unwrap();
+        drop(requests);
+        run(&core, &offsets, &received);
+        assert!(reading.try_outcome().unwrap().unwrap().is_empty());
+        assert!(core.lock().missing.is_none());
+        assert_eq!(offsets.calls()[2..], LISTINGS);
+    }
+
+    /// Pins that ten reports of an unknown topic log one warning that names
+    /// the topic, and that finding it listed logs one line.
+    #[test]
+    fn a_reported_topic_is_logged_once_until_it_is_settled() {
+        let clock = TestClock::frozen();
+        let core = core_on(3, Arc::clone(&clock));
+        let offsets = Scripted::listing(&core);
+        let lines = spate_test::capture_logs(tracing::Level::INFO, || {
+            for _ in 0..10 {
+                report(&core);
+            }
+            clock.advance(TOPIC_WAIT);
+            settle_missing(&core, &offsets);
+        });
+        assert_eq!(lines.len(), 2, "{lines:#?}");
+        assert!(
+            lines[0].contains("WARN") && lines[0].contains("`units`"),
+            "{lines:#?}"
+        );
+        assert!(
+            lines[1].contains("INFO") && lines[1].contains("lists the feed's topics"),
+            "{lines:#?}"
+        );
+    }
+
+    /// Pins that a depth read told the work or the retry topic is unknown
+    /// fails Retryable and reports it. Regression for #3219.
+    #[test]
+    fn a_depth_read_reports_an_unknown_topic() {
+        for topic in ["units", "units-retry"] {
+            let core = core(3);
+            let scripted = Scripted::listing(&core);
+            scripted.answer(topic, Some(UNKNOWN));
+            let offsets = ForFeed::new(&scripted, &core);
+            let e = feed_depth(&offsets, core.topics(), &mut Hold::default()).unwrap_err();
+            assert_eq!(e.kind(), FeedErrorKind::Retryable, "{topic}");
+            assert!(core.lock().missing.is_some(), "{topic}");
+            assert!(!core.latched(), "{topic}");
+        }
+    }
+
+    /// Pins how an unknown dead-letter topic fails its depth read: Retryable
+    /// until [`TOPIC_WAIT`] after the first such answer, then Fatal, and from
+    /// the start again once the topic was listed. A read that fails for
+    /// another reason does not restart the wait. It is never reported, because
+    /// a continuous run goes on without the topic. Regression for #1756 and
+    /// #3219.
+    #[test]
+    fn an_unknown_dead_letter_topic_fails_its_read_for_good_after_the_wait() {
+        use FeedErrorKind::{Fatal, Retryable};
+        let clock = TestClock::frozen();
+        let core = core_on(3, Arc::clone(&clock));
+        let scripted = Scripted::listing(&core);
+        let offsets = ForFeed::new(&scripted, &core);
+        let read = |code| {
+            scripted.answer("units-dead", code);
+            dead_letter_depth(&offsets, core.topics())
+        };
+        let unknown = || read(Some(UNKNOWN)).unwrap_err();
+        for round in 1..=2 {
+            assert_eq!(unknown().kind(), Retryable, "round {round}");
+            clock.advance(TOPIC_WAIT - Duration::from_nanos(1));
+            assert_eq!(unknown().kind(), Retryable, "round {round}");
+            let timed_out = read(Some(RDKafkaErrorCode::OperationTimedOut)).unwrap_err();
+            assert_eq!(timed_out.kind(), Retryable, "round {round}");
+            clock.advance(Duration::from_nanos(1));
+            let gone = unknown();
+            assert_eq!(gone.kind(), Fatal, "round {round}");
+            assert_eq!(gone.reason(), "reading the partitions of `units-dead`");
+            assert!(unlisted(&gone).is_some(), "{gone:?}");
+            assert!(read(None).unwrap().is_empty());
+        }
+        assert!(core.lock().missing.is_none());
+        assert!(!core.latched());
     }
 }

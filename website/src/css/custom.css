@@ -111,12 +111,10 @@ h3 {
 .markdown a:not(.button),
 .theme-doc-footer a,
 .site-footer a,
-.benchmarks-page p a,
 .bench-profile p a,
 .bench-profile li a,
 .site-prose p a,
-.site-prose li a,
-.field__legend a {
+.site-prose li a {
   text-decoration: underline;
   text-decoration-thickness: 1px;
   text-underline-offset: 0.22em;
@@ -126,7 +124,6 @@ h3 {
 .markdown a:not(.button):focus-visible,
 .theme-doc-footer a:hover,
 .site-footer a:hover,
-.benchmarks-page p a:hover,
 .bench-profile a:hover,
 .site-prose p a:hover,
 .site-prose li a:hover {
@@ -161,7 +158,6 @@ code {
    * Docusaurus's collapsible list sets 1ms inline. Leave it out of this rule,
    * because the list needs the `transitionend` that 0s never sends. */
   .site-btn,
-  .field__bar,
   #nprogress,
   #nprogress .bar {
     transition-duration: 0s !important;

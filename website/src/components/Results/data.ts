@@ -1,10 +1,9 @@
-// Types, contract rules and scale maths for the results surface.
+// Types and contract rules for the results surface.
 //
 // Everything here is pure and runs at prerender time. It is separated from the
-// components so that the three decisions the fairness contract actually turns on
-// — may this arm be RANKED, may its number be POSITIONED on a shared axis, and
-// which records may share a scale at all — are stated once, in one place, in
-// terms a reader can check against methodology/.
+// components so that the decisions the fairness contract turns on are stated
+// once, in terms a reader can check against methodology/: whether an arm is
+// RANKED, and whether its result says that something LIMITED it.
 //
 // NOTHING IN THIS FILE MAY BRANCH ON AN ENTRANT ID
 //
@@ -18,9 +17,6 @@
 // that reaches the contract predicates below cannot load this file without them.
 // `tsconfig.json` sets `allowImportingTsExtensions` for exactly this.
 import {PRIMARY_COLUMN} from './columns.ts';
-import {niceCeil} from './filter.ts';
-
-export {niceCeil};
 
 export type Metric = {
   value: number;
@@ -71,6 +67,12 @@ export type Row = {
    * sweep that ran no control.
    */
   aa_spread?: number | null;
+  /** Rows the system wrote to the destination. */
+  landed_rows: number | null;
+  /** Messages in the topic it read. */
+  messages: number | null;
+  /** The reasons its descriptor gives for its figures, limited to those that match this result. */
+  explanations: {about: string; text: string}[];
   metrics: Record<string, Metric>;
   image_digest?: string;
   mode?: string;
@@ -160,6 +162,7 @@ export type Env = {
   id: string;
   class: string;
   host?: {description?: string; cpu?: string; cores?: number};
+  infra?: {broker?: {kind?: string; cpus?: string}; clickhouse?: {cpus?: string}};
 };
 
 export type Group = {
@@ -177,6 +180,8 @@ export type Data = {
   groups: Group[];
   counts: {files: number; lines: number; kept: number};
   generatedAt: string | null;
+  /** Events in each message, from the workload's own file. */
+  eventsPerMessage: number | null;
   /** Site path the results pages live under, with the site's base URL and a trailing slash. */
   basePath: string;
   /** The benchmark repository, for source links. */
@@ -191,6 +196,7 @@ export const EMPTY: Data = {
   groups: [],
   counts: {files: 0, lines: 0, kept: 0},
   generatedAt: null,
+  eventsPerMessage: null,
   basePath: '/benchmarks/',
   repoUrl: 'https://github.com/spate-etl/benchmark',
 };
@@ -205,45 +211,33 @@ export const EMPTY: Data = {
 export const PRIMARY = PRIMARY_COLUMN;
 
 // ---------------------------------------------------------------------------
-// The contract, as three predicates
+// The contract, as predicates
 // ---------------------------------------------------------------------------
 
 /**
- * Why an arm is shown but not ranked. Empty string means headline-eligible.
+ * Why a setup is shown but not ranked, or the empty string for one that is ranked.
  *
- * Ordered by severity, so an `infra_bound` `stripped` arm says it was
- * infra-bound: the disowned number is the stronger statement.
+ * Rule 3 ranks every run that passes the correctness gates, except a `stripped` setup. A run that
+ * the infrastructure slowed is ranked too, and [`limitedBy`] gives the label it carries. A status
+ * or an approach that this build does not know is never ranked.
  */
-export function unrankedBecause(r: Row): string {
-  if (r.status === 'infra_bound') return 'infra-bound';
-  if (r.approach === 'stripped') return r.approach;
-  return '';
+export function unrankedBecause(r: Pick<Row, 'status' | 'approach'>): string {
+  if (r.status !== 'ok' && r.status !== 'infra_bound') return r.status.replace(/_/g, ' ');
+  return r.approach === 'realistic' ? '' : r.approach;
 }
 
 export const isRanked = (r: Row) => unrankedBecause(r) === '';
 
 /**
- * May this arm's number be drawn as a POSITION on the shared axis?
+ * What slowed a run, as the start of a sentence, or `null` when nothing in the test did.
  *
- * Ranking and positioning are different permissions and conflating them costs
- * the page something either way.
- *
- * A `stripped` arm's number is sound; what is wrong with it is the
- * configuration, not the measurement. Rule 3 bars it from the ranking, and
- * METHODOLOGY's stated purpose for the category is that "the delta quantifies"
- * a specific effect — which a reader cannot see if the arm is exiled to a list
- * below the chart. So it is positioned on the same axis, in an outline mark,
- * with no rank ordinal, and it never sets the scale.
- *
- * `infra_bound` is the opposite case: the NUMBER is disowned. An infra-bound
- * figure describes what ClickHouse could absorb rather than what the system
- * could do, and the distortion is arm-dependent — so it changes the differences
- * and not merely the levels, and a distorted difference is exactly what a
- * position on a shared axis encodes. Such an arm keeps its number and its
- * reason; it does not keep its position.
+ * The record has a flag for each limit that ClickHouse's own counters show. It has none for the
+ * broker, or for the ingest ceiling that applies when the counters are missing. An `infra_bound` run
+ * without a ClickHouse flag gets the general name.
  */
-export function isPlotted(r: Row): boolean {
-  return r.status !== 'infra_bound';
+export function limitedBy(r: Pick<Row, 'status' | 'flags'>): 'ClickHouse' | 'The test machine' | null {
+  if (r.status !== 'infra_bound') return null;
+  return r.flags.some((f) => f.startsWith('clickhouse_')) ? 'ClickHouse' : 'The test machine';
 }
 
 // ---------------------------------------------------------------------------
@@ -294,89 +288,27 @@ export function laneRank(
 }
 
 // ---------------------------------------------------------------------------
-// Scale
-// ---------------------------------------------------------------------------
-
-export type Scale = {
-  /** Always zero. A truncated axis is the oldest way to make a small gap look big. */
-  min: 0;
-  max: number;
-  /** Fraction of the track, 0..1. */
-  at: (v: number) => number;
-  ticks: number[];
-};
-
-
-/**
- * The axis for one facet: one metric, within one comparability group.
- *
- * ANCHORED AT ZERO, ALWAYS. Every metric here is a ratio quantity with a real
- * zero, and starting an axis anywhere else turns a 5% difference into a picture
- * of a rout. On a page whose author has a stake in the outcome that is not a
- * defensible convenience.
- *
- * ABSOLUTE, NOT RELATIVE TO THE BEST ARM. The previous design drew each bar as
- * a percentage of the leading arm, which quietly makes the leader the unit of
- * measurement and renames every other system "some fraction of the winner".
- * Real tick values cost one line of chrome and remove that framing entirely.
- *
- * The domain covers every arm that is POSITIONED, including the ones barred from
- * ranking, because an axis that a drawn mark overflows is a broken axis. That is
- * a display range, not a normaliser: no arm is "the bar the others are drawn
- * against", so a non-headline arm cannot become the reference by being fastest.
- */
-export function scaleFor(rows: Row[], metric: string): Scale | null {
-  const hi = rows
-    .filter((r) => isPlotted(r) && r.metrics[metric])
-    .map((r) => r.metrics[metric].hi ?? r.metrics[metric].value);
-  if (!hi.length) return null;
-  const max = niceCeil(Math.max(...hi));
-  return {
-    min: 0,
-    max,
-    at: (v: number) => Math.min(1, Math.max(0, v / max)),
-    ticks: [0, max / 2, max],
-  };
-}
-
-/**
- * Arms whose measured interval overlaps the leader's, per metric.
- *
- * The single most useful thing this page can say about its own numbers. With
- * three repetitions and a rig whose own control moves an unchanged arm by
- * several percent, a 10% lead is not a lead — and a benchmark run by one of its entrants that lets a reader infer one
- * anyway has done the damage whether or not any sentence on the page was false.
- *
- * Two intervals that overlap are not separated BY THIS DATA. That is a weaker
- * claim than a significance test and it is the strongest one three repetitions
- * support; the page states it in exactly those words.
- */
-export function tiedWithLeader(rows: Row[], metric: string): {leader: Row | null; tied: Set<string>} {
-  const eligible = rows.filter((r) => isRanked(r) && isPlotted(r) && r.metrics[metric]);
-  if (!eligible.length) return {leader: null, tied: new Set()};
-  const hib = eligible[0].metrics[metric].higher_is_better;
-  const leader = eligible.reduce((a, b) => {
-    const av = a.metrics[metric].value;
-    const bv = b.metrics[metric].value;
-    return (hib ? bv > av : bv < av) ? b : a;
-  });
-  const lm = leader.metrics[metric];
-  const tied = new Set<string>();
-  for (const r of eligible) {
-    if (r.key === leader.key) continue;
-    const m = r.metrics[metric];
-    // Closed-interval overlap of [lo, hi] against the leader's.
-    if (m.lo <= lm.hi && lm.lo <= m.hi) tied.add(r.key);
-  }
-  return {leader, tied};
-}
-
-// ---------------------------------------------------------------------------
 // Formatting
 //
 // How a number is PRINTED lives in `format.ts`. What follows is only the
 // non-numeric formatting the contract needs.
 // ---------------------------------------------------------------------------
+
+/**
+ * A setup's label, with its insert format by ClickHouse's own name. Rule 5 puts the format beside
+ * every result. It is added only when the label does not already name it.
+ */
+export function withFormat(label: string, id: string | null): string {
+  const names: Record<string, string> = {
+    native: 'Native',
+    rowbinary: 'RowBinary',
+    rowbinary_nt: 'RowBinaryWithNamesAndTypes',
+    json_each_row: 'JSONEachRow',
+  };
+  const format = id === null ? 'insert format not declared' : (names[id] ?? id);
+  // A longer name that starts with this one is a different format.
+  return label.split(/\W+/).includes(format) ? label : `${label}, ${format}`;
+}
 
 export const iso = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 
@@ -388,13 +320,9 @@ export function variantOf(e: Entrant | undefined, id: string): Variant | undefin
 /**
  * An arm's label with its system's name taken off the front.
  *
- * Descriptors label variants for a flat list — "Spate · RowBinary",
- * "Flink 2.2.1 · RowBinary" — because until now the page had nowhere else to say
- * which system an arm belonged to. Under a system band it does, and repeating the
- * name on every lane makes five configurations of one system read as five
- * competitors all over again, which is the exact thing the grouping exists to
- * stop. Matched against the descriptor's own `name` and `display.short`, so this
- * is a string the entrant supplied about itself and not a name the site knows.
+ * A descriptor's label starts with the system's name, as in "Spate · Native, lz4". The page already
+ * shows that name beside the label. The prefix comes from the descriptor's own `name` and
+ * `display.short`, so the site knows no system by name.
  */
 export function armLabel(
   e: Entrant | undefined,
@@ -404,7 +332,8 @@ export function armLabel(
   const label = v?.label;
   if (!label) return fallback;
   for (const prefix of [e?.entrant.name, e?.display?.short].filter(Boolean) as string[]) {
-    if (label.toLowerCase().startsWith(prefix.toLowerCase())) {
+    // The prefix must end where a word ends.
+    if (label.toLowerCase().startsWith(prefix.toLowerCase()) && !/^\w/.test(label.slice(prefix.length))) {
       const rest = label.slice(prefix.length).replace(/^\s*[·:—-]\s*/, '').trim();
       if (rest) return rest;
     }

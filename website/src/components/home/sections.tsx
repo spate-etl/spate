@@ -7,20 +7,20 @@ import React from 'react';
 import type {Role} from '../../data/connectors';
 import Transform from '../../pages/_home/transform.mdx';
 import {githubUrl} from '../../repoUrl';
+import {longDate} from '../../longDate';
 import {useRelease, useReleased, useToolchain} from '../../toolchain';
 import {specOf} from '../Results/columns';
-import {laneRank, PRIMARY, type Entrant, type Env, type Row} from '../Results/data';
+import {laneRank, PRIMARY, type Row} from '../Results/data';
 import {fmt} from '../Results/format';
+import Bars from '../benchmarks/Bars';
+import {limitNotes, measuredOn, pageClaims} from '../benchmarks/claims';
+import type {Field} from '../benchmarks/field';
 import {headlineLanes, vendorLane} from '../benchmarks/headline';
 import {RecordedRun} from '../charts/RecordedRun';
 import Band from './Band';
 import {roleRows} from './rows';
 
 const DOCS = '/docs/user';
-
-/** `2026-12-14` as `December 14, 2026`. */
-const longDate = (day: string) =>
-  new Date(`${day}T00:00:00Z`).toLocaleDateString('en-US', {timeZone: 'UTC', year: 'numeric', month: 'long', day: 'numeric'});
 
 export function Delivery(): React.JSX.Element {
   return (
@@ -232,49 +232,29 @@ export function Failures(): React.JSX.Element {
   );
 }
 
-type Field = {rows: Row[]; entrants: Entrant[]; environments: Env[]; basePath: string};
-
-/** The headline configuration of each system in the benchmark's largest group. Without one of Spate's there is no section. */
-export function Speed({rows, entrants, environments, basePath}: Field): React.JSX.Element | null {
+/** The default setup of each system in the results that the benchmarks page shows. Without one of Spate's there is no section. */
+export function Speed({rows, attempts, entrants, environments, basePath}: Field): React.JSX.Element | null {
   const lanes = headlineLanes(rows, entrants);
   const ours = vendorLane(lanes, entrants);
   if (!ours) return null;
   const byId = new Map(entrants.map((e) => [e.entrant.id, e]));
   const {order} = laneRank(lanes, byId);
   const of = (r: Row) => r.metrics[PRIMARY];
-  const max = Math.max(...order.map((r) => of(r).value));
   const env = environments.find((e) => e.id === ours.env_id);
-  const days = order.map((r) => new Date(r.ts_ms).toISOString().slice(0, 10)).sort();
-  const measured = [...new Set([days[0], days[days.length - 1]])].map(longDate).join(' to ');
   return (
     <Band
       id="speed"
-      title={`Each core moves ${fmt(of(ours).value, of(ours).unit)} rows a second`}
+      title={pageClaims(rows, attempts, entrants).perCore}
       lead={
         <>
           <p>Built for a production workload at tens of millions of events a second.</p>
           <p>The benchmark reads Avro from Kafka, transforms it and writes to ClickHouse. Spate’s author ran every system.</p>
         </>
       }>
-      <ol className="home-bars">
-        {order.map((r) => {
-          const e = byId.get(r.entrant);
-          return (
-            <li key={r.key} data-ours={r === ours ? '' : undefined}>
-              <span className="home-bars__name">
-                {e?.display?.short ?? e?.entrant.name ?? r.entrant} <small>{r.version ?? r.commit}</small>
-              </span>
-              <span className="home-bars__track" aria-hidden="true">
-                <span style={{width: `${((of(r).value / max) * 100).toFixed(2)}%`}} />
-              </span>
-              <span className="home-bars__value">{fmt(of(r).value, of(r).unit)}</span>
-            </li>
-          );
-        })}
-      </ol>
+      <Bars lanes={order} entrants={entrants} of={(r) => of(r).value} format={(v) => fmt(v, of(ours).unit)} versions />
       <p className="home-note">
         {specOf(PRIMARY).label}, {of(ours).higher_is_better ? 'higher' : 'lower'} is better. {env?.host?.cores}-core {env?.host?.cpu}{' '}
-        host, {measured}. Each system uses its best allowed setup. <Link to={basePath}>See the rules and all results</Link>
+        host, {measuredOn(order)}. Each system uses its default setup. {limitNotes(order, entrants).join(' ')} <Link to={basePath}>See the rules and all results</Link>
       </p>
     </Band>
   );

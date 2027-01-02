@@ -125,3 +125,6 @@ for (const spec of SYNCED) {
   writeFileSync(out, toFrontMatter(spec.frontMatter) + banner + body);
   process.stdout.write(`synced benchmark/${spec.from} -> .benchmarks/${spec.to}\n`);
 }
+
+// Each build log also shows what the benchmarks page will say about these results.
+await import('./benchmark-claims.mjs');

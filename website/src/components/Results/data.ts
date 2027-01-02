@@ -294,15 +294,20 @@ export function laneRank(
 // non-numeric formatting the contract needs.
 // ---------------------------------------------------------------------------
 
-/** An insert format by ClickHouse's own name for it. Rule 5 puts it beside every setup. */
-export function wireFormat(id: string | null): string {
+/**
+ * A setup's label, with its insert format by ClickHouse's own name. Rule 5 puts the format beside
+ * every result. It is added only when the label does not already name it.
+ */
+export function withFormat(label: string, id: string | null): string {
   const names: Record<string, string> = {
     native: 'Native',
     rowbinary: 'RowBinary',
     rowbinary_nt: 'RowBinaryWithNamesAndTypes',
     json_each_row: 'JSONEachRow',
   };
-  return id === null ? 'not declared' : (names[id] ?? id);
+  const format = id === null ? 'insert format not declared' : (names[id] ?? id);
+  // A longer name that starts with this one is a different format.
+  return label.split(/\W+/).includes(format) ? label : `${label}, ${format}`;
 }
 
 export const iso = (ms: number) => new Date(ms).toISOString().slice(0, 10);

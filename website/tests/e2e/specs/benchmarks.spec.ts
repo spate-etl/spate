@@ -54,7 +54,7 @@ test('every row of the results names its insert format', async ({page, colorMode
   await gotoRoute(page, 'benchmarks', colorMode);
   const rows = page.locator('.bench-table tbody tr');
   expect(await rows.count()).toBeGreaterThan(0);
-  await expect(rows.filter({hasText: /Insert format: [A-Z]/})).toHaveCount(await rows.count());
+  await expect(rows.filter({hasText: /Native|RowBinary|JSONEachRow/})).toHaveCount(await rows.count());
 });
 
 test('the bars have one thickness and one gap between them', async ({page, colorMode}) => {

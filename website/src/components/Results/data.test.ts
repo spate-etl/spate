@@ -18,7 +18,7 @@ import {test} from 'node:test';
 
 // The `.ts` extension is required by `node --test`, which resolves this path
 // itself rather than through the bundler.
-import {armLabel, wireFormat, type Entrant, type Variant} from './data.ts';
+import {armLabel, withFormat, type Entrant, type Variant} from './data.ts';
 
 /** An entrant carrying only the two fields the stripping matches against. */
 const system = (name: string, short?: string): Entrant =>
@@ -79,9 +79,14 @@ test('a label that merely opens with the same letters as the short is left alone
   );
 });
 
-test('an insert format has the name that ClickHouse gives it', () => {
-  assert.deepEqual(
-    ['native', 'rowbinary', 'rowbinary_nt', 'json_each_row', 'arrow_stream', null].map(wireFormat),
-    ['Native', 'RowBinary', 'RowBinaryWithNamesAndTypes', 'JSONEachRow', 'arrow_stream', 'not declared'],
-  );
+test('a setup names its insert format once, by the name that ClickHouse gives it', () => {
+  const same = (label: string, id: string) => assert.equal(withFormat(label, id), label);
+  same('Native, lz4', 'native');
+  same('RowBinary, transform in ClickHouse', 'rowbinary');
+  same('RowBinaryWithNamesAndTypes', 'rowbinary_nt');
+  same('JSONEachRow', 'json_each_row');
+  assert.equal(withFormat('RowBinary', 'rowbinary_nt'), 'RowBinary, RowBinaryWithNamesAndTypes');
+  assert.equal(withFormat('RowBinaryWithNamesAndTypes', 'rowbinary'), 'RowBinaryWithNamesAndTypes, RowBinary');
+  assert.equal(withFormat('Batched', 'arrow_stream'), 'Batched, arrow_stream');
+  assert.equal(withFormat('Batched', null), 'Batched, insert format not declared');
 });

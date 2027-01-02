@@ -1,7 +1,7 @@
 import Link from '@docusaurus/Link';
 import React from 'react';
 
-import {armLabel, isRanked, laneRank, limitedBy, unrankedBecause, variantOf, wireFormat, type Entrant, type Row} from '../Results/data';
+import {armLabel, isRanked, laneRank, limitedBy, unrankedBecause, variantOf, withFormat, type Entrant, type Row} from '../Results/data';
 import {coreMinutes, gigabytes, nameOf, rate} from './claims';
 
 const COLUMNS: {title: string; metric: string; format: (v: number) => string}[] = [
@@ -40,10 +40,9 @@ export default function ResultsTable({rows, entrants, basePath}: {rows: Row[]; e
                 <th scope="row">
                   <Link to={`${basePath}systems/${r.entrant}`}>{nameOf(entrants, r.entrant)}</Link> <small>{r.version ?? r.commit}</small>
                   <span>
-                    {armLabel(e, variantOf(e, r.variant_id), r.variant_id)}
+                    {withFormat(armLabel(e, variantOf(e, r.variant_id), r.variant_id), r.wire_format)}
                     {!isRanked(r) && `, not ranked: ${unrankedBecause(r)}`}
                   </span>
-                  <span>Insert format: {wireFormat(r.wire_format)}</span>
                 </th>
                 {COLUMNS.map(({metric, format}) => (
                   <td key={metric}>{r.metrics[metric] ? format(r.metrics[metric].value) : 'Not measured'}</td>

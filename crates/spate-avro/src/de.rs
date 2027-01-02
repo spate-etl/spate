@@ -64,13 +64,14 @@
 //! Every length and block count read from the wire is checked against the
 //! *remaining buffer* before any slice or allocation; collection
 //! `size_hint`s are capped the same way, so a hostile count cannot drive a
-//! large `Vec::with_capacity`. The maps open at one time also share an
-//! allowance of 8 192 entries, because each of them holds its table at once. A
-//! map over its share still decodes, and its table grows as it fills. Varints
-//! are capped at 10 bytes. Recursion is
+//! large `Vec::with_capacity`. Varints are capped at 10 bytes. Recursion is
 //! schema-and-data driven (nested records, arrays, unions), so a depth
 //! guard of [`MAX_DEPTH`] bounds it; nothing here panics or loops
 //! unboundedly on any input.
+//!
+//! Nested maps are open together, and each holds its table. The open maps of
+//! a datum therefore share an allowance of 8,192 reserved entries. A map over
+//! its share still decodes, and its table grows as it fills.
 //!
 //! Collections carry a per-datum item budget of `max(payload length,
 //! 65 536)` claimed items, charged as each block opens. A legitimate item
@@ -1500,9 +1501,10 @@ impl<'a, 'de> BlockMapAccess<'a, 'de> {
     /// Reads the first block header, so [`size_hint`](de::MapAccess::size_hint)
     /// carries that block's count before the visitor builds its table, up to
     /// what [`Cursor::reserve`] grants. A table grows by rehashing every entry,
-    /// so one reservation pays for the header read. [`BlockSeqAccess`] leaves its header to the first element on
-    /// purpose: a `Vec` grows through `realloc`, which an allocator that
-    /// extends in place serves for almost nothing.
+    /// so one reservation pays for the header read. [`BlockSeqAccess`] leaves
+    /// its header to the first element on purpose: a `Vec` grows through
+    /// `realloc`, which an allocator that extends in place serves for almost
+    /// nothing.
     fn new(
         cur: &'a mut Cursor<'de>,
         value: &'a Schema,

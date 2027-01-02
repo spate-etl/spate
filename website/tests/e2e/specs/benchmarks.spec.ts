@@ -84,6 +84,31 @@ test('the slider changes the cores and stops at its ends', async ({page, colorMo
 
 test.describe('with motion', () => {
   test.use({reducedMotion: 'no-preference'});
+
+  for (const [name, viewport] of Object.entries(VIEWPORTS)) {
+    test(`the clock of the replay moves no text: ${name}`, async ({page, colorMode}) => {
+      await page.setViewportSize(viewport);
+      await gotoRoute(page, 'benchmarks', colorMode);
+      // The sizes of the caption and the controls, before the replay and in each frame of it.
+      const sizes = await page.evaluate(async () => {
+        const [caption, controls] = ['.bench-hero__caption p', '.bench-replay'].map((s) => document.querySelector(s)!);
+        const size = () => [caption, controls].map((el) => `${el.clientWidth}x${el.clientHeight}`).join(' ');
+        const seen = new Set([size()]);
+        const clocks = new Set<string>();
+        controls.querySelector('button')!.click();
+        // Past 100 seconds of the run, where the clock starts to show minutes.
+        for (const end = performance.now() + 2500; performance.now() < end; ) {
+          await new Promise(requestAnimationFrame);
+          seen.add(size());
+          clocks.add(controls.querySelector('span')?.textContent ?? '');
+        }
+        return {seen: [...seen], clocks: [...clocks]};
+      });
+      expect(sizes.clocks.some((clock) => / min /.test(clock))).toBe(true);
+      expect(sizes.seen).toHaveLength(1);
+    });
+  }
+
   test('the replay starts, stops and leaves the blocks whole', async ({page, colorMode}) => {
     await gotoRoute(page, 'benchmarks', colorMode);
     const last = page.locator('.bench-blocks__fill').last();

@@ -3,7 +3,7 @@ import React, {useEffect, useRef, useState} from 'react';
 
 import type {Entrant, Env, Row} from '../Results/data';
 import {limitedBy} from '../Results/data';
-import {coreMinutes, durationInWords, measuredOn, nameOf, run, type Claims} from './claims';
+import {coreMinutes, measuredOn, nameOf, run, type Claims} from './claims';
 import {vendorLane} from './headline';
 
 /** How many seconds of a run the replay shows in one second. */
@@ -11,7 +11,7 @@ const REPLAY_SPEED = 60;
 
 type Props = {lanes: Row[]; entrants: Entrant[]; env: Env | undefined; claims: Claims};
 
-/** `m min s s`, for a bar's label. */
+/** `m min s s`, for a bar's label and the clock. */
 function shortDuration(seconds: number): string {
   const s = Math.round(seconds);
   return s < 100 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`;
@@ -142,7 +142,7 @@ export default function Hero({lanes, entrants, env, claims}: Props): React.JSX.E
                   </button>
                 ) : (
                   <>
-                    <span className="bench-replay__clock">{durationInWords(time)}</span>
+                    <span className="bench-replay__clock">{shortDuration(time)}</span>
                     <button type="button" onClick={stop}>
                       Stop the replay
                     </button>

@@ -243,11 +243,15 @@
   max-width: 56rem;
 }
 
+/* The width is fixed, so the clock cannot resize the caption beside it. */
 .bench-replay {
-  display: inline-flex;
+  display: flex;
+  flex: none;
   flex-wrap: wrap;
   align-items: center;
   gap: 0 1.5rem;
+  width: 17rem;
+  max-width: 100%;
 }
 
 .bench-replay button {
@@ -268,10 +272,15 @@
 }
 
 .bench-replay__clock {
+  min-width: 6.5rem;
   font-variant-numeric: tabular-nums;
 }
 
 @container hero (min-width: 60rem) {
+  .bench-replay {
+    justify-content: flex-end;
+  }
+
   .bench-hero__head {
     grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
     gap: 4rem;

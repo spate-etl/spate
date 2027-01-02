@@ -34,6 +34,7 @@ A collection built per record to hold borrowed slices is still an allocation per
 
 A batch knows its row count before parsing starts, so allocate a list of its messages once, at that size.
 When the count comes from the input, cap the capacity at what the remaining bytes could hold.
+When such collections can nest, also limit the sum of what the open ones reserve, because the same remaining bytes pass that cap at every level.
 
 **Why:** a corrupt count near `u32::MAX` would otherwise ask the allocator for gigabytes and abort the process.
 

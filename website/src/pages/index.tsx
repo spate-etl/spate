@@ -6,7 +6,7 @@ import React from 'react';
 import {PRIMARY} from '../components/Results/data';
 import SiteLayout from '../components/SiteLayout';
 import {headlineLanes, vendorLane} from '../components/benchmarks/headline';
-import {useRichestGroup} from '../components/benchmarks/vendorArm';
+import {useField} from '../components/benchmarks/field';
 import Hero from '../components/home/Hero';
 import {Before, Connect, Delivery, Failures, FirstRun, Posts, Speed, Swap} from '../components/home/sections';
 import {githubUrl} from '../repoUrl';
@@ -18,7 +18,7 @@ const DESCRIPTION =
 export default function Home(): React.JSX.Element {
   const {siteConfig} = useDocusaurusContext();
   const proof = (usePluginData('social-proof') as {version?: string} | undefined) ?? {};
-  const field = useRichestGroup();
+  const field = useField();
   const ours = vendorLane(headlineLanes(field.rows, field.entrants), field.entrants);
   const ld = [
     {

@@ -1,4 +1,4 @@
-/* The homepage. Colours come from brand.css, and the shell from site.css. Each
+/* The homepage, and the parts the benchmarks page shares. Colours come from brand.css, and the shell from site.css. Each
  * layout turns on the width of its own frame in rem, so larger text moves a
  * page to its narrow layout as a smaller window does. */
 
@@ -45,7 +45,7 @@
   color: inherit;
 }
 
-.home-band a,
+.home-band a:not(.site-btn),
 .home-flood a {
   color: inherit;
 }

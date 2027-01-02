@@ -8,7 +8,7 @@
     "sync": "node scripts/sync-benchmark-docs.mjs",
     "refresh-proof": "node scripts/refresh-social-proof.mjs",
     "start": "node scripts/sync-benchmark-docs.mjs && cargo xtask option-docs && cargo xtask metric-docs && docusaurus start",
-    "build": "node scripts/sync-benchmark-docs.mjs && cargo xtask option-docs && cargo xtask metric-docs && docusaurus build",
+    "build": "node scripts/sync-benchmark-docs.mjs && node scripts/benchmark-claims.mjs && cargo xtask option-docs && cargo xtask metric-docs && docusaurus build",
     "serve": "docusaurus serve",
     "clear": "docusaurus clear",
     "typecheck": "tsc",

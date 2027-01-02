@@ -75,6 +75,42 @@ function readToml(file) {
   }
 }
 
+/** Events in each message of the workload, or `null` for a tree without the workload file. */
+function loadEventsPerMessage(root) {
+  const p = path.join(root, 'workload', 'workload.toml');
+  return fs.existsSync(p) ? (readToml(p).generator?.events_per_batch ?? null) : null;
+}
+
+/**
+ * The reasons a descriptor gives for a row's figures.
+ *
+ * A reason is written about one version at one configuration. An entry is dropped when the version
+ * or any knob it names differs from the record, because the reason can then be false. One about a
+ * limit is also dropped when nothing limited the run.
+ */
+function explanationsFor(entrant, rec, status) {
+  return (entrant?.explanations ?? [])
+    .filter(
+      (x) =>
+        x.variant === rec.sut?.variant_id &&
+        x.version === rec.sut?.version &&
+        Object.entries(x.knobs ?? {}).every(([k, v]) => rec.variant?.[k] === v) &&
+        (x.about !== 'infra_bound' || status === 'infra_bound'),
+    )
+    .map(({ about, text }) => ({ about, text }));
+}
+
+/**
+ * Rows the system landed.
+ *
+ * The harness divides ClickHouse's CPU by this count and records both figures. `ch_written_rows` is
+ * no substitute, because it also counts the rows a landing table takes.
+ */
+function landedRows(metrics) {
+  const [total, perRow] = [metrics.ch_cpu_us?.value, metrics.ch_cpu_us_per_row?.value];
+  return total && perRow ? Math.round(total / perRow) : null;
+}
+
 function readDirSafe(dir) {
   try {
     return fs.readdirSync(dir, { withFileTypes: true });
@@ -226,9 +262,8 @@ const CARRIES_METRICS = new Set(['ok', 'infra_bound']);
  *
  * A row takes the WORST status among the repetitions behind it, never the newest
  * one. An arm that crossed the 70% headroom limit on one repetition of three
- * demonstrably crossed it, and the aggregate of those three cannot be published
- * as a system comparison just because the last repetition happened to come in
- * under.
+ * demonstrably crossed it, so the aggregate of those three carries the label even
+ * when the last repetition came in under.
  */
 const STATUS_SEVERITY = {ok: 0, infra_bound: 1};
 
@@ -259,9 +294,8 @@ function worstStatus(recs) {
  * rather than merged, so a superseded sitting can never be medianed into its
  * successor and become impossible to drop from it.
  *
- * `infra_bound` records are kept, carried through with their status, and the
- * page refuses to rank them: collapsing that status into "we never ran it"
- * would erase the distinction `Status::InfraBound` exists to preserve.
+ * `infra_bound` records are kept and ranked, and their status reaches the page,
+ * which says what slowed the run.
  * Configuration (`variant`) is part of a row's identity, so two sweeps of the
  * same arm at different knob settings on the same day are never medianed into
  * one number captioned as run-to-run spread.
@@ -273,8 +307,9 @@ function worstStatus(recs) {
  * harness writes carries the field, so this reaches only ones written before it
  * existed.
  */
-function summarise(records) {
+function summarise(records, entrants) {
   const byKey = new Map();
+  const entrantById = new Map(entrants.map((e) => [e.entrant.id, e]));
   const byAttempt = new Map();
   /** Measured A/A spread, by the sitting whose control produced it. */
   const aaBySitting = new Map();
@@ -424,9 +459,9 @@ function summarise(records) {
       dataset_version: newest.run.dataset_version,
       ts_ms: newest.run.ts_ms,
       // Carried so the page can honour the contract without re-deriving any of
-      // it: `approach` decides headline eligibility, `status` decides whether an
-      // arm may be ranked at all, and `wire_format` is required beside every
-      // number by rule 5.
+      // it: `approach` decides whether an arm is ranked, `status` whether it is
+      // labelled as limited, and `wire_format` is required beside every number
+      // by rule 5.
       status,
       mode: newest.variant?.mode ?? null,
       // Fail closed. A record that does not say what it is cannot be
@@ -450,7 +485,7 @@ function summarise(records) {
       // published sitting is three repetitions at 70%, 65% and 79% of the
       // ClickHouse ingest ceiling, and `worstStatus` makes the row
       // `infra_bound` on the strength of the third. Pairing that verdict with
-      // the newest note would explain a disowned number with a repetition that
+      // the newest note would explain a limited number with a repetition that
       // passed. `byAttempt` above takes status and note together for the same
       // reason.
       //
@@ -463,6 +498,9 @@ function summarise(records) {
       // ran one. The spread a reader is warned about is then this sweep's
       // measured floor rather than a figure quoted from somewhere else.
       aa_spread: aaBySitting.get(sittingKey(newest)) ?? null,
+      landed_rows: landedRows(newest.metrics ?? {}),
+      messages: newest.variant?.batches ?? null,
+      explanations: explanationsFor(entrantById.get(newest.sut.entrant), newest, status),
       metrics,
     });
   }
@@ -520,6 +558,7 @@ module.exports = function benchData(context, options = {}) {
         path.join(root, 'entrants/**/entrant.toml'),
         path.join(root, 'environments/*.toml'),
         path.join(root, 'results/**/*.jsonl'),
+        path.join(root, 'workload/workload.toml'),
       ];
     },
 
@@ -527,7 +566,7 @@ module.exports = function benchData(context, options = {}) {
       const entrants = loadEntrants(root);
       const environments = loadEnvironments(root);
       const { records, counts } = loadRecords(root);
-      const { rows, attempts } = summarise(records);
+      const { rows, attempts } = summarise(records, entrants);
 
       // Named from attempts as well as rows. A group whose every arm's newest
       // sitting refused has no rows at all, and deriving this from rows alone
@@ -556,7 +595,17 @@ module.exports = function benchData(context, options = {}) {
         ? new Date(Math.max(...records.map((r) => r.run?.ts_ms ?? 0))).toISOString()
         : null;
 
-      return { entrants, environments, rows, attempts, groups, counts, generatedAt, root };
+      return {
+        entrants,
+        environments,
+        rows,
+        attempts,
+        groups,
+        counts,
+        generatedAt,
+        eventsPerMessage: loadEventsPerMessage(root),
+        root,
+      };
     },
 
     async contentLoaded({ content, actions }) {
@@ -568,6 +617,7 @@ module.exports = function benchData(context, options = {}) {
         groups: content.groups,
         counts: content.counts,
         generatedAt: content.generatedAt,
+        eventsPerMessage: content.eventsPerMessage,
         basePath,
         repoUrl,
       });
@@ -612,4 +662,4 @@ module.exports = function benchData(context, options = {}) {
 // not reachable through `loadContent` today — a status this build does not know
 // is filtered out upstream by `CARRIES_METRICS`, so the fail-closed severity
 // rule can only be exercised directly. Not part of the public surface.
-module.exports.__testonly = {worstStatus, severity, groupKey, variantKey, UNKNOWN_SEVERITY};
+module.exports.__testonly = {explanationsFor, landedRows, worstStatus, severity, groupKey, variantKey, UNKNOWN_SEVERITY};

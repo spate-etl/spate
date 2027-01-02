@@ -1,22 +1,31 @@
 // Row selection for the benchmarks page, kept free of `@docusaurus/*` so `node --test` can load it.
-import {type Entrant, type Row} from '../Results/data.ts';
-import {headlineLanes, vendorLane} from './headline.ts';
-
-/** The comparability group with the most rows, the first one seen on a tie. `null` when there are no rows. */
-export function richestGroupKey(rows: Row[]): string | null {
-  const counts = new Map<string, number>();
-  for (const r of rows) counts.set(r.group, (counts.get(r.group) ?? 0) + 1);
-  let best: string | null = null;
-  for (const [g, n] of counts) if (best === null || n > (counts.get(best) ?? 0)) best = g;
-  return best;
-}
+import {variantOf, type Attempt, type Entrant, type Env, type Row} from '../Results/data.ts';
+import {modeOf} from '../Results/model.ts';
 
 /**
- * The vendor's best eligible row in the richest comparability group, by the
- * homepage's headline rule. `undefined` when that group holds none; rows in
- * other groups are never used.
+ * The comparability group the site shows: the one in which most active systems tried their default
+ * setup, and the newest of those on a tie. A try that failed counts, so a failure in the newest run
+ * shows on the page. Without that, the page would return to an older figure.
+ *
+ * Only a drain measures how fast a system can go, so a group in another mode is never shown. Results
+ * from hardware the project does not control are shown only when there are no others.
  */
-export function vendorBestRow(rows: Row[], entrants: Entrant[]): Row | undefined {
-  const group = richestGroupKey(rows);
-  return vendorLane(headlineLanes(rows.filter((r) => r.group === group), entrants), entrants);
+export function displayedGroup(rows: Row[], attempts: Attempt[], entrants: Entrant[], environments: Env[]): string | null {
+  const active = new Map(entrants.filter((e) => e.entrant.status === 'active').map((e) => [e.entrant.id, e]));
+  const own = new Set(environments.filter((e) => e.class === 'authoritative').map((e) => e.id));
+  const groups = new Map<string, {own: boolean; tried: Set<string>; newest: number}>();
+  for (const x of [...rows, ...attempts]) {
+    const mode = modeOf(x.group);
+    if (mode !== null && mode !== 'drain') continue;
+    const g = groups.get(x.group) ?? {own: own.has(x.env_id), tried: new Set<string>(), newest: 0};
+    groups.set(x.group, g);
+    if (!variantOf(active.get(x.entrant), x.variant_id)?.default) continue;
+    g.tried.add(x.entrant);
+    g.newest = Math.max(g.newest, x.ts_ms);
+  }
+  const [best] = [...groups].sort(
+    ([ak, a], [bk, b]) =>
+      Number(b.own) - Number(a.own) || b.tried.size - a.tried.size || b.newest - a.newest || ak.localeCompare(bk),
+  );
+  return best?.[0] ?? null;
 }

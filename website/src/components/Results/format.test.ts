@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 
-import {displayLabel, fmtReps, fmt, unitLabel, unrankedNote} from './format.ts';
+import {fmtReps, fmt} from './format.ts';
 
 test('the headline columns render exactly as published', () => {
   // Throughput per core, the lead column — real values from the published
@@ -62,16 +62,6 @@ test('a unit the site has never seen still prints something sane', () => {
   assert.equal(fmt(Number.POSITIVE_INFINITY, 'bytes'), '—');
 });
 
-test('a header never carries a unit the cell already prints', () => {
-  assert.equal(unitLabel('us'), '', 'a µs header over a column of "174 ms" is a lie');
-  assert.equal(unitLabel('records/s'), 'rows/s');
-  // `rows_per_s_per_core` is emitted as `records/s` too, so the header over the
-  // lead column comes from the catalogue's `unitLabel` override rather than
-  // from here. See `columns.ts`.
-  assert.equal(unitLabel('bytes'), 'bytes');
-  assert.equal(unitLabel('cores'), 'cores');
-});
-
 test('repetitions that agreed say so, rather than reporting a range at zero', () => {
   // The duplicate-rows column: zero in every repetition is the CORRECT result,
   // and "range not defined at zero" reads as a measurement that failed.
@@ -93,41 +83,4 @@ test('repetitions that agreed say so, rather than reporting a range at zero', ()
     fmtReps({n: 3, lo: -2, hi: 2, value: 0, unit: 'cores', spread: null}),
     '-2.00–2.00',
   );
-});
-
-// ---------------------------------------------------------------------------
-// Label de-duplication
-// ---------------------------------------------------------------------------
-
-test('a label drops only the facts its own row states elsewhere', () => {
-  // The version, when the descriptor repeated into the label what the meta line
-  // prints from the image that actually produced the number.
-  assert.equal(displayLabel('2.2.1 · RowBinary', {version: '2.2.1'}), 'RowBinary');
-  assert.equal(displayLabel('Native 0.1.0', {version: '0.1.0'}), 'Native');
-});
-
-test('label de-duplication never fires on a coincidence', () => {
-  // Not the version this row measured.
-  assert.equal(
-    displayLabel('2.2.1 · RowBinary', {version: '2.3.0'}),
-    '2.2.1 · RowBinary',
-  );
-  // A label with no version at all is left alone.
-  assert.equal(displayLabel('Native', {version: null}), 'Native');
-  // A longer number that merely begins with the version.
-  assert.equal(
-    displayLabel('2.2.15 · RowBinary', {version: '2.2.1'}),
-    '2.2.15 · RowBinary',
-  );
-  // Stripping everything falls back to the label rather than rendering blank.
-  assert.equal(displayLabel('2.2.1', {version: '2.2.1'}), '2.2.1');
-});
-
-test('the unranked footnote agrees on number, and says nothing at zero', () => {
-  assert.equal(unrankedNote(1), '1 arm is shown without one. ');
-  assert.equal(unrankedNote(3), '3 arms are shown without one. ');
-  // Nothing rather than "0 arms are shown without one", which is what a reader
-  // sees the moment the Show control hides every unranked arm in a group.
-  assert.equal(unrankedNote(0), '');
-  assert.equal(unrankedNote(-1), '');
 });

@@ -304,7 +304,7 @@ for (const [route, selector, width, least] of [
   ['deliveryGuarantees', '.theme-doc-markdown > p', 1920, 1000],
   ['compressionPost', '.markdown > p', 1920, 1000],
   ['compressionPost', '.markdown > p', 1280, 640],
-  ['benchmarks', '.site-container', 1440, 1181],
+  ['benchmarks', '.home-frame', 1440, 1313],
 ] as const satisfies readonly (readonly [RouteName, string, number, number])[]) {
   test(`${route} widens with its text at ${width}px`, async ({page, colorMode}) => {
     await page.setViewportSize({width, height: 900});

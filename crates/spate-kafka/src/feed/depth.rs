@@ -64,9 +64,7 @@ pub(crate) trait Offsets {
     /// The partitions of `topics` the group's members own, or `None` while
     /// the group is not stable. An error is Fatal only when the group
     /// refuses the read.
-    fn owners(&self, _topics: &[&Arc<str>]) -> Result<Option<Owners>, FeedError> {
-        Ok(None)
-    }
+    fn owners(&self, topics: &[&Arc<str>]) -> Result<Option<Owners>, FeedError>;
 
     /// Serve the client's queued statistics, log lines and errors for `wait`.
     /// Returns the first error among them that retrying cannot fix, such as
@@ -415,6 +413,17 @@ fn topic_error(topic: &str, e: &KafkaError) -> FeedError {
     .with_source(e.clone())
 }
 
+/// A failed read of the group's members.
+fn group_error(e: &KafkaError) -> FeedError {
+    // Only a refusal ends the feed. A broker that cannot describe groups
+    // leaves the feed running without the check.
+    let kind = match e.rdkafka_error_code() {
+        Some(RDKafkaErrorCode::GroupAuthorizationFailed) => FeedErrorKind::Fatal,
+        _ => FeedErrorKind::Retryable,
+    };
+    FeedError::new(kind, "reading which partitions the group's members own").with_source(e.clone())
+}
+
 /// [`Offsets`] through a consumer with the feed's `group.id` that never
 /// subscribes.
 pub(crate) struct Brokers {
@@ -604,15 +613,8 @@ impl Offsets for Brokers {
     }
 
     fn owners(&self, topics: &[&Arc<str>]) -> Result<Option<Owners>, FeedError> {
-        let group = read_group(&self.consumer, &self.group, REQUEST_BOUND).map_err(|e| {
-            // Only a refusal ends the feed. A broker that cannot describe
-            // groups leaves it as it was.
-            let kind = match e.rdkafka_error_code() {
-                Some(RDKafkaErrorCode::GroupAuthorizationFailed) => FeedErrorKind::Fatal,
-                _ => FeedErrorKind::Retryable,
-            };
-            FeedError::new(kind, "reading which partitions the group's members own").with_source(e)
-        })?;
+        let group =
+            read_group(&self.consumer, &self.group, REQUEST_BOUND).map_err(|e| group_error(&e))?;
         Ok(group.owners(topics))
     }
 }
@@ -667,6 +669,10 @@ mod tests {
     }
 
     impl Offsets for Scripted {
+        fn owners(&self, _: &[&Arc<str>]) -> Result<Option<Owners>, FeedError> {
+            Ok(None)
+        }
+
         fn partitions(&self, topic: &Arc<str>) -> Result<Vec<i32>, FeedError> {
             self.calls
                 .lock()
@@ -716,6 +722,10 @@ mod tests {
     struct Serving(AtomicUsize);
 
     impl Offsets for Serving {
+        fn owners(&self, _: &[&Arc<str>]) -> Result<Option<Owners>, FeedError> {
+            Ok(None)
+        }
+
         fn partitions(&self, _: &Arc<str>) -> Result<Vec<i32>, FeedError> {
             Ok(Vec::new())
         }
@@ -956,6 +966,10 @@ mod tests {
     }
 
     impl Offsets for StopsOnList<'_> {
+        fn owners(&self, _: &[&Arc<str>]) -> Result<Option<Owners>, FeedError> {
+            Ok(None)
+        }
+
         fn partitions(&self, topic: &Arc<str>) -> Result<Vec<i32>, FeedError> {
             self.offsets.partitions(topic)
         }
@@ -1332,6 +1346,10 @@ mod tests {
     fn a_panic_on_the_depth_thread_latches_the_feed() {
         struct Panics;
         impl Offsets for Panics {
+            fn owners(&self, _: &[&Arc<str>]) -> Result<Option<Owners>, FeedError> {
+                Ok(None)
+            }
+
             fn partitions(&self, _: &Arc<str>) -> Result<Vec<i32>, FeedError> {
                 panic!("scripted")
             }
@@ -1393,6 +1411,10 @@ mod tests {
             }
         }
         impl Offsets for StopsAt {
+            fn owners(&self, _: &[&Arc<str>]) -> Result<Option<Owners>, FeedError> {
+                Ok(None)
+            }
+
             fn partitions(&self, topic: &Arc<str>) -> Result<Vec<i32>, FeedError> {
                 self.tick();
                 self.scripted.partitions(topic)
@@ -1524,6 +1546,10 @@ mod tests {
     struct Rejected;
 
     impl Offsets for Rejected {
+        fn owners(&self, _: &[&Arc<str>]) -> Result<Option<Owners>, FeedError> {
+            Ok(None)
+        }
+
         fn partitions(&self, _: &Arc<str>) -> Result<Vec<i32>, FeedError> {
             Ok(Vec::new())
         }
@@ -1563,6 +1589,10 @@ mod tests {
     struct Waits(Mutex<Vec<Duration>>);
 
     impl Offsets for Waits {
+        fn owners(&self, _: &[&Arc<str>]) -> Result<Option<Owners>, FeedError> {
+            Ok(None)
+        }
+
         fn partitions(&self, _: &Arc<str>) -> Result<Vec<i32>, FeedError> {
             Ok(Vec::new())
         }
@@ -1865,5 +1895,23 @@ mod tests {
         );
         let e = reads.listed(&one, Offset::End).unwrap_err();
         assert_eq!(e.kind(), FeedErrorKind::Retryable, "{e}");
+    }
+
+    /// Pins that only a refused group read is Fatal. A broker that cannot
+    /// describe groups must not stop a feed that reads its units.
+    #[test]
+    fn only_a_refused_group_read_is_fatal() {
+        let kind = |code| group_error(&KafkaError::GroupListFetch(code)).kind();
+        assert_eq!(
+            kind(RDKafkaErrorCode::GroupAuthorizationFailed),
+            FeedErrorKind::Fatal
+        );
+        for code in [
+            RDKafkaErrorCode::UnsupportedVersion,
+            RDKafkaErrorCode::OperationTimedOut,
+            RDKafkaErrorCode::CoordinatorNotAvailable,
+        ] {
+            assert_eq!(kind(code), FeedErrorKind::Retryable, "{code:?}");
+        }
     }
 }

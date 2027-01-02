@@ -131,10 +131,7 @@ impl Coverage {
     /// Every partition has an owner. Returns whether there was a gap before.
     fn full(&mut self) -> bool {
         let closed = self.gaps > 0;
-        *self = Coverage {
-            member: self.member.take(),
-            ..Coverage::default()
-        };
+        *self = Coverage::default();
         closed
     }
 
@@ -605,16 +602,19 @@ mod tests {
     fn a_gap_and_its_end_are_logged_once() {
         let (core, clock) = assigned(&[WORK]);
         let gap = Group::of(&[WORK], HIGHER);
+        let full = Group::of(&[WORK, RETRY], ME);
         let lines = spate_test::capture_logs(tracing::Level::INFO, || {
             next(&core, &clock, &gap);
             next(&core, &clock, &gap);
             assign(&core, &[WORK, RETRY]);
-            let full = Group::of(&[WORK, RETRY], ME);
             next(&core, &clock, &full);
+        });
+        let after = spate_test::capture_logs(tracing::Level::INFO, || {
             assign(&core, &[WORK, RETRY]);
             next(&core, &clock, &full);
         });
         assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(after.is_empty(), "{after:?}");
         for field in [
             "WARN",
             "unowned=1",

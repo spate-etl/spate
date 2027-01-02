@@ -208,6 +208,16 @@ fn the_corpora_are_pinned_across_revisions() {
             0x6449_d318_7635_dc71,
         ),
         (
+            "large_map_datums",
+            corpora::digest(&corpora::large_map_datums()),
+            0x02d4_c6d3_39ca_ab65,
+        ),
+        (
+            "nested_maps_datums",
+            corpora::digest(&corpora::nested_maps_datums()),
+            0xded3_bee7_1928_ad01,
+        ),
+        (
             "long_list_datums",
             corpora::digest(&corpora::long_list_datums()),
             0x77ba_abca_3240_c9a5,
@@ -556,6 +566,41 @@ fn the_map_heavy_corpus_decodes_one_block_of_distinct_entries() {
         .serde_datum_deserializer::<corpora::MapHeavy>()
         .unwrap();
     assert_eq!(outcomes(deser, &datums), (corpora::BATCH, 0));
+}
+
+/// The large-map corpus decodes in full, each datum to
+/// [`corpora::LARGE_MAP_ENTRIES`] distinct entries.
+#[test]
+fn the_large_map_corpus_decodes_every_entry() {
+    let datums = corpora::large_map_datums();
+    assert_eq!(datums.len(), corpora::LARGE_MAP_BATCH);
+    for (i, datum) in datums.iter().enumerate() {
+        let decoded: corpora::MapHeavy = decode_one_datum(corpora::MAP_HEAVY, datum);
+        assert_eq!(decoded.tags.len(), corpora::LARGE_MAP_ENTRIES);
+        for j in [0, 1, corpora::LARGE_MAP_ENTRIES - 1] {
+            assert_eq!(
+                decoded.tags[&format!("k{j}")],
+                ((i * 31 + j) % 5_000) as i64
+            );
+        }
+    }
+}
+
+/// The nested corpus decodes in full, each datum to [`corpora::NESTED_OUTER`]
+/// maps of [`corpora::NESTED_INNER`] distinct entries.
+#[test]
+fn the_nested_maps_corpus_decodes_every_inner_map() {
+    let datums = corpora::nested_maps_datums();
+    assert_eq!(datums.len(), corpora::NESTED_BATCH);
+    for (i, datum) in datums.iter().enumerate() {
+        let decoded: corpora::NestedMaps = decode_one_datum(corpora::NESTED_MAPS, datum);
+        assert_eq!(decoded.groups.len(), corpora::NESTED_OUTER);
+        for g in 0..corpora::NESTED_OUTER {
+            let inner = &decoded.groups[&format!("g{g}")];
+            assert_eq!(inner.len(), corpora::NESTED_INNER);
+            assert_eq!(inner["k49"], (((i + g) * 31 + 49) % 5_000) as i64);
+        }
+    }
 }
 
 #[test]

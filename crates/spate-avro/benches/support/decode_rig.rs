@@ -602,6 +602,23 @@ pub(crate) fn map_heavy_rig() -> BatchRig<AvroDatumDeserializer<Owned<corpora::M
     })
 }
 
+/// [`map_heavy_rig`] over maps of [`corpora::LARGE_MAP_ENTRIES`] entries.
+pub(crate) fn large_map_rig() -> BatchRig<AvroDatumDeserializer<Owned<corpora::MapHeavy>>> {
+    let settings = raw_settings(corpora::MAP_HEAVY, None);
+    batch_rig(&settings, corpora::large_map_datums(), true, |b| {
+        b.serde_datum_deserializer::<corpora::MapHeavy>()
+            .expect("datum builder")
+    })
+}
+
+pub(crate) fn nested_maps_rig() -> BatchRig<AvroDatumDeserializer<Owned<corpora::NestedMaps>>> {
+    let settings = raw_settings(corpora::NESTED_MAPS, None);
+    batch_rig(&settings, corpora::nested_maps_datums(), true, |b| {
+        b.serde_datum_deserializer::<corpora::NestedMaps>()
+            .expect("datum builder")
+    })
+}
+
 pub(crate) fn recursive_rig() -> BatchRig<AvroDatumDeserializer<Owned<corpora::LongList>>> {
     let settings = raw_settings(corpora::LONG_LIST, None);
     batch_rig(&settings, corpora::long_list_datums(), true, |b| {

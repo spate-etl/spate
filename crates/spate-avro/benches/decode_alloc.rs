@@ -30,9 +30,9 @@ mod registry_stub;
 use decode_rig::{
     batch_datum_rig, batch_value_rig, confluent_cached_rig, confluent_unknown_rig, decode_batch,
     decode_once, decode_once_err, evolution_rig, flat_datum_rig, flat_serde_rig,
-    flat_value_malformed_rig, flat_value_rig, long_text_rig, map_heavy_rig, nested_optional_rig,
-    recursive_rig, shapes_rig, single_object_rig, stale_fingerprint_rig, truncated_datum_rig,
-    truncated_serde_rig,
+    flat_value_malformed_rig, flat_value_rig, large_map_rig, long_text_rig, map_heavy_rig,
+    nested_maps_rig, nested_optional_rig, recursive_rig, shapes_rig, single_object_rig,
+    stale_fingerprint_rig, truncated_datum_rig, truncated_serde_rig,
 };
 
 #[global_allocator]
@@ -101,6 +101,14 @@ fn batches(report: &mut Report) {
     });
     let mut r = map_heavy_rig();
     report.case("decode_map_heavy.map_heavy", || {
+        decode_batch(&mut r);
+    });
+    let mut r = large_map_rig();
+    report.case("decode_map_heavy.large_map", || {
+        decode_batch(&mut r);
+    });
+    let mut r = nested_maps_rig();
+    report.case("decode_nested_maps.nested_maps", || {
         decode_batch(&mut r);
     });
     let mut r = recursive_rig();

@@ -57,6 +57,13 @@ test('every row of the results names its insert format', async ({page, colorMode
   await expect(rows.filter({hasText: /Native|RowBinary|JSONEachRow/})).toHaveCount(await rows.count());
 });
 
+test('the long format name stays on one line on a phone', async ({page, colorMode}) => {
+  await page.setViewportSize(VIEWPORTS.phone);
+  await gotoRoute(page, 'benchmarks', colorMode);
+  const name = page.locator('.bench-table tbody th span', {hasText: /^RowBinaryWithNamesAndTypes$/}).first();
+  expect(await name.evaluate((el) => el.clientHeight / parseFloat(getComputedStyle(el).lineHeight))).toBeLessThan(1.5);
+});
+
 test('the bars have one thickness and one gap between them', async ({page, colorMode}) => {
   await gotoRoute(page, 'benchmarks', colorMode);
   const boxes = await page.locator('.bench-blocks__box, .bench-hero__flood').evaluateAll((all) =>

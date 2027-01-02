@@ -1,6 +1,6 @@
 // What this file is for.
 //
-// `armLabel` decides the text under a system band, and it is the one label on
+// `armLabel` decides the text under a system's name, and it is the one label on
 // the results table the descriptor does not state outright: the site derives it
 // by taking the system's own name off the front of the variant label. Get that
 // wrong and an arm renders under a name no descriptor contains, which a reader
@@ -30,8 +30,11 @@ test('every published arm renders without repeating its system name', () => {
   // The name, the short name and the label of each descriptor.
   for (const [name, short, label, shown] of [
     ['Spate', 'Spate', 'Spate · Native, lz4', 'Native, lz4'],
-    ['Vector', 'Vector', 'Vector · JSON', 'JSON'],
-    ['Apache Flink', 'Flink', 'Flink · RowBinary', 'RowBinary'],
+    ['Spate', 'Spate', 'Spate · RowBinaryWithNamesAndTypes', 'RowBinaryWithNamesAndTypes'],
+    ['Spate', 'Spate', 'Spate · Native, zstd level 3', 'Native, zstd level 3'],
+    ['Spate', 'Spate', 'Spate · Native, zstd level 1', 'Native, zstd level 1'],
+    ['Vector', 'Vector', 'Vector · JSONEachRow', 'JSONEachRow'],
+    ['Apache Flink', 'Flink', 'Flink · RowBinaryWithNamesAndTypes', 'RowBinaryWithNamesAndTypes'],
     [
       'Kafka Connect + clickhouse-kafka-connect',
       'Kafka Connect',

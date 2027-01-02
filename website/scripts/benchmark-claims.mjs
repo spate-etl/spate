@@ -21,6 +21,6 @@ for (const [name, text] of Object.entries({...claims, ...facts})) {
 for (const e of entrants) {
   for (const x of e.explanations ?? []) {
     const used = rows.some((r) => shown(r) && r.entrant === e.entrant.id && r.explanations.some((y) => y.text === x.text));
-    if (!used) console.log(`  not shown, no result matches it: ${e.entrant.name}, ${x.about}, ${x.version}`);
+    console.log(`  reason, ${used ? 'shown' : 'not shown because no result matches it'}: ${e.entrant.name} ${x.version}, ${x.about}: ${x.text}`);
   }
 }

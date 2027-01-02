@@ -1,6 +1,6 @@
 // What the site says about the results and the test, worked out from the records and the descriptors.
-// `scripts/benchmark-claims.mjs` prints all of it during the build, so a change of results shows what
-// the page will say.
+// `scripts/benchmark-claims.mjs` prints the claims, the facts and the reasons from the descriptors
+// during the build, so a change of results shows what the page will say.
 //
 // Kept free of React and `@docusaurus/*` so that script and `node --test` can load it.
 import {longDate} from '../../longDate.ts';

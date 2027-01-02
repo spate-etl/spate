@@ -520,7 +520,7 @@ html:not([data-has-hydrated='true']) .bench-rate input {
 }
 
 .bench-table th:first-child {
-  width: 23%;
+  width: 25%;
   text-align: left;
 }
 

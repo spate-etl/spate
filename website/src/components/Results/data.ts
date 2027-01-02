@@ -320,13 +320,9 @@ export function variantOf(e: Entrant | undefined, id: string): Variant | undefin
 /**
  * An arm's label with its system's name taken off the front.
  *
- * Descriptors label variants for a flat list — "Spate · RowBinary",
- * "Flink 2.2.1 · RowBinary" — because until now the page had nowhere else to say
- * which system an arm belonged to. Under a system band it does, and repeating the
- * name on every lane makes five configurations of one system read as five
- * competitors all over again, which is the exact thing the grouping exists to
- * stop. Matched against the descriptor's own `name` and `display.short`, so this
- * is a string the entrant supplied about itself and not a name the site knows.
+ * A descriptor's label starts with the system's name, as in "Spate · Native, lz4". The page already
+ * shows that name beside the label. The prefix comes from the descriptor's own `name` and
+ * `display.short`, so the site knows no system by name.
  */
 export function armLabel(
   e: Entrant | undefined,

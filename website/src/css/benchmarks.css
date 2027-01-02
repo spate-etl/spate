@@ -1,14 +1,6 @@
-/* The benchmark's tokens for the data marks and the per-system profile page,
- * carried from the benchmark repository's site.
- *
- * No system has a color. One accent carries every mark that is
- * headline-eligible; one gray carries every mark that is shown but not ranked.
- * Nothing is colored by whether its number is good.
- */
+/* The benchmarks page, and the page of each system in the test. */
 
 :root {
-  --bench-bar: var(--spate-accent); /* headline-eligible mark */
-  --bench-context: #8a8781; /* shown-but-not-ranked mark; >= 3:1, mark-only */
   --bench-muted: var(--spate-muted);
   --bench-grid: #e1e0d9;
   --bench-rule: var(--ifm-color-emphasis-300);

@@ -28,6 +28,10 @@ test('the newest run wins among those that tried every active system', () => {
   assert.equal(shown([...old, ran('alpha', 'new', 8), ran('beta', 'new', 9)]), 'new');
 });
 
+test('a result of a system that is not active does not make a run more complete', () => {
+  assert.equal(shown([...old, ran('gamma', 'old', 3), ran('alpha', 'new', 8), ran('beta', 'new', 9)]), 'new');
+});
+
 test('a default setup that failed counts as tried, so the failure is shown', () => {
   assert.equal(shown([...old, ran('alpha', 'new', 8)], [failed('beta', 'new', 9)]), 'new');
 });

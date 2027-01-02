@@ -141,6 +141,16 @@ test('the systems that do better in a column are named, with what they gave up',
   assert.deepEqual(claimsOf([ahead, row('Beta', figures(2.9e7, 0.6, 0.8, 4e9))]).trade, []);
 });
 
+test('only what every one of those systems gave up is said of each of them', () => {
+  // Gamma is slower and uses more CPU, as Beta does, but it uses less memory.
+  const c = claimsOf([ahead, beta, row('Gamma', figures(5e6, 2, 0.9, 1e8))]);
+  assert.equal(c.trade[c.trade.length - 1], 'Each of them took longer, and used more CPU.');
+});
+
+test('a lead in speed under one and a half times is a percentage', () => {
+  assert.equal(claimsOf([ahead, row('Beta', figures(2.4e7, 1, 0.8, 4e9))]).speed, '25% faster than the next system');
+});
+
 test('a limited run carries its label, and the reason where there is one', () => {
   const slowed = {status: 'infra_bound', flags: ['clickhouse_inserts_delayed']};
   const c = claimsOf([
@@ -156,6 +166,8 @@ test('a default setup that produced no figure is named', () => {
   const failed = (id: string, variant_id = 'default') => ({...row(id, {}, {variant_id}), status: 'failed'}) as unknown as Attempt;
   const c = claimsOf([ahead, beta], [failed('Gamma'), failed('Beta', 'fast'), failed('Alpha')]);
   assert.deepEqual(c.failed, ['Gamma produced no valid result in this run.']);
+  // Gamma has no lane here either, but only its other setup failed.
+  assert.deepEqual(claimsOf([ahead, beta], [failed('Gamma', 'fast')]).failed, []);
 });
 
 test('without a vendor result the title is plain and nothing is claimed', () => {

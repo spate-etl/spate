@@ -3,7 +3,8 @@
 //
 // Kept free of React and `@docusaurus/*` so that script and `node --test` can load it.
 import {longDate} from '../../longDate.ts';
-import {limitedBy, type Attempt, type Entrant, type Row} from '../Results/data.ts';
+import {iso, limitedBy, type Attempt, type Entrant, type Row} from '../Results/data.ts';
+import {fmt} from '../Results/format.ts';
 import {headlineLanes, vendorLane} from './headline.ts';
 
 type Reading = {value: number; lo: number; hi: number};
@@ -154,7 +155,7 @@ export function limitNotes(lanes: Row[], entrants: Entrant[]): string[] {
 
 /** The day the results were measured, or the first and the last day. */
 export function measuredOn(rows: Row[]): string {
-  const days = rows.map((r) => new Date(r.ts_ms).toISOString().slice(0, 10)).sort();
+  const days = rows.map((r) => iso(r.ts_ms)).sort();
   return [...new Set([days[0], days[days.length - 1]])].map(longDate).join(' to ');
 }
 
@@ -271,6 +272,4 @@ export function explanation(r: Row, about: string): string | undefined {
 }
 
 /** Rows a second, as every chart and heading prints it. */
-export function rate(v: number): string {
-  return v >= 1e6 ? `${(v / 1e6).toFixed(2)}M` : `${(v / 1e3).toFixed(0)}k`;
-}
+export const rate = (v: number): string => fmt(v, 'records/s');

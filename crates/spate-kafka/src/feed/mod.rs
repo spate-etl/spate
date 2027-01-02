@@ -708,6 +708,12 @@ impl Drop for LatchOnPanic {
 /// once that lasts longer than
 /// [`misplaced_partition_timeout`](KafkaFeedConfig::misplaced_partition_timeout).
 ///
+/// When the group leaves a partition of the work or retry topic without an
+/// owner, a feed leaves the group and joins it again, so that the group assigns
+/// every partition again. Units in progress are then delivered again. If five
+/// assignments in a row are repaired and the next one still leaves a partition
+/// without an owner, the feed stops on a Fatal error.
+///
 /// [`read_depth`](Feed::read_depth) reports the group's lag on the work and
 /// retry topics, or the sum of the dead-letter topic's end offsets, read at the
 /// high watermark on a thread of the feed's own through a consumer that never

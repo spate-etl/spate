@@ -94,6 +94,19 @@ impl Role for Client<'_> {
         )
     }
 
+    fn defaults(&self) -> &'static [(&'static str, &'static str)] {
+        // librdkafka sends a group read to the coordinator it last found for
+        // the group, and forgets that broker only once the group went unread
+        // for this long. When the coordinator moves, an age longer than the
+        // time between two reads sends every later read to the old broker,
+        // which refuses it. The feed's checks are at least 5 s apart, and
+        // librdkafka looks for old entries once a second.
+        match self.role {
+            FeedRole::Depth => &[("metadata.max.age.ms", "3000")],
+            _ => &[],
+        }
+    }
+
     fn declare(&self, keys: &mut Keys<'_>) {
         let cfg = self.config;
         match self.role {
@@ -813,6 +826,21 @@ mod tests {
             let expected = matches!(role, FeedRole::Depth | FeedRole::Follower | FeedRole::Gate)
                 .then_some("read_uncommitted");
             assert_eq!(client.get("isolation.level"), expected, "{role:?}");
+        }
+    }
+
+    /// Pins that the depth client alone forgets a coordinator between two
+    /// checks of the group, and that a value in the passthrough replaces this
+    /// on every client.
+    #[test]
+    fn only_the_depth_client_forgets_a_coordinator_early() {
+        const KEY: &str = "metadata.max.age.ms";
+        let passed = format!("{MINIMAL}  rdkafka:\n    {KEY}: \"60000\"\n");
+        for role in FeedRole::ALL {
+            let early = (role == FeedRole::Depth).then_some("3000");
+            assert_eq!(trusted(MINIMAL).config(role, true).get(KEY), early);
+            let client = trusted(&passed).config(role, true);
+            assert_eq!(client.get(KEY), Some("60000"), "{role:?}");
         }
     }
 

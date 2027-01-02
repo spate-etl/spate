@@ -246,3 +246,23 @@ fn a_repair_uses_one_attempt_of_a_unit_in_progress() {
     });
     admission.stop();
 }
+
+/// Pins that a revocation and a rebalance error each cancel the check, so that
+/// none runs on an assignment the feed gave up.
+#[test]
+fn giving_up_the_assignment_cancels_the_check() {
+    let mut tpl = TopicPartitionList::new();
+    for topic in TOPICS {
+        tpl.add_partition(topic, 0);
+    }
+    let lost = Intent::Error(rdkafka::error::RDKafkaErrorCode::UnknownMemberId);
+    for intent in [Intent::Revoke(tpl), lost] {
+        let cluster = cluster_with(1);
+        let (core, mut d, _clock) = steady(&cluster);
+        assert!(core.lock().coverage.check_at().is_some());
+        let intents = &d.consumer.context().intents;
+        intents.lock().unwrap().push_back(intent);
+        d.serve_intents();
+        assert_eq!(core.lock().coverage.check_at(), None);
+    }
+}

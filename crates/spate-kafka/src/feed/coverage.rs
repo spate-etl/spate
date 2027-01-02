@@ -8,7 +8,8 @@
 //! later, so it never joins again on its own.
 //!
 //! The depth thread asks the group who owns each partition, [`FIRST_WAIT`]
-//! after an assignment. On a gap, one worker leaves the group and joins it
+//! after an assignment. The wait doubles after each check that does not find
+//! an owner for every partition, up to [`LONGEST_WAIT`]. On a gap, one worker leaves the group and joins it
 //! again, and the leave makes the group assign again. Joining again without
 //! the leave would not: a group rebalances on a repeated join only when it
 //! comes from the leader. The worker with the lowest member id acts, so the
@@ -26,16 +27,18 @@ use spate_core::hash::FastSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// How long after an assignment the first check runs. A group that
-/// rebalances again right after one is steady by then.
+/// How long after an assignment its check runs, when the last check found an
+/// owner for every partition. A group that rebalances again right after an
+/// assignment is steady by then.
 const FIRST_WAIT: Duration = Duration::from_secs(5);
 
 /// The longest wait before a check.
 const LONGEST_WAIT: Duration = Duration::from_secs(60);
 
 /// How many assignments in a row may leave a gap before the feed stops on
-/// the next. Each repair uses one attempt of every unit in progress, so five
-/// stay under [`DEFAULT_ATTEMPT_CAP`](spate_core::feed::DEFAULT_ATTEMPT_CAP).
+/// the next. A repair assigns each worker once, also when every worker leaves,
+/// so it uses one attempt of every unit in progress. Five stay under
+/// [`DEFAULT_ATTEMPT_CAP`](spate_core::feed::DEFAULT_ATTEMPT_CAP).
 const REPAIRS: u32 = 5;
 
 /// How many partitions the error that stops the feed names.

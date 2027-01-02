@@ -2175,10 +2175,11 @@ mod tests {
     /// Keys a role carries that the passthrough may still set: the CA
     /// default, the `client.id` default, each role's [`Role::defaults`], and
     /// the sink's typed compression, which is a conflict rule of its own.
-    const NOT_OWNED: [&str; 4] = [
+    const NOT_OWNED: [&str; 5] = [
         "ssl.ca.location",
         "client.id",
         "fetch.queue.backoff.ms",
+        "metadata.max.age.ms",
         "compression.codec",
     ];
 

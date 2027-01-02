@@ -4,4 +4,4 @@
 
 A malformed count can now reserve memory before the record fails to decode. The count is limited to the number of bytes left in the record, and serde limits each of its own collections to 1 MiB.
 
-If you wrote a serde visitor that returns without reading any element of an array, a malformed or over-budget count now fails the record. In previous versions the visitor returned normally. An empty array read into a zero-length target such as `[i64; 0]` no longer changes the value of the field after it.
+If you wrote a serde visitor that returns without reading any element of an array, a malformed or over-budget count now fails the record. In previous versions the visitor returned normally.

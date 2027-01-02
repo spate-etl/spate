@@ -14,6 +14,7 @@
 use apache_avro::Schema;
 use apache_avro::types::Value;
 use proptest::prelude::*;
+use serde::de::{MapAccess, SeqAccess, Visitor};
 use spate_avro::{AvroFormat, AvroFormatConfig, AvroSchemaSection};
 use spate_core::checkpoint::AckRef;
 use spate_core::deser::Deserializer;
@@ -906,4 +907,263 @@ fn char_and_wide_integer_targets_diverge_by_design() {
         )]),
     );
     two_pass_decodes_single_pass_errors::<U>(U64_SCH, &datum);
+}
+
+// ---------------------------------------------------------------------------
+// Targets that stop before the end of an array, map or record
+// ---------------------------------------------------------------------------
+
+/// A field and the one after it.
+#[derive(Debug, serde::Deserialize, PartialEq)]
+struct Followed<T> {
+    v: T,
+    next: i64,
+}
+
+const LONGS: &str = r#"{"type":"array","items":"long"}"#;
+const LONG_MAP: &str = r#"{"type":"map","values":"long"}"#;
+const TWO_LONGS: &str = r#"{"type":"record","name":"X","fields":[
+    {"name":"a","type":"long"},{"name":"b","type":"long"}]}"#;
+
+/// The schema of a [`Followed`] with `v` of type `ty`.
+fn followed(ty: &str) -> String {
+    format!(
+        r#"{{"type":"record","name":"R","fields":[{{"name":"v","type":{ty}}},{{"name":"next","type":"long"}}]}}"#
+    )
+}
+
+/// Decode `field` and then a long of 7 through both paths, and assert that
+/// the second field keeps its value.
+fn assert_next_field_kept<T>(ty: &str, field: &[u8], v: T)
+where
+    T: serde::de::DeserializeOwned + Send + PartialEq + Debug + 'static,
+{
+    let datum = [field, &[14]].concat();
+    let got: Followed<T> = assert_parity(&followed(ty), &datum);
+    assert_eq!(got, Followed { v, next: 7 });
+}
+
+/// Takes the first element of an array, or the first value of a map or record.
+struct FirstValue;
+impl<'de> Visitor<'de> for FirstValue {
+    type Value = i64;
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a collection with a first value")
+    }
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<i64, A::Error> {
+        Ok(seq.next_element()?.expect("an element"))
+    }
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<i64, A::Error> {
+        Ok(map.next_entry::<String, i64>()?.expect("an entry").1)
+    }
+}
+
+/// Takes the first key of a map or record, and leaves its value.
+struct FirstKey;
+impl<'de> Visitor<'de> for FirstKey {
+    type Value = String;
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a map with a first key")
+    }
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<String, A::Error> {
+        Ok(map.next_key()?.expect("a key"))
+    }
+}
+
+/// Reads `FirstValue` through `deserialize_any`.
+#[derive(Debug, PartialEq)]
+struct ValueByAny(i64);
+impl<'de> serde::Deserialize<'de> for ValueByAny {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        d.deserialize_any(FirstValue).map(ValueByAny)
+    }
+}
+
+/// Reads `FirstValue` through `deserialize_map`.
+#[derive(Debug, PartialEq)]
+struct ValueByMap(i64);
+impl<'de> serde::Deserialize<'de> for ValueByMap {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        d.deserialize_map(FirstValue).map(ValueByMap)
+    }
+}
+
+/// Reads `FirstValue` through `deserialize_struct`.
+#[derive(Debug, PartialEq)]
+struct ValueByStruct(i64);
+impl<'de> serde::Deserialize<'de> for ValueByStruct {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        d.deserialize_struct("X", &["a"], FirstValue)
+            .map(ValueByStruct)
+    }
+}
+
+/// Reads `FirstKey` through `deserialize_map`.
+#[derive(Debug, PartialEq)]
+struct KeyByMap(String);
+impl<'de> serde::Deserialize<'de> for KeyByMap {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        d.deserialize_map(FirstKey).map(KeyByMap)
+    }
+}
+
+/// Regression for #3239.
+#[test]
+fn a_field_after_an_array_into_a_fixed_size_target_keeps_its_value() {
+    for array in [
+        // As many items as the target holds.
+        &[4, 2, 4, 0][..],
+        // One more, in the same block.
+        &[6, 2, 4, 6, 0],
+        // One more, in a second block.
+        &[4, 2, 4, 2, 6, 0],
+        // Two more, in blocks that carry their byte size.
+        &[5, 6, 2, 4, 6, 1, 2, 8, 0],
+    ] {
+        assert_next_field_kept(LONGS, array, [1i64, 2]);
+    }
+    assert_next_field_kept::<[i64; 0]>(LONGS, &[4, 2, 4, 0], []);
+    assert_next_field_kept(LONGS, &[4, 2, 4, 0], ValueByAny(1));
+}
+
+#[test]
+fn a_field_after_an_array_into_a_tuple_shape_keeps_its_value() {
+    #[derive(Debug, serde::Deserialize, PartialEq)]
+    struct Pair(i64, i64);
+    #[derive(Debug, serde::Deserialize, PartialEq)]
+    enum Shape {
+        Nothing,
+        Pair(i64, i64),
+    }
+    let array = [4, 2, 4, 0];
+    assert_next_field_kept(LONGS, &array, (1i64, 2i64));
+    assert_next_field_kept(LONGS, &array, Pair(1, 2));
+
+    let nullable = format!(r#"["null",{LONGS}]"#);
+    let branch = [2, 4, 2, 4, 0];
+    assert_next_field_kept(&nullable, &branch, Some([1i64, 2]));
+    assert_next_field_kept(&nullable, &branch, Shape::Pair(1, 2));
+    assert_next_field_kept(&nullable, &[0], Shape::Nothing);
+
+    let nested = format!(r#"{{"type":"array","items":{LONGS}}}"#);
+    let arrays = [4, 4, 2, 4, 0, 4, 6, 8, 0, 0];
+    assert_next_field_kept(&nested, &arrays, vec![[1i64, 2], [3, 4]]);
+}
+
+#[test]
+fn a_field_after_a_partly_read_map_keeps_its_value() {
+    // The values are equal because the two-pass path gives a map's entries in
+    // `HashMap` order.
+    let map = [4, 2, b'a', 2, 2, b'b', 2, 0];
+    assert_next_field_kept(LONG_MAP, &map, ValueByMap(1));
+    assert_next_field_kept(LONG_MAP, &map, ValueByAny(1));
+    assert_next_field_kept(LONG_MAP, &[2, 2, b'a', 2, 0], KeyByMap("a".into()));
+}
+
+#[test]
+fn a_field_after_a_partly_read_record_keeps_its_value() {
+    let record = [2, 4];
+    assert_next_field_kept(TWO_LONGS, &record, ValueByStruct(1));
+    assert_next_field_kept(TWO_LONGS, &record, ValueByMap(1));
+    assert_next_field_kept(TWO_LONGS, &record, ValueByAny(1));
+    assert_next_field_kept(TWO_LONGS, &record, KeyByMap("a".into()));
+
+    let nullable = format!(r#"["null",{TWO_LONGS}]"#);
+    assert_next_field_kept(&nullable, &[2, 2, 4], ValueByStruct(1));
+}
+
+/// Each datum is the whole payload, so no later field can report the defect.
+#[test]
+fn a_malformed_rest_is_refused_on_both_paths() {
+    fn refused<T: serde::de::DeserializeOwned + Send + Debug + 'static>(ty: &str, datum: &[u8]) {
+        let b = builder(ty);
+        assert_malformed(&mut b.serde_deserializer::<T>(), datum);
+        assert_malformed(&mut b.serde_datum_deserializer::<T>().unwrap(), datum);
+    }
+    // Cut short after what the target takes.
+    refused::<[i64; 1]>(LONGS, &[4, 2]);
+    refused::<ValueByMap>(LONG_MAP, &[4, 2, b'a', 2]);
+    refused::<ValueByStruct>(TWO_LONGS, &[2]);
+    // An invalid boolean under the key that the target takes.
+    refused::<KeyByMap>(r#"{"type":"map","values":"boolean"}"#, &[2, 2, b'a', 2, 0]);
+    refused::<KeyByMap>(
+        r#"{"type":"record","name":"X","fields":[{"name":"a","type":"boolean"}]}"#,
+        &[2],
+    );
+}
+
+/// Decode a [`Followed`] that gives different values on the two paths, and
+/// return the two-pass result and the single-pass one.
+fn decode_both<T>(ty: &str, datum: &[u8]) -> (Option<Followed<T>>, Option<Followed<T>>)
+where
+    T: serde::de::DeserializeOwned + Send + 'static,
+{
+    let b = builder(&followed(ty));
+    let mut two_pass = EmitCollector::new();
+    let _ = b.serde_deserializer().deserialize(
+        &raw_payload(datum),
+        &spate_test::ack_ref(),
+        &mut two_pass,
+    );
+    let mut single_pass = EmitCollector::new();
+    let _ = b.serde_datum_deserializer().unwrap().deserialize(
+        &raw_payload(datum),
+        &spate_test::ack_ref(),
+        &mut single_pass,
+    );
+    (
+        two_pass.records.pop().map(|r| r.payload),
+        single_pass.records.pop().map(|r| r.payload),
+    )
+}
+
+#[test]
+fn invalid_utf8_after_a_fixed_size_target_diverges_by_design() {
+    let strings = r#"{"type":"array","items":"string"}"#;
+    let (two_pass, single_pass) =
+        decode_both::<[String; 1]>(strings, &[4, 2, b'a', 2, 0xFF, 0, 14]);
+    assert_eq!(two_pass, None);
+    let v = ["a".to_owned()];
+    assert_eq!(single_pass, Some(Followed { v, next: 7 }));
+}
+
+/// A target that returns without reading its value, and one that hides a
+/// decode error, leave the value's bytes for the next field.
+#[test]
+fn a_value_left_unread_diverges_by_design() {
+    #[derive(Debug, PartialEq)]
+    struct IsSet(bool);
+    impl<'de> serde::Deserialize<'de> for IsSet {
+        fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            struct V;
+            impl<'de> Visitor<'de> for V {
+                type Value = IsSet;
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("an option")
+                }
+                fn visit_some<D: serde::Deserializer<'de>>(self, _: D) -> Result<IsSet, D::Error> {
+                    Ok(IsSet(true))
+                }
+            }
+            d.deserialize_option(V)
+        }
+    }
+    let (two_pass, single_pass) = decode_both(r#"["null","long"]"#, &[2, 10, 14]);
+    let v = IsSet(true);
+    assert_eq!(two_pass, Some(Followed { v, next: 7 }));
+    let v = IsSet(true);
+    assert_eq!(single_pass, Some(Followed { v, next: 5 }));
+
+    #[derive(Debug, PartialEq)]
+    struct OrEmpty(String);
+    impl<'de> serde::Deserialize<'de> for OrEmpty {
+        fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            Ok(OrEmpty(String::deserialize(d).unwrap_or_default()))
+        }
+    }
+    let (two_pass, single_pass) = decode_both("\"long\"", &[10, 14]);
+    let v = OrEmpty(String::new());
+    assert_eq!(two_pass, Some(Followed { v, next: 7 }));
+    let v = OrEmpty(String::new());
+    assert_eq!(single_pass, Some(Followed { v, next: 5 }));
 }

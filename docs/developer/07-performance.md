@@ -297,12 +297,13 @@ Each run reports four figures, and the driver judges two of them:
 
 | Figure | Gate | Healthy build | Build that contends |
 | --- | --- | --- | --- |
-| Foreign free share, the largest 16-thread run | At most 12.5% | 6.9% to 7.0% | 18.6% to 69.7% |
-| Foreign growth share, the largest 16-thread run | None, reported | 0.45% | 60.38% to 66.41% |
-| Voluntary context switches per million rows, 16 threads over 8 | At most 1.5 | 1.27 to 1.29 | 1.37 to 1.58 |
-| System time per million rows, 16 threads over 8 | None, reported | 1.01 to 1.14 | 1.02 to 1.17 |
+| Foreign free share, each 16-thread run | At most 12.5% | 6.96% to 6.97% | 29.97% to 58.32% |
+| Foreign growth share, each 16-thread run | None, reported | 9.54% to 9.60% | 24.75% to 54.48% |
+| Voluntary context switches per million rows, 16 threads over 8 | At most 1.5 | 1.27 to 1.30 | 1.33 to 1.58 |
+| System time per million rows, 16 threads over 8 | None, reported | 1.00 to 1.14 | 1.02 to 1.17 |
 
-The figures are three runs of each build on `ubuntu-24.04` (x86_64, 4 CPUs, glibc 2.39).
+The figures were measured on `ubuntu-24.04` (x86_64, 4 CPUs, glibc 2.39).
+The shares come from one run of the check for each build, and the two ratios from four.
 The build that contends keys the ClickHouse LowCardinality dictionary with a `hashbrown::HashTable`, the change [#2083](https://github.com/spate-etl/spate/pull/2083) made and [#2782](https://github.com/spate-etl/spate/pull/2782) reverted.
 
 The foreign free share covers the frees too large for glibc's per-thread cache, each of which takes an arena lock.
@@ -317,7 +318,7 @@ Reading an Avro array's length before its `Vec` is allocated removed 95% of this
 The contending figures come from a build without it.
 
 One run over the bound fails the gate.
-The switch ratio failed one of the three runs that contend, so the foreign free share is the gate that catches the regression.
+The switch ratio failed one of the four runs that contend, so the foreign free share is the gate that catches the regression.
 System time overlapped between the two builds, so it stays ungated.
 Pass `--system-bound` to gate it on a machine where it separates.
 

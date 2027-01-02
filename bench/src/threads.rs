@@ -253,8 +253,9 @@ pub struct Bounds {
 }
 
 impl Default for Bounds {
-    /// The share bound was set from runs of `arena_threads` at 16 threads, on
-    /// 18 CPUs with glibc 2.41, four runs of each build:
+    /// The share bound was set from runs of `arena_threads` at 16 threads,
+    /// four of each build on 18 CPUs with glibc 2.41 and three on 4 CPUs with
+    /// glibc 2.39:
     ///
     /// | figure | healthy | regressed |
     /// | --- | --- | --- |

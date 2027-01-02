@@ -80,9 +80,8 @@ const entrants: Entrant[] = [entrant('Alpha', 'self'), entrant('Beta'), entrant(
 
 /** A full set of figures. `rate` is in rows a second, `cpu` and `db` in microseconds a row, `mem` in bytes. */
 const figures = (rate: number, cpu: number, db: number, mem: number) => ({
-  rows_per_s_per_core: metric(1e6 / cpu), rows_per_s: metric(rate), cores_used: metric((rate * cpu) / 1e6),
+  rows_per_s_per_core: metric(1e6 / cpu), rows_per_s: metric(rate),
   cpu_us_per_row: metric(cpu), ch_cpu_us_per_row: metric(db), peak_anon_bytes: metric(mem),
-  ch_network_receive_bytes_per_row: metric(10),
 });
 const claimsOf = (rows: Row[], attempts: Attempt[] = []) => pageClaims(rows, attempts, entrants);
 const ahead = row('Alpha', figures(3e7, 0.5, 0.4, 1e9), {landed_rows: 3e9});
@@ -129,22 +128,6 @@ test('the summary has only what the system leads on', () => {
 test('a lead in CPU that the database reverses does not say still', () => {
   const c = claimsOf([row('Alpha', figures(3e7, 0.9, 0.2, 1e9)), row('Beta', figures(1e7, 0.8, 0.8, 4e9))]);
   assert.equal(c.totalCpu, 'Count ClickHouse too, and Alpha uses the least CPU');
-});
-
-test('the systems that do better in a column are named, with what they gave up', () => {
-  const thrifty = row('Beta', {...figures(1e7, 1, 0.2, 4e9), ch_network_receive_bytes_per_row: metric(5)});
-  assert.deepEqual(claimsOf([ahead, thrifty, gamma]).trade, [
-    'Beta does better than Alpha’s default setup in three columns: it used fewer cores, cost ClickHouse less CPU and sent less data.',
-    'Gamma does better in one column: it used fewer cores.',
-    'Each of them took longer, and used more CPU and memory.',
-  ]);
-  assert.deepEqual(claimsOf([ahead, row('Beta', figures(2.9e7, 0.6, 0.8, 4e9))]).trade, []);
-});
-
-test('only what every one of those systems gave up is said of each of them', () => {
-  // Gamma is slower and uses more CPU, as Beta does, but it uses less memory.
-  const c = claimsOf([ahead, beta, row('Gamma', figures(5e6, 2, 0.9, 1e8))]);
-  assert.equal(c.trade[c.trade.length - 1], 'Each of them took longer, and used more CPU.');
 });
 
 test('a lead in speed under one and a half times is a percentage', () => {
@@ -209,7 +192,7 @@ test('the facts about the test come from the descriptors and the records', () =>
 test('without a vendor result the title is plain and nothing is claimed', () => {
   const c = claimsOf([beta, gamma]);
   assert.equal(c.title, 'Benchmarks');
-  assert.deepEqual([c.summary, c.trade, c.perCore, c.speed, c.memory, c.totalCpu, c.databaseCpu], [[], [], null, null, null, null, null]);
+  assert.deepEqual([c.summary, c.perCore, c.speed, c.memory, c.totalCpu, c.databaseCpu], [[], null, null, null, null, null]);
 });
 
 test('a missing metric drops its own claim and no other', () => {

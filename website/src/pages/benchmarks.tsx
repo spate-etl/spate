@@ -219,12 +219,7 @@ export default function BenchmarksPage(): React.JSX.Element {
           id="results"
           title="All the results"
           lead={
-            <>
-              <p>
-                Every setup in the test, in order of rows a second per core. The charts above use each system’s default setup.
-              </p>
-              {claims.trade.length > 0 && <p>{claims.trade.join(' ')}</p>}
-            </>
+            <p>Every setup in the test, in order of rows a second per core. The charts above use each system’s default setup.</p>
           }>
           <ResultsTable rows={rows} entrants={entrants} basePath={basePath} />
         </Band>

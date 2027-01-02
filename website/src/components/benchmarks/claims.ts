@@ -18,11 +18,9 @@ const metric = (id: string, higherIsBetter: boolean): Measure => ({of: (r) => r.
 export const MEASURES = {
   perCore: metric('rows_per_s_per_core', true),
   speed: metric('rows_per_s', true),
-  cores: metric('cores_used', false),
   memory: metric('peak_anon_bytes', false),
   cpu: metric('cpu_us_per_row', false),
   databaseCpu: metric('ch_cpu_us_per_row', false),
-  network: metric('ch_network_receive_bytes_per_row', false),
   totalCpu: {
     of: (r) => {
       const [a, b] = [r.metrics.cpu_us_per_row, r.metrics.ch_cpu_us_per_row];
@@ -111,16 +109,6 @@ export function run(r: Row): {rows: number; seconds: number} | undefined {
 /** Microseconds a row, as core-minutes for each billion rows. */
 export const coreMinutes = (usPerRow: number): number => (usPerRow * 1e3) / 60;
 
-/** The columns of the results table, with what to say of a system that does better in one. */
-const WINS: [keyof typeof MEASURES, string][] = [
-  ['perCore', 'moved more rows per core'],
-  ['speed', 'finished sooner'],
-  ['cores', 'used fewer cores'],
-  ['memory', 'used less memory'],
-  ['databaseCpu', 'cost ClickHouse less CPU'],
-  ['network', 'sent less data'],
-];
-
 export type Claims = {
   title: string;
   /** What the system leads on, one sentence each. */
@@ -130,8 +118,6 @@ export type Claims = {
   memory: string | null;
   totalCpu: string | null;
   databaseCpu: string | null;
-  /** Where another system does better in the table. */
-  trade: string[];
   /** One sentence for each charted run that the infrastructure slowed. */
   limited: string[];
   /** The same, with the reason where the system's file gives one. */
@@ -175,7 +161,6 @@ export function pageClaims(rows: Row[], attempts: Attempt[], entrants: Entrant[]
     memory: null,
     totalCpu: null,
     databaseCpu: null,
-    trade: [],
     limited: limitNotes(lanes, entrants),
     limitedWhy: lanes.flatMap((r) => explanation(r, 'infra_bound') ?? limitNotes([r], entrants)),
     failed: attempts
@@ -243,7 +228,6 @@ export function pageClaims(rows: Row[], attempts: Attempt[], entrants: Entrant[]
           : `Inside ClickHouse, ${us} costs about the same as ${names(databaseCpu.with)}.`;
   }
 
-  claims.trade = trade(ours, lanes, name);
   return claims;
 }
 
@@ -292,26 +276,6 @@ export const gibibytes = (limit: string | undefined): string | undefined => limi
 
 /** Bytes as the page prints them, in GB. */
 export const gigabytes = (bytes: number): string => (bytes / 1e9).toFixed(1);
-
-/** The systems that beat `ours` in a column, the one with most columns first, and what they gave up. */
-function trade(ours: Row, lanes: Row[], name: (r: Row) => string): string[] {
-  const against = (r: Row, m: keyof typeof MEASURES) => standing(ours, [ours, r], MEASURES[m])?.kind;
-  const winners = lanes
-    .filter((r) => r !== ours)
-    .map((row) => ({row, wins: WINS.filter(([m]) => against(row, m) === 'behind').map(([, says]) => says)}))
-    .filter((w) => w.wins.length)
-    .sort((a, b) => b.wins.length - a.wins.length);
-  if (!winners.length) return [];
-  const sentences = winners.map(({row, wins}, i) => {
-    const than = i ? '' : ` than ${name(ours)}’s default setup`;
-    return `${name(row)} does better${than} in ${inWords(wins.length)} ${wins.length === 1 ? 'column' : 'columns'}: it ${list(wins)}.`;
-  });
-  const all = (m: keyof typeof MEASURES) => winners.every(({row}) => against(row, m) === 'leads');
-  const more = [all('cpu') && 'CPU', all('memory') && 'memory'].filter(Boolean);
-  const costs = [all('speed') && 'took longer', more.length > 0 && `used more ${list(more)}`].filter(Boolean);
-  if (costs.length) sentences.push(`${winners.length === 1 ? 'It' : 'Each of them'} ${costs.join(', and ')}.`);
-  return sentences;
-}
 
 /** The reason the system's file gives for a figure. The build keeps only the reasons that match the result. */
 export function explanation(r: Row, about: string): string | undefined {

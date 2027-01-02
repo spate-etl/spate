@@ -24,6 +24,9 @@
 //! - **Revocation.** The thread takes the partitions out of the tracker,
 //!   drops their buffered units, commits each partition up to its first
 //!   unfinished offset, resumes any it paused, and unassigns.
+//! - **Repair.** When the group left partitions without an owner, the thread
+//!   leaves the group and joins again, as the `coverage` module describes. It
+//!   commits on the revocation, as for any other.
 //! - **Rebalance error.** The context has already unassigned. The thread
 //!   gives up every partition with nothing committed, and the units read
 //!   since the last commit are delivered again.
@@ -77,6 +80,7 @@
 //! partition reads it again from the last commit.
 
 use super::attempt::{ORIGIN_HEADER_C, PublishId};
+use super::depth::listed_partitions;
 use super::events::{self, Cause};
 use super::inflight::Point;
 use super::inflight::{Position, Tp};
@@ -87,7 +91,7 @@ use super::write::{
 use super::{Closing, Core, Gating, LatchOnPanic, State, Topics};
 use crate::client::{
     CLOSE_WAIT, PendingCommit, check_assignment, close_in_background, create_partitions, epoch_of,
-    last_header, message_epoch, read_committed, read_position, send_commit, set_epoch,
+    last_header, member_id, message_epoch, read_committed, read_position, send_commit, set_epoch,
 };
 use crate::context::{Intent, SourceContext};
 #[cfg(test)]
@@ -180,6 +184,10 @@ pub(crate) enum Wait {
     Ends(Duration),
     /// For a seek to the committed offsets.
     Seek(Duration),
+    /// For a topic's metadata before the thread joins the group again.
+    Topic(Duration),
+    /// None: the thread leaves the group and joins again.
+    Rejoin,
 }
 
 /// How a wait for the group's answer to a commit treats the feed's stop.
@@ -303,6 +311,7 @@ pub(crate) fn run(mut d: Driver) {
         d.resend_due();
         d.poll();
         d.serve_intents();
+        d.repair();
         d.validate();
         d.publish_stats();
         d.backpressure();
@@ -554,6 +563,57 @@ impl Driver {
         }
     }
 
+    /// Leave the group and join it again when the depth thread asked for it
+    /// under the current assignment, so that the group assigns again.
+    ///
+    /// The topics are read first. The join is made from this client's list of
+    /// topics, and an old list can still miss the one the group missed. When a
+    /// topic is not listed, nothing changes and the next check asks again.
+    pub(crate) fn repair(&mut self) {
+        {
+            let mut st = self.core.lock();
+            let generation = st.tracker.generation();
+            if !st.coverage.take_repair(generation) {
+                return;
+            }
+        }
+        let core = Arc::clone(&self.core);
+        let topics = core.topics();
+        let until = self.deadline(self.call_bound);
+        for topic in [&topics.work, &topics.retry] {
+            // Each read blocks until its answer or the deadline (#2056).
+            if self.ending() {
+                return;
+            }
+            #[cfg(test)]
+            self.called(Wait::Topic(self.budget(until)));
+            if let Err(e) = listed_partitions(&self.consumer, topic, self.budget(until)) {
+                tracing::debug!(
+                    error = %spate_core::error::chain(&e),
+                    "the Kafka feed does not join its group again yet"
+                );
+                return;
+            }
+        }
+        if self.ending() {
+            return;
+        }
+        #[cfg(test)]
+        self.called(Wait::Rejoin);
+        tracing::info!("the Kafka feed leaves its group and joins it again");
+        self.consumer.unsubscribe();
+        if let Err(e) = self.consumer.subscribe(&[&*topics.work, &*topics.retry]) {
+            core.latch_running(
+                FeedError::new(FeedErrorKind::Fatal, "joining the group again").with_source(e),
+            );
+        }
+    }
+
+    /// Whether the feed has stopped receiving, or is closed or dropped.
+    fn ending(&self) -> bool {
+        self.core.lock().stopping || self.core.stopped()
+    }
+
     fn tps(&self, tpl: &TopicPartitionList) -> Vec<Tp> {
         tpl.elements()
             .iter()
@@ -620,9 +680,11 @@ impl Driver {
                 self.validating.refused(tp, offset, epoch, now);
             }
         }
+        let member = member_id(&self.consumer);
         let owned = {
             let mut st = self.core.lock();
             st.tracker.assign_from(started);
+            st.coverage.assigned(self.core.clock().now(), member);
             st.tracker.owned().cloned().collect::<Vec<_>>()
         };
         // Released here, never on the revoke: an eager rebalance revokes
@@ -784,6 +846,7 @@ impl Driver {
         let tps = self.tps(tpl);
         let until = self.deadline(self.call_bound);
         let core = Arc::clone(&self.core);
+        core.lock().coverage.revoked();
         commit_revoked(&core, &tps, |points| {
             // A latched feed commits nothing, as in `commit_finished`.
             if core.latched() {
@@ -821,6 +884,7 @@ impl Driver {
         {
             let mut st = self.core.lock();
             st.tracker.unassign_all();
+            st.coverage.revoked();
             st.drop_unowned();
         }
         self.core.release_consumer_partitions(&[]);

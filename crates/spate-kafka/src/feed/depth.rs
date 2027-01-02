@@ -1,6 +1,8 @@
 //! The feed's depth reads: the lag of the feed's group on the work and retry
 //! topics, for a bounded job's end check, and the sum of the dead-letter
 //! topic's end offsets, for the end check and the runtime's dead-letter reads.
+//! The same thread asks the group who owns each partition, as the `coverage`
+//! module describes.
 //!
 //! The reads run on a thread of the feed's own, through a consumer that
 //! carries the feed's `group.id` and never subscribes, so no read runs on
@@ -15,9 +17,9 @@
 //! record behind an open transaction each read as one.
 
 use super::inflight::Tp;
-use super::{Core, LatchOnPanic, Topics};
-use crate::client::list_offsets;
-use rdkafka::consumer::{BaseConsumer, Consumer};
+use super::{Core, LatchOnPanic, Topics, coverage};
+use crate::client::{Owners, list_offsets, read_group};
+use rdkafka::consumer::{BaseConsumer, Consumer, ConsumerContext};
 use rdkafka::error::{KafkaError, RDKafkaErrorCode};
 use rdkafka::{Offset, TopicPartitionList};
 use spate_core::clock::{Clock as _, SystemClock};
@@ -27,7 +29,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
 
-/// The bound on each metadata and offset request.
+/// The bound on each metadata, offset and group request.
 const REQUEST_BOUND: Duration = Duration::from_secs(5);
 
 /// How many depth reads with the group behind and its commits unchanged pass
@@ -58,6 +60,13 @@ pub(crate) trait Offsets {
     /// [`Offset::Beginning`], or the high watermark for [`Offset::End`], in
     /// their order, read in one request.
     fn listed(&self, partitions: &[Partition], at: Offset) -> Result<Vec<i64>, FeedError>;
+
+    /// The partitions of `topics` the group's members own, or `None` while
+    /// the group is not stable. An error is Fatal only when the group
+    /// refuses the read.
+    fn owners(&self, _topics: &[&Arc<str>]) -> Result<Option<Owners>, FeedError> {
+        Ok(None)
+    }
 
     /// Serve the client's queued statistics, log lines and errors for `wait`.
     /// Returns the first error among them that retrying cannot fix, such as
@@ -291,13 +300,18 @@ impl Offsets for UntilStopped<'_> {
         self.offsets.listed(partitions, at)
     }
 
+    fn owners(&self, topics: &[&Arc<str>]) -> Result<Option<Owners>, FeedError> {
+        self.check()?;
+        self.offsets.owners(topics)
+    }
+
     fn serve(&self, wait: Duration) -> Option<FeedError> {
         self.offsets.serve(wait)
     }
 }
 
-/// Answer each depth request from `requests` until the feed drops its
-/// sender or stops.
+/// Answer each depth request from `requests`, and check between them that
+/// every partition has an owner, until the feed drops its sender or stops.
 pub(crate) fn run(
     core: &Arc<Core>,
     offsets: &dyn Offsets,
@@ -316,6 +330,7 @@ pub(crate) fn run(
                 if let Some(rejected) = offsets.serve(SERVE_WAIT) {
                     core.latch_error(rejected);
                 }
+                coverage::check(core, offsets);
                 continue;
             }
             Err(RecvTimeoutError::Disconnected) => return,
@@ -363,6 +378,7 @@ pub(crate) fn run(
         // The source checks a reading only when it polls, so the answer
         // ends its park.
         core.lock().signal.wake();
+        coverage::check(core, offsets);
     }
 }
 
@@ -402,10 +418,22 @@ fn topic_error(topic: &str, e: &KafkaError) -> FeedError {
 /// [`Offsets`] through a consumer with the feed's `group.id` that never
 /// subscribes.
 pub(crate) struct Brokers {
-    pub(crate) consumer: BaseConsumer<crate::context::SourceContext>,
+    consumer: Arc<BaseConsumer<crate::context::SourceContext>>,
+    group: String,
 }
 
 impl Brokers {
+    /// Reads through `consumer`, in the group `group`.
+    pub(crate) fn new(
+        consumer: BaseConsumer<crate::context::SourceContext>,
+        group: &str,
+    ) -> Brokers {
+        Brokers {
+            consumer: Arc::new(consumer),
+            group: group.to_owned(),
+        }
+    }
+
     fn list(&self, partitions: &[Partition], at: Offset) -> Result<TopicPartitionList, FeedError> {
         let mut tpl = TopicPartitionList::new();
         for (topic, p) in partitions {
@@ -475,6 +503,45 @@ fn first_fatal(
     }
 }
 
+/// The partitions of `topic`, read through `consumer` within `within`.
+///
+/// # Errors
+///
+/// The request's failure, or the topic's own when the broker that answered
+/// does not list it with partitions.
+pub(crate) fn listed_partitions<C: ConsumerContext>(
+    consumer: &BaseConsumer<C>,
+    topic: &str,
+    within: Duration,
+) -> Result<Vec<i32>, FeedError> {
+    let metadata = consumer
+        .fetch_metadata(Some(topic), within)
+        .map_err(|e| topic_error(topic, &e))?;
+    let found: Vec<_> = metadata
+        .topics()
+        .iter()
+        .filter(|t| t.name() == topic)
+        .collect();
+    // A refusal arrives as the topic's own error in an answered request.
+    if let Some(err) = found.iter().find_map(|t| t.error()) {
+        return Err(topic_error(
+            topic,
+            &KafkaError::MetadataFetch(RDKafkaErrorCode::from(err)),
+        ));
+    }
+    let partitions: Vec<i32> = found
+        .iter()
+        .flat_map(|t| t.partitions().iter().map(|p| p.id()))
+        .collect();
+    if partitions.is_empty() {
+        return Err(FeedError::new(
+            FeedErrorKind::Retryable,
+            format!("`{topic}` reports no partitions"),
+        ));
+    }
+    Ok(partitions)
+}
+
 impl Offsets for Brokers {
     fn serve(&self, wait: Duration) -> Option<FeedError> {
         // The consumer carries a `group.id`, so librdkafka queues its
@@ -495,33 +562,7 @@ impl Offsets for Brokers {
     }
 
     fn partitions(&self, topic: &Arc<str>) -> Result<Vec<i32>, FeedError> {
-        let metadata = self
-            .consumer
-            .fetch_metadata(Some(topic), REQUEST_BOUND)
-            .map_err(|e| topic_error(topic, &e))?;
-        let found: Vec<_> = metadata
-            .topics()
-            .iter()
-            .filter(|t| t.name() == &**topic)
-            .collect();
-        // A refusal arrives as the topic's own error in an answered request.
-        if let Some(err) = found.iter().find_map(|t| t.error()) {
-            return Err(topic_error(
-                topic,
-                &KafkaError::MetadataFetch(RDKafkaErrorCode::from(err)),
-            ));
-        }
-        let partitions: Vec<i32> = found
-            .iter()
-            .flat_map(|t| t.partitions().iter().map(|p| p.id()))
-            .collect();
-        if partitions.is_empty() {
-            return Err(FeedError::new(
-                FeedErrorKind::Retryable,
-                format!("`{topic}` reports no partitions"),
-            ));
-        }
-        Ok(partitions)
+        listed_partitions(&self.consumer, topic, REQUEST_BOUND)
     }
 
     fn committed(&self, partitions: &[Partition]) -> Result<Vec<Offset>, FeedError> {
@@ -560,6 +601,19 @@ impl Offsets for Brokers {
                 )),
             })
             .collect()
+    }
+
+    fn owners(&self, topics: &[&Arc<str>]) -> Result<Option<Owners>, FeedError> {
+        let group = read_group(&self.consumer, &self.group, REQUEST_BOUND).map_err(|e| {
+            // Only a refusal ends the feed. A broker that cannot describe
+            // groups leaves it as it was.
+            let kind = match e.rdkafka_error_code() {
+                Some(RDKafkaErrorCode::GroupAuthorizationFailed) => FeedErrorKind::Fatal,
+                _ => FeedErrorKind::Retryable,
+            };
+            FeedError::new(kind, "reading which partitions the group's members own").with_source(e)
+        })?;
+        Ok(group.owners(topics))
     }
 }
 
@@ -1171,7 +1225,7 @@ mod tests {
             ],
             SourceHooks::default(),
         );
-        let reads = Brokers { consumer };
+        let reads = Brokers::new(consumer, "workers");
         let e = reads.committed(&[(Arc::from("work"), 9)]).unwrap_err();
         assert!(e.reason().contains("`work` partition 9"), "{e}");
         assert!(
@@ -1195,7 +1249,7 @@ mod tests {
             ],
             SourceHooks::default(),
         );
-        let reads = Brokers { consumer };
+        let reads = Brokers::new(consumer, "workers");
         spate_test::wait_until(HANG, "a statistics event reaches the context", || {
             reads.serve(SERVE_WAIT);
             reads.consumer.context().stats.lock().unwrap().is_some()
@@ -1216,7 +1270,7 @@ mod tests {
             ],
             SourceHooks::default(),
         );
-        let reads = Brokers { consumer };
+        let reads = Brokers::new(consumer, "workers");
         let started = Stopwatch::start(&SystemClock);
         assert!(reads.serve(SERVE_WAIT).is_none());
         assert!(
@@ -1261,7 +1315,7 @@ mod tests {
             ],
             SourceHooks::default(),
         );
-        let reads = Brokers { consumer };
+        let reads = Brokers::new(consumer, "workers");
         let e = reads.partitions(&Arc::from("dead")).unwrap_err();
         assert_eq!(e.kind(), FeedErrorKind::Fatal, "{e}");
         assert!(e.reason().contains("`dead`"), "{e}");
@@ -1594,7 +1648,7 @@ mod tests {
             ],
             SourceHooks::default(),
         );
-        let reads = Brokers { consumer };
+        let reads = Brokers::new(consumer, "workers");
         let mut rejected = None;
         spate_test::wait_until(HANG, "the serve returns the rejection", || {
             rejected = reads.serve(SERVE_WAIT);
@@ -1634,7 +1688,7 @@ mod tests {
             ],
             SourceHooks::default(),
         );
-        let reads = Brokers { consumer };
+        let reads = Brokers::new(consumer, "workers");
         let mut rejected = None;
         spate_test::wait_until(HANG, "the serve returns the rejection", || {
             rejected = reads.serve(SERVE_WAIT);
@@ -1688,7 +1742,7 @@ mod tests {
             &[("bootstrap.servers", &brokers), ("group.id", "depth-test")],
             SourceHooks::default(),
         );
-        let reads = Brokers { consumer };
+        let reads = Brokers::new(consumer, "workers");
         let work: Arc<str> = Arc::from("work");
         assert_eq!(reads.partitions(&work).unwrap(), vec![0, 1]);
         let both = [(Arc::clone(&work), 0), (Arc::clone(&work), 1)];
@@ -1745,7 +1799,7 @@ mod tests {
             ],
             SourceHooks::default(),
         );
-        let reads = Brokers { consumer };
+        let reads = Brokers::new(consumer, "workers");
         let one = [(Arc::from("work"), 0)];
         cluster.request_errors(
             RDKafkaApiKey::OffsetFetch,
@@ -1803,7 +1857,7 @@ mod tests {
             ],
             SourceHooks::default(),
         );
-        let reads = Brokers { consumer };
+        let reads = Brokers::new(consumer, "workers");
         let one = [(Arc::from("work"), 0)];
         cluster.request_errors(
             RDKafkaApiKey::ListOffsets,

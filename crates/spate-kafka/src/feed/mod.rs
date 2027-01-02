@@ -7,7 +7,8 @@
 //! the attempt topic into memory. The gate thread records each delivered
 //! unit's attempt before the unit reaches the reader. The refetch thread
 //! reads back the units the gate parked. The depth thread
-//! answers a bounded job's end check and the runtime's dead-letter reads.
+//! answers a bounded job's end check and the runtime's dead-letter reads, and
+//! checks that the group gave every partition an owner.
 //! One producer writes publishes, attempt records and their tombstones, the
 //! gate's fences, retries and dead letters. The [`Feed`] methods lock the
 //! shared state, change it, and hand any write to the producer, so none of
@@ -16,7 +17,8 @@
 //! The group member, the follower, the refetch reader and the producer each
 //! check their statistics snapshots for a partition librdkafka left on a
 //! broker that does not lead it, and stop the feed on one, as the `leader`
-//! module describes.
+//! module describes. The feed also stops when its group keeps leaving
+//! partitions without an owner, as the `coverage` module describes.
 //!
 //! # Offsets
 //!
@@ -52,6 +54,7 @@
 mod attempt;
 pub(crate) mod config;
 mod consumer;
+mod coverage;
 mod depth;
 mod events;
 mod gate;
@@ -79,6 +82,7 @@ use crate::sink::metrics::KafkaProducerStatsMetrics;
 use attempt::{Follower, Ledger, PublishId, SharedLedger};
 use config::COMPONENT;
 use consumer::Driver;
+use coverage::Coverage;
 use events::KafkaFeedMetrics;
 use inflight::{Tp, Tracker};
 use park::{PARKED_CAPACITY, Parked};
@@ -199,6 +203,9 @@ pub(crate) struct State {
     /// The log start of each partition of the work and retry topics, as the
     /// depth thread last read it, for the consumer thread to commit past.
     pub(crate) log_starts: FastMap<Tp, i64>,
+    /// Whether the group gave every partition an owner, as the depth thread
+    /// last found, and the repair it asks the consumer thread for.
+    pub(crate) coverage: Coverage,
     /// How many step waits on `gate_wake` the gate has begun, counted under
     /// this lock just before each.
     #[cfg(test)]
@@ -1007,8 +1014,8 @@ fn start_depth(config: &Trusted, core: &Arc<Core>) -> Result<DepthThread, Connec
         })?;
     let (tx, rx) = mpsc::channel();
     let core = Arc::clone(core);
+    let brokers = depth::Brokers::new(consumer, &config.group_id);
     let thread = spawn_thread("spate-kafka-feed-depth", move || {
-        let brokers = depth::Brokers { consumer };
         depth::run(&core, &brokers, &rx);
     })
     .map_err(|e| {

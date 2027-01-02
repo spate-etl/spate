@@ -43,13 +43,15 @@
 //! leg with no code change at all. Three places do that: `apache-avro`'s
 //! `resolve_record` builds one per record whenever a reader schema is applied,
 //! its two-pass `Value` path resolves the writer schema's names into one per
-//! datum, and the logical-type and map-heavy targets hold `HashMap` fields.
+//! datum, and the logical-type, map-heavy, large-map and nested-map targets hold
+//! `HashMap` fields.
 //!
 //! Running the same binary twice moves these cases and nothing else: the
 //! three resolving readers, `nested_optional_records`, `logical_types`,
-//! `map_heavy` and `decode_value batch50`, each by under five thousandths of
-//! a percent, and `cache_insert`, whose insert copies the cache's map, by
-//! about a tenth of a percent. The writer-only reader, the recursive datum,
+//! `map_heavy`, `nested_maps` and `decode_value batch50`, each by under five
+//! thousandths of a percent, `large_map` by under two hundredths of a percent,
+//! and `cache_insert`, whose insert copies the cache's map, by about a tenth of
+//! a percent. The writer-only reader, the recursive datum,
 //! the Confluent cases and every other case come back bit-identical. Across
 //! two *builds* of the same source the same cases are still the only ones
 //! that move. The difference is ordinary codegen jitter, which every case is
@@ -526,16 +528,67 @@ pub(crate) const MAP_ENTRIES: usize = 1_024;
 
 /// [`BATCH`] bare datums with one positive-count block of [`MAP_ENTRIES`] distinct keys.
 pub(crate) fn map_heavy_datums() -> Vec<Vec<u8>> {
-    (0..BATCH)
+    (0..BATCH).map(|i| map_datum(i, MAP_ENTRIES)).collect()
+}
+
+/// Entries per large map.
+pub(crate) const LARGE_MAP_ENTRIES: usize = 10_000;
+
+/// Datums in the large-map batch: fewer than [`BATCH`], because one of them
+/// costs as much to decode as ten map-heavy ones.
+pub(crate) const LARGE_MAP_BATCH: usize = 20;
+
+/// [`LARGE_MAP_BATCH`] datums of [`MAP_HEAVY`], each one block of
+/// [`LARGE_MAP_ENTRIES`] distinct keys.
+pub(crate) fn large_map_datums() -> Vec<Vec<u8>> {
+    (0..LARGE_MAP_BATCH)
+        .map(|i| map_datum(i, LARGE_MAP_ENTRIES))
+        .collect()
+}
+
+pub(crate) const NESTED_MAPS: &str = r#"{"type":"record","name":"NestedMaps","fields":[
+  {"name":"groups","type":{"type":"map","values":{"type":"map","values":"long"}}}]}"#;
+
+#[derive(Debug, serde::Deserialize)]
+pub(crate) struct NestedMaps {
+    pub(crate) groups: HashMap<String, HashMap<String, i64>>,
+}
+
+/// Inner maps per nested datum, and entries per inner map.
+pub(crate) const NESTED_OUTER: usize = 5_000;
+pub(crate) const NESTED_INNER: usize = 50;
+
+/// Datums in the nested batch. Each holds 250,000 inner entries.
+pub(crate) const NESTED_BATCH: usize = 2;
+
+/// [`NESTED_BATCH`] datums of [`NESTED_MAPS`], each one block of
+/// [`NESTED_OUTER`] maps of [`NESTED_INNER`] entries.
+pub(crate) fn nested_maps_datums() -> Vec<Vec<u8>> {
+    (0..NESTED_BATCH)
         .map(|i| {
-            let entries: Vec<_> = (0..MAP_ENTRIES)
-                .map(|j| (format!("k{j}"), ((i * 31 + j) % 5_000) as i64))
-                .collect();
             let mut datum = Vec::new();
-            encode_map_of_long(&mut datum, &entries);
+            zigzag(NESTED_OUTER as i64, &mut datum);
+            for g in 0..NESTED_OUTER {
+                let key = format!("g{g}");
+                zigzag(key.len() as i64, &mut datum);
+                datum.extend_from_slice(key.as_bytes());
+                datum.extend(map_datum(i + g, NESTED_INNER));
+            }
+            zigzag(0, &mut datum);
             datum
         })
         .collect()
+}
+
+/// One map of `entries` distinct keys in a single positive-count block, its
+/// values derived from `i`.
+fn map_datum(i: usize, entries: usize) -> Vec<u8> {
+    let entries: Vec<_> = (0..entries)
+        .map(|j| (format!("k{j}"), ((i * 31 + j) % 5_000) as i64))
+        .collect();
+    let mut datum = Vec::new();
+    encode_map_of_long(&mut datum, &entries);
+    datum
 }
 
 /// [`BATCH`] bare datums of [`shapes_schema`], one per index.

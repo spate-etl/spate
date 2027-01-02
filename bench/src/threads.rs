@@ -6,13 +6,16 @@
 //! arena, the threads queue on one lock. Wall time can hide that on a small
 //! machine, and an allocation count cannot see it, but three figures do:
 //!
-//! - **Foreign growth share.** Of the `realloc` calls glibc served under a
-//!   lock, the share whose block belonged to another thread's arena, read by
-//!   `spate_test_support::arena`. One captured thread out of [`MANY`] is
-//!   1/16 of the calls, and does no measurable harm; many is the regression.
+//! - **Foreign free share.** Of the frees above the tcache size, each of which
+//!   takes the owning arena's lock, the share whose block belonged to another
+//!   thread's arena, read by `spate_test_support::arena`.
 //! - **Voluntary context switches per million rows.** A thread that blocks on
 //!   a held lock gives up its CPU, and the kernel counts that.
 //! - **System time per million rows.** The waking and sleeping the lock takes.
+//!
+//! The foreign share of `realloc` growths is reported beside them and not
+//! gated. It divides by the growths, so a build that makes fewer of them reads
+//! a higher share from the same foreign growths.
 //!
 //! The last two are judged as a ratio, many threads over few, within one
 //! build. A healthy pipeline does the same work per row at either count, so
@@ -66,7 +69,7 @@ pub const EXIT_PASS: i32 = 0;
 pub const EXIT_GATE: i32 = 3;
 /// A run did not deliver every row, or did not finish.
 pub const EXIT_DELIVERY: i32 = 4;
-/// The probe refused the process, or read no growth.
+/// The probe refused the process, or read no large free.
 pub const EXIT_PROBE: i32 = 5;
 
 /// What one run of a thread-check target measured.
@@ -167,8 +170,14 @@ impl Reading {
 
     /// The share of growths whose block belonged to another thread's arena.
     #[must_use]
-    pub fn foreign_share(&self) -> f64 {
+    pub fn foreign_growth_share(&self) -> f64 {
         share(self.foreign_reallocs, self.reallocs)
+    }
+
+    /// The share of large frees whose block belonged to another thread's arena.
+    #[must_use]
+    pub fn foreign_free_share(&self) -> f64 {
+        share(self.foreign_large_frees, self.large_frees)
     }
 
     /// Voluntary context switches per million rows.
@@ -234,8 +243,8 @@ pub fn schedule(replicates: usize) -> Vec<Planned> {
 /// The bound each gate holds to.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Bounds {
-    /// The largest foreign growth share any many-thread run may read.
-    pub foreign_share: f64,
+    /// The largest foreign free share any many-thread run may read.
+    pub foreign_free_share: f64,
     /// The largest ratio of switches per million rows, many over few.
     pub switch_ratio: f64,
     /// The largest ratio of system time per million rows, many over few, when
@@ -244,22 +253,26 @@ pub struct Bounds {
 }
 
 impl Default for Bounds {
-    /// Set from discard-sink runs of the benchmark workload at 16 and 8
-    /// threads, on 11 CPUs with glibc 2.41 and on 4 CPUs with glibc 2.39, two
-    /// runs each:
+    /// The share bound was set from runs of `arena_threads` at 16 threads, on
+    /// 18 CPUs with glibc 2.41, four runs of each build:
     ///
     /// | figure | healthy | regressed |
     /// | --- | --- | --- |
-    /// | foreign growth share at 16 | 0.17% to 0.19% | 36.85% to 55.12% |
+    /// | foreign free share at 16 | 6.9% to 7.0% | 18.6% to 69.7% |
+    ///
+    /// The ratio bounds were set on 11 CPUs with glibc 2.41 and on 4 CPUs with
+    /// glibc 2.39, two runs each:
+    ///
+    /// | figure | healthy | regressed |
+    /// | --- | --- | --- |
     /// | switch ratio, 16 over 8 | 0.71 to 0.79 | 2.22 to 5.19 |
     /// | system time ratio, 16 over 8 | 0.90 to 1.45 | 1.61 to 4.71 |
     ///
-    /// The share bound is two captured threads of sixteen, above the one a
-    /// healthy build can show. System time is reported and not gated: on 4
-    /// CPUs its healthy and regressed readings came within 0.16 of each other.
+    /// System time is reported and not gated: on 4 CPUs its healthy and
+    /// regressed readings came within 0.16 of each other.
     fn default() -> Self {
         Self {
-            foreign_share: 0.125,
+            foreign_free_share: 0.125,
             switch_ratio: 1.5,
             system_ratio: None,
         }
@@ -269,7 +282,7 @@ impl Default for Bounds {
 /// Why the check could not judge the build.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Broke {
-    /// The probe refused the process or read no growth.
+    /// The probe refused the process or read no large free.
     Probe(String),
     /// A run did not deliver every row or did not finish.
     Delivery(String),
@@ -317,8 +330,10 @@ impl Gate {
 pub struct Verdict {
     /// The measured readings, in the order they ran.
     pub readings: Vec<Reading>,
+    /// The largest foreign free share among the many-thread runs.
+    pub foreign_free_share: Gate,
     /// The largest foreign growth share among the many-thread runs.
-    pub foreign_share: Gate,
+    pub foreign_growth_share: Gate,
     /// Switches per million rows, the many-thread median over the few-thread
     /// median.
     pub switch_ratio: Gate,
@@ -330,9 +345,14 @@ impl Verdict {
     /// Whether every gate held.
     #[must_use]
     pub fn passed(&self) -> bool {
-        ![self.foreign_share, self.switch_ratio, self.system_ratio]
-            .iter()
-            .any(Gate::failed)
+        ![
+            self.foreign_free_share,
+            self.foreign_growth_share,
+            self.switch_ratio,
+            self.system_ratio,
+        ]
+        .iter()
+        .any(Gate::failed)
     }
 
     /// The exit code: [`EXIT_GATE`] for a failed gate unless `advisory`.
@@ -362,7 +382,7 @@ pub fn delivered(reading: &Reading) -> Result<(), Broke> {
     )))
 }
 
-/// A foreign growth share bound from the command line: a fraction from 0 to
+/// A foreign free share bound from the command line: a fraction from 0 to
 /// 1.
 ///
 /// # Errors
@@ -402,13 +422,13 @@ pub fn parse_ratio(text: &str) -> Result<f64, String> {
 ///
 /// [`Broke::Delivery`] when a run's rows differ from its corpus, as
 /// [`delivered`] reads them, and
-/// [`Broke::Probe`] when a run read no growth, or a count has no readings.
+/// [`Broke::Probe`] when a run read no large free, or a count has no readings.
 pub fn judge(readings: &[Reading], bounds: &Bounds) -> Result<Verdict, Broke> {
     for reading in readings {
         delivered(reading)?;
-        if reading.reallocs == 0 {
+        if reading.large_frees == 0 {
             return Err(Broke::Probe(format!(
-                "a run at {} threads read no growth",
+                "a run at {} threads read no large free",
                 reading.threads
             )));
         }
@@ -434,11 +454,16 @@ pub fn judge(readings: &[Reading], bounds: &Bounds) -> Result<Verdict, Broke> {
             1.0
         }
     };
+    let largest = |figure: fn(&Reading) -> f64| many.iter().map(|r| figure(r)).fold(0.0, f64::max);
     Ok(Verdict {
         readings: readings.to_vec(),
-        foreign_share: Gate {
-            value: many.iter().map(|r| r.foreign_share()).fold(0.0, f64::max),
-            bound: Some(bounds.foreign_share),
+        foreign_free_share: Gate {
+            value: largest(Reading::foreign_free_share),
+            bound: Some(bounds.foreign_free_share),
+        },
+        foreign_growth_share: Gate {
+            value: largest(Reading::foreign_growth_share),
+            bound: None,
         },
         switch_ratio: Gate {
             value: ratio(Reading::switches_per_million_rows),
@@ -475,16 +500,17 @@ pub fn markdown(verdict: &Verdict, advisory: bool) -> String {
     let _ = writeln!(out, "### Thread check\n\n{heading}\n");
     let _ = writeln!(
         out,
-        "| threads | rows | foreign growth share | switches per M rows | system ms per M rows |"
+        "| threads | rows | foreign free share | foreign growth share | switches per M rows | system ms per M rows |"
     );
-    let _ = writeln!(out, "| ---: | ---: | ---: | ---: | ---: |");
+    let _ = writeln!(out, "| ---: | ---: | ---: | ---: | ---: | ---: |");
     for r in &verdict.readings {
         let _ = writeln!(
             out,
-            "| {} | {} | {:.2}% | {:.1} | {:.2} |",
+            "| {} | {} | {:.2}% | {:.2}% | {:.1} | {:.2} |",
             r.threads,
             r.rows,
-            r.foreign_share() * 100.0,
+            r.foreign_free_share() * 100.0,
+            r.foreign_growth_share() * 100.0,
             r.switches_per_million_rows(),
             r.system_ms_per_million_rows(),
         );
@@ -493,8 +519,13 @@ pub fn markdown(verdict: &Verdict, advisory: bool) -> String {
     let _ = writeln!(out, "| --- | ---: | ---: | --- |");
     let rows = [
         (
+            format!("largest foreign free share at {MANY} threads"),
+            verdict.foreign_free_share,
+            true,
+        ),
+        (
             format!("largest foreign growth share at {MANY} threads"),
-            verdict.foreign_share,
+            verdict.foreign_growth_share,
             true,
         ),
         (
@@ -545,9 +576,9 @@ mod tests {
             system_ns,
             voluntary_switches: switches,
             reallocs: 1000,
-            foreign_reallocs: foreign,
-            large_frees: 10,
-            foreign_large_frees: 1,
+            foreign_reallocs: 2,
+            large_frees: 1000,
+            foreign_large_frees: foreign,
         }
     }
 
@@ -604,19 +635,24 @@ mod tests {
             rows: 2_000_000,
             reallocs: 400,
             foreign_reallocs: 100,
+            large_frees: 500,
+            foreign_large_frees: 50,
             voluntary_switches: 6000,
             system_ns: 8_000_000,
             ..reading(MANY, 0, 0, 0)
         };
-        assert!((r.foreign_share() - 0.25).abs() < 1e-12);
+        assert!((r.foreign_growth_share() - 0.25).abs() < 1e-12);
+        assert!((r.foreign_free_share() - 0.1).abs() < 1e-12);
         assert!((r.switches_per_million_rows() - 3000.0).abs() < 1e-9);
         assert!((r.system_ms_per_million_rows() - 4.0).abs() < 1e-9);
         let empty = Reading {
             rows: 0,
             reallocs: 0,
+            large_frees: 0,
             ..r
         };
-        assert!(empty.foreign_share().abs() < f64::EPSILON);
+        assert!(empty.foreign_growth_share().abs() < f64::EPSILON);
+        assert!(empty.foreign_free_share().abs() < f64::EPSILON);
         assert!(empty.switches_per_million_rows().abs() < f64::EPSILON);
     }
 
@@ -652,12 +688,12 @@ mod tests {
     #[test]
     fn the_share_gate_fails_just_above_its_bound() {
         let bounds = Bounds {
-            foreign_share: 0.125,
+            foreign_free_share: 0.125,
             ..Bounds::default()
         };
         let with_share = |foreign| {
             let mut readings = healthy();
-            readings[1].foreign_reallocs = foreign;
+            readings[1].foreign_large_frees = foreign;
             judge(&readings, &bounds).expect("judged")
         };
         assert!(with_share(125).passed());
@@ -669,10 +705,10 @@ mod tests {
     #[test]
     fn one_captured_many_thread_run_fails_the_share_gate() {
         let mut readings = healthy();
-        readings[3].foreign_reallocs = 400;
+        readings[3].foreign_large_frees = 400;
         let verdict = judge(&readings, &Bounds::default()).expect("judged");
-        assert!(verdict.foreign_share.failed());
-        assert!((verdict.foreign_share.value - 0.4).abs() < 1e-12);
+        assert!(verdict.foreign_free_share.failed());
+        assert!((verdict.foreign_free_share.value - 0.4).abs() < 1e-12);
     }
 
     /// A captured thread at the few-thread count is harmless, so it is not
@@ -681,13 +717,26 @@ mod tests {
     fn a_capture_at_the_few_thread_count_is_not_gated() {
         let mut readings = healthy();
         for r in readings.iter_mut().filter(|r| r.threads == FEW) {
-            r.foreign_reallocs = 900;
+            r.foreign_large_frees = 900;
         }
         assert!(
             judge(&readings, &Bounds::default())
                 .expect("judged")
                 .passed()
         );
+    }
+
+    /// The growth share is reported and never gated, and a run with no growth
+    /// is judged.
+    #[test]
+    fn the_growth_share_is_reported_only() {
+        let mut readings = healthy();
+        readings[1].foreign_reallocs = 900;
+        readings[3].reallocs = 0;
+        readings[3].foreign_reallocs = 0;
+        let verdict = judge(&readings, &Bounds::default()).expect("judged");
+        assert!((verdict.foreign_growth_share.value - 0.9).abs() < 1e-12);
+        assert!(verdict.passed(), "{verdict:?}");
     }
 
     /// Doubled switches per row at the many-thread count fail a 1.5 bound.
@@ -700,7 +749,7 @@ mod tests {
         let verdict = judge(&readings, &Bounds::default()).expect("judged");
         assert!((verdict.switch_ratio.value - 2.0).abs() < 1e-12);
         assert!(verdict.switch_ratio.failed());
-        assert!(!verdict.foreign_share.failed());
+        assert!(!verdict.foreign_free_share.failed());
     }
 
     /// System time is reported and fails only when a bound is set.
@@ -739,9 +788,9 @@ mod tests {
     }
 
     #[test]
-    fn a_run_that_read_no_growth_breaks_the_check() {
+    fn a_run_that_read_no_large_free_breaks_the_check() {
         let mut readings = healthy();
-        readings[4].reallocs = 0;
+        readings[4].large_frees = 0;
         let broke = judge(&readings, &Bounds::default()).expect_err("broke");
         assert!(matches!(broke, Broke::Probe(_)), "{broke:?}");
         assert_eq!(broke.exit_code(), EXIT_PROBE);
@@ -793,7 +842,7 @@ mod tests {
     #[test]
     fn advisory_turns_a_failed_gate_into_a_pass() {
         let mut readings = healthy();
-        readings[1].foreign_reallocs = 500;
+        readings[1].foreign_large_frees = 500;
         let verdict = judge(&readings, &Bounds::default()).expect("judged");
         assert_eq!(verdict.exit_code(false), EXIT_GATE);
         assert_eq!(verdict.exit_code(true), EXIT_PASS);
@@ -840,8 +889,8 @@ mod tests {
     #[test]
     fn a_broken_check_says_why() {
         assert_eq!(
-            Broke::Probe("no growth".to_owned()).to_string(),
-            "the probe could not read this process: no growth"
+            Broke::Probe("no large free".to_owned()).to_string(),
+            "the probe could not read this process: no large free"
         );
         assert_eq!(
             Broke::Delivery("9 of 10".to_owned()).to_string(),
@@ -853,7 +902,7 @@ mod tests {
     #[test]
     fn the_report_names_each_gate() {
         let mut readings = healthy();
-        readings[1].foreign_reallocs = 500;
+        readings[1].foreign_large_frees = 500;
         let report = markdown(
             &judge(&readings, &Bounds::default()).expect("judged"),
             false,

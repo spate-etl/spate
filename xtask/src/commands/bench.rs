@@ -42,7 +42,7 @@ pub(crate) struct ThreadsOptions {
     /// Report a failed gate and exit 0; a broken check still fails
     #[arg(long)]
     advisory: bool,
-    /// The largest foreign growth share a many-thread run may read
+    /// The largest foreign free share a many-thread run may read
     #[arg(long, value_name = "FRACTION")]
     share_bound: Option<String>,
     /// The largest switch ratio, many threads over few

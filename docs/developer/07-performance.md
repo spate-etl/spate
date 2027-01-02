@@ -293,23 +293,31 @@ Its sink counts what it is handed and drops it.
 The driver runs one warm-up pair and then three measured pairs at 8 and 16 threads.
 It alternates which count runs first.
 
-Each run reports three figures, and the driver judges two of them:
+Each run reports four figures, and the driver judges two of them:
 
 | Figure | Gate | Healthy build | Build that contends |
 | --- | --- | --- | --- |
-| Foreign growth share, the largest 16-thread run | At most 12.5% | 0.45% | 60.38% to 66.41% |
+| Foreign free share, the largest 16-thread run | At most 12.5% | 6.9% to 7.0% | 18.6% to 69.7% |
+| Foreign growth share, the largest 16-thread run | None, reported | 0.45% | 60.38% to 66.41% |
 | Voluntary context switches per million rows, 16 threads over 8 | At most 1.5 | 1.27 to 1.29 | 1.37 to 1.58 |
 | System time per million rows, 16 threads over 8 | None, reported | 1.01 to 1.14 | 1.02 to 1.17 |
 
 The figures are three runs of each build on `ubuntu-24.04` (x86_64, 4 CPUs, glibc 2.39).
 The build that contends keys the ClickHouse LowCardinality dictionary with a `hashbrown::HashTable`, the change [#2083](https://github.com/spate-etl/spate/pull/2083) made and [#2782](https://github.com/spate-etl/spate/pull/2782) reverted.
 
-The foreign growth share covers the `realloc` calls that glibc serves under an arena lock.
-It is the share of those calls where another thread's arena owns the block.
-[`spate_test_support::arena`](repo:test-support/src/arena.rs) reads it from glibc's chunk headers.
+The foreign free share covers the frees too large for glibc's per-thread cache, each of which takes an arena lock.
+It is the share of those frees where another thread's arena owns the block.
+The foreign growth share is the same figure for the `realloc` calls that glibc serves under an arena lock.
+[`spate_test_support::arena`](repo:test-support/src/arena.rs) reads both from glibc's chunk headers.
+
+**Why the growth share is not gated:** a build that grows fewer blocks reads a higher share from the same number of foreign growths.
+Reading an Avro array's length before its `Vec` is allocated removed 95% of this pipeline's growths, and a healthy build then read 9.6%.
+
+**What the check does not show:** since that change, the `hashbrown` encoder no longer contends in this pipeline.
+The contending figures come from a build without it.
 
 One run over the bound fails the gate.
-The switch ratio failed one of the three runs that contend, so on this runner the foreign share is the gate that catches the regression.
+The switch ratio failed one of the three runs that contend, so the foreign free share is the gate that catches the regression.
 System time overlapped between the two builds, so it stays ungated.
 Pass `--system-bound` to gate it on a machine where it separates.
 

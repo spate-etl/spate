@@ -378,7 +378,7 @@ fn cli() -> Cli {
                         .long("share-bound")
                         .value_name("FRACTION")
                         .value_parser(threads::parse_share)
-                        .help("The largest foreign growth share a many-thread run may read"),
+                        .help("The largest foreign free share a many-thread run may read"),
                 )
                 .arg(
                     Arg::new("switch-bound")
@@ -837,10 +837,10 @@ fn threads_run(args: &ArgMatches) -> Result<(), Failure> {
 
     let defaults = Bounds::default();
     let bounds = Bounds {
-        foreign_share: args
+        foreign_free_share: args
             .get_one::<f64>("share-bound")
             .copied()
-            .unwrap_or(defaults.foreign_share),
+            .unwrap_or(defaults.foreign_free_share),
         switch_ratio: args
             .get_one::<f64>("switch-bound")
             .copied()

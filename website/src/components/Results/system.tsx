@@ -44,10 +44,8 @@ import {modeOf} from './model';
  * site a page as well as a descriptor, and pages written at different times drift
  * into flattering some systems more carefully than others.
  *
- * So this branches on descriptor FIELDS and never on identity. A `planned`
- * entrant renders the same shape with its blockers where its numbers will go, and
- * the route for it is generated from the descriptor the moment the directory
- * exists.
+ * So this branches on descriptor FIELDS and never on identity, and the route for
+ * a system is generated from the descriptor the moment the directory exists.
  */
 
 type Props = {profile?: {id?: string}};
@@ -181,20 +179,6 @@ export default function SystemPage({profile}: Props): React.JSX.Element {
                 ))}
               </ul>
             ) : null}
-          </>
-        )}
-
-        {e.entrant.status === 'planned' && (
-          <>
-            <h2>Why this is not measured yet</h2>
-            <p>
-              {e.planned?.blockers ?? (
-                <span className="bench-note">No blockers recorded.</span>
-              )}
-            </p>
-            {e.planned?.licence_gate && (
-              <p className="bench-note">Licence gate: {e.planned.licence_gate}</p>
-            )}
           </>
         )}
 

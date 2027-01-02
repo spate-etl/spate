@@ -147,7 +147,6 @@ export type Entrant = {
   display?: {short?: string; order?: number; hue?: number};
   maintainer?: {who?: string; reviewed_upstream?: boolean; review_url?: string};
   variants?: Variant[];
-  planned?: {blockers?: string; tracking?: string; licence_gate?: string};
   guarantees?: {delivery?: string; durability?: string; interval_ms?: number};
   constraints?: {knob: string; exceeds: string; why: string}[];
   deviations?: {what?: string; why?: string; affects?: string[]}[];

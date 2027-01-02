@@ -2200,8 +2200,8 @@ mod tests {
 
     /// Pins how an unknown dead-letter topic fails its depth read: Retryable
     /// until [`TOPIC_WAIT`] after the first such answer, then Fatal, and from
-    /// the start again once the topic was listed. A read that fails for
-    /// another reason does not restart the wait. It is never reported, because
+    /// the start again once the topic was listed. Neither a read that fails
+    /// for another reason nor one of the feed's own topics restarts the wait. It is never reported, because
     /// a continuous run goes on without the topic. Regression for #1756 and
     /// #3219.
     #[test]
@@ -2218,6 +2218,7 @@ mod tests {
         let unknown = || read(Some(UNKNOWN)).unwrap_err();
         for round in 1..=2 {
             assert_eq!(unknown().kind(), Retryable, "round {round}");
+            feed_depth(&offsets, core.topics(), &mut Hold::default()).unwrap();
             clock.advance(TOPIC_WAIT - Duration::from_nanos(1));
             assert_eq!(unknown().kind(), Retryable, "round {round}");
             let timed_out = read(Some(RDKafkaErrorCode::OperationTimedOut)).unwrap_err();

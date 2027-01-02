@@ -1375,7 +1375,11 @@ impl<'a, 'de> RecordAccess<'a, 'de> {
     fn visit<V: Visitor<'de>>(mut self, visitor: V) -> Result<V::Value, DatumError> {
         let value = visitor.visit_map(&mut self)?;
         let value_pending = self.pending.is_some();
-        skip_entries(&mut self, value_pending)?;
+        // A derived struct leaves nothing, and the call costs instructions on
+        // every record.
+        if value_pending || !self.fields.as_slice().is_empty() {
+            skip_entries(&mut self, value_pending)?;
+        }
         Ok(value)
     }
 }

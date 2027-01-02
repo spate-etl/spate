@@ -1,130 +1,232 @@
 import Link from '@docusaurus/Link';
-import React, {useState} from 'react';
+import CodeBlock from '@theme/CodeBlock';
+import React from 'react';
 
-import Field from '../components/benchmarks/Field';
-import {isoDate, useRichestGroup, useVendorArm} from '../components/benchmarks/vendorArm';
-import {defaultColumnsFor, specOf} from '../components/Results/columns';
-import {PRIMARY} from '../components/Results/data';
-import {fmt} from '../components/Results/format';
-import {metricsPresent} from '../components/Results/model';
+import {PRIMARY, type Entrant, type Env, type Row} from '../components/Results/data';
 import SiteLayout from '../components/SiteLayout';
+import Bars from '../components/benchmarks/Bars';
+import Calculator from '../components/benchmarks/Calculator';
+import {capital, explanation, gibibytes, gigabytes, pageClaims, rate, testFacts} from '../components/benchmarks/claims';
+import CpuStack from '../components/benchmarks/CpuStack';
+import {useField, type Field} from '../components/benchmarks/field';
+import {headlineLanes, vendorLane} from '../components/benchmarks/headline';
+import Hero from '../components/benchmarks/Hero';
+import ResultsTable from '../components/benchmarks/ResultsTable';
+import Band from '../components/home/Band';
 
 const DESCRIPTION =
-  'A reproducible comparison of streaming ETL systems on one fixed pipeline: Kafka to Avro to ClickHouse, every system on the same hardware under the same delivery guarantee.';
-// The hero lead runs past what a search result shows, so the page
-// description is a shorter one.
-const META_DESCRIPTION =
   'A reproducible comparison of streaming ETL systems on one pipeline, Kafka to Avro to ClickHouse, each on the same hardware under the same delivery guarantee.';
 
-function Headline() {
-  const arm = useVendorArm();
-  if (!arm) return null;
-  const {row, entrant, basePath} = arm;
-  const primary = row.metrics[PRIMARY];
-  const tiles = ['rows_per_s', 'cores_used', 'peak_anon_bytes', 'duplicate_rows'].filter((id) => row.metrics[id]);
-  const label = entrant.variants?.find((v) => v.id === row.variant_id)?.label ?? row.variant_id;
+function PerCore({lanes, entrants, ours, title, speed, memory, notes}: {
+  lanes: Row[];
+  entrants: Entrant[];
+  ours: Row;
+  title: string;
+  speed: string | null;
+  memory: string | null;
+  notes: string[];
+}): React.JSX.Element {
+  const envelope = entrants.find((e) => e.entrant.id === ours.entrant)?.envelope;
+  const why = (about: string) => lanes.flatMap((r) => explanation(r, about) ?? []);
+  const left = why(PRIMARY);
   return (
-    <section className="bench-hero" aria-labelledby="bench-hero-title">
-      <div className="site-container">
-        <span className="bench-eyebrow">
-          {specOf(PRIMARY).label} · {row.approach} arm · ranked
-        </span>
-        <h1 id="bench-hero-title" className="bench-hero__number">
-          <span className="bench-hero__value">{fmt(primary.value, primary.unit)}</span>
-          <span className="bench-hero__unit">rows/s per core</span>
-        </h1>
-        <p className="bench-mono bench-muted bench-hero__prov">
-          {entrant.entrant.name} <span title="Run by the vendor of this benchmark">†</span> · {label} ·{' '}
-          <span className="bench-chip">{row.version ?? row.commit}</span> · {row.env_id} · harness v{row.harness_version} ·
-          corpus {row.dataset_version} · {isoDate(row.ts_ms)} · {row.reps_counted} reps
-          {primary.spread !== null && ` · range ${(primary.spread * 100).toFixed(1)}%`}
-        </p>
-        <p className="site-lead bench-hero__lead">{DESCRIPTION}</p>
-        <div className="bench-ctas">
-          <Link className="site-btn site-btn--ghost" to={`${basePath}contract/rules`}>
-            The fairness contract
-          </Link>
-          <Link className="site-btn site-btn--ghost" to={`${basePath}reproduce`}>
-            Reproducing this
-          </Link>
-        </div>
-        <div className="bench-proof__tiles bench-hero__tiles">
-          {tiles.map((id) => {
-            const m = row.metrics[id];
-            return (
-              <div key={id} className="bench-proof__tile">
-                <span className="bench-proof__value">{fmt(m.value, m.unit)}</span>
-                <span className="bench-proof__label">
-                  {specOf(id).label}
-                  {m.spread !== null && m.n > 1 ? ` · ±${(m.spread * 50).toFixed(1)}%` : ' · no spread'}
-                </span>
-              </div>
-            );
-          })}
-        </div>
-        <p className="bench-hero__coi">
-          <span aria-hidden="true">†</span> Spate is run by the author of this benchmark. Every row of that system
-          carries the dagger, and no published number is reported by the system that produced it: throughput is a
-          count against the warehouse, CPU and memory are cgroup counters read by a sidecar.
-        </p>
+    <Band
+      id="per-core"
+      title={title}
+      lead={<p>This is the main result of the test: rows written a second, divided by the cores in use. Higher is better.</p>}>
+      <Bars lanes={lanes} entrants={entrants} of={(r) => r.metrics[PRIMARY].value} format={rate} versions />
+      <p className="home-note">{[...left, ...(left.length ? ['The next section counts it.'] : []), ...notes].join(' ')}</p>
+      <div className="bench-panels">
+        {speed && (
+          <div>
+            <h3>{speed}</h3>
+            <p>Rows written a second. Higher is better.</p>
+            <Bars lanes={lanes} entrants={entrants} of={(r) => r.metrics.rows_per_s?.value} format={rate} compact />
+            <p>This is the whole system at full speed. Each one had {envelope?.cpus} cores to move the data.</p>
+          </div>
+        )}
+        {memory && (
+          <div>
+            <h3>{memory}</h3>
+            <p>Peak memory, in GB. Lower is better.</p>
+            <Bars
+              lanes={lanes}
+              entrants={entrants}
+              of={(r) => r.metrics.peak_anon_bytes?.value}
+              format={gigabytes}
+              compact
+            />
+            <p>
+              Each system could use {gibibytes(envelope?.memory)} to move the data. This is what it used, and it might run with less.{' '}
+              {why('peak_anon_bytes').join(' ')}
+            </p>
+          </div>
+        )}
       </div>
-    </section>
+    </Band>
   );
 }
 
-function TheField() {
-  const {rows, entrants, basePath, attempts} = useRichestGroup();
-  const [metric, setMetric] = useState(PRIMARY);
-  if (!rows.length) return null;
-  const choices = defaultColumnsFor(metricsPresent(rows));
-  const byId = new Map(entrants.map((e) => [e.entrant.id, e]));
+function Fact({title, children}: {title: string; children: React.ReactNode}): React.JSX.Element {
   return (
-    <section className="bench-field" aria-labelledby="field-title">
-      <div className="site-container">
-        <div className="bench-field__head">
-          <h2 id="field-title" className="bench-h2 bench-h2--small">
-            The field
+    <li>
+      <h3>{title}</h3>
+      <p>{children}</p>
+    </li>
+  );
+}
+
+function Rules({lanes, entrants, env, eventsPerMessage, basePath, repoUrl}: Omit<Field, 'rows' | 'attempts' | 'environments'> & {
+  lanes: Row[];
+  env: Env | undefined;
+}): React.JSX.Element {
+  const tested = entrants.filter((e) => lanes.some((r) => r.entrant === e.entrant.id));
+  const envelope = tested[0]?.envelope;
+  const broker = env?.infra?.broker;
+  const facts = testFacts(lanes, entrants, eventsPerMessage);
+  return (
+    <Band
+      id="rules"
+      ground="dark"
+      title="Every system got the same test"
+      lead={
+        <>
+          <p>
+            Each one had {envelope?.cpus} cores and {gibibytes(envelope?.memory)} to move the data. Kafka’s protocol was served by{' '}
+            {capital(broker?.kind ?? 'the broker')} on {broker?.cpus} cores, and ClickHouse had {env?.infra?.clickhouse?.cpus}.{' '}
+            {facts.extra.join(' ')}
+          </p>
+          <p>
+            <Link to={`${basePath}contract/rules`}>Read the full rules</Link>
+          </p>
+        </>
+      }>
+      <ul className="bench-facts bench-facts--three">
+        {facts.work && <Fact title="The same work">{facts.work}</Fact>}
+        {facts.guarantee && <Fact title="The same guarantee">{facts.guarantee}</Fact>}
+        <Fact title="Measured from outside">
+          ClickHouse counts the rows. A separate container reads CPU and memory. No system reports its own result.
+        </Fact>
+        <Fact title="Checked for lost rows">
+          A run counts only if no row is lost and the checksum matches. {facts.duplicates}
+        </Fact>
+        <Fact title={facts.runs}>
+          The systems take turns, and each figure is the median of a system’s runs.
+        </Fact>
+        <Fact title="Run by Spate’s author">
+          Every setup is public.{' '}
+          {facts.reviewed}{' '}
+          <Link to={`${repoUrl}/blob/main/CONTRIBUTING.md`}>Suggest a better one</Link>
+        </Fact>
+      </ul>
+    </Band>
+  );
+}
+
+function Limits(): React.JSX.Element {
+  return (
+    <Band id="limits" title="What the test leaves out">
+      <ul className="bench-facts">
+        <Fact title="One workload">Spate’s author chose it. Your data and your transform will give other numbers.</Fact>
+        <Fact title="The smallest memory">
+          Each system had a high memory limit. The test does not show how little memory it can run with.
+        </Fact>
+        <Fact title="Windows and state">
+          The transform handles one record at a time. Spate has no time windows or built-in state for each key.
+        </Fact>
+        <Fact title="More than one machine">
+          Each system ran on a single machine, so the test does not show how it scales out.
+        </Fact>
+      </ul>
+    </Band>
+  );
+}
+
+function RunIt({env, basePath, repoUrl}: {env: string; basePath: string; repoUrl: string}): React.JSX.Element {
+  const plan = `git clone ${repoUrl}
+cd benchmark
+cargo run -p spate-benchmark-harness --bin bench -- \\
+  run '*' --dry-run --env ${env}`;
+  return (
+    <section id="run" className="home-band home-band--dark" data-theme="dark" aria-labelledby="run-title">
+      <div className="home-frame home-first bench-run">
+        <div>
+          <h2 id="run-title" className="home-h2">
+            Run your first pipeline
           </h2>
-          <div role="radiogroup" aria-label="Metric" className="bench-tabs">
-            {choices.map((id) => (
-              <button
-                key={id}
-                type="button"
-                role="radio"
-                aria-checked={metric === id}
-                className={metric === id ? 'bench-tab bench-tab--on' : 'bench-tab'}
-                onClick={() => setMetric(id)}>
-                {specOf(id).label}
-              </button>
-            ))}
-          </div>
+          <p>The quickstart runs a whole pipeline in memory. You need Rust and no broker.</p>
+          <Link className="site-btn site-btn--primary" to="/docs/user/getting-started/quickstart">
+            Run the quickstart
+          </Link>
         </div>
-        <div className="bench-panel">
-          <Field rows={rows} entrants={entrants} metric={metric} basePath={basePath} />
-          {attempts.length > 0 && (
-            <p className="field__legend">
-              Attempted in the newest sitting and produced no number:{' '}
-              {attempts
-                .map((a) => `${byId.get(a.entrant)?.entrant.name ?? a.entrant} (${a.variant_id}, ${a.status})`)
-                .join('; ')}
-              .
-            </p>
-          )}
+        <div className="home-first__code bench-run__code">
+          <p>Or repeat the benchmark. This prints the plan and runs nothing.</p>
+          <CodeBlock language="sh">{plan}</CodeBlock>
+          <p>
+            <Link to={`${basePath}reproduce`}>What a full run needs</Link>
+          </p>
         </div>
-        <p className="site-lead bench-field__more">
-          Each system name opens its profile: every arm it declared, the configuration behind each number, and
-          the deviations it declared.
-        </p>
       </div>
     </section>
   );
 }
 
 export default function BenchmarksPage(): React.JSX.Element {
+  const field = useField();
+  const {rows, attempts, entrants, environments, basePath, repoUrl} = field;
+  const claims = pageClaims(rows, attempts, entrants);
+  // Every chart has the order of the first, the fastest system first, so a system keeps its place.
+  const lanes = headlineLanes(rows, entrants).sort(
+    (a, b) => (b.metrics.rows_per_s?.value ?? 0) - (a.metrics.rows_per_s?.value ?? 0),
+  );
+  const ours = vendorLane(lanes, entrants);
+  const env = environments.find((e) => e.id === rows[0]?.env_id);
   return (
-    <SiteLayout title="Benchmarks" description={META_DESCRIPTION} className="benchmarks-page">
-      <Headline />
-      <TheField />
+    <SiteLayout title="Benchmarks" description={DESCRIPTION} className="home benchmarks-page">
+      <Hero lanes={lanes} entrants={entrants} env={env} claims={claims} />
+      <Calculator lanes={lanes} entrants={entrants} notes={claims.limited} />
+      {ours && claims.perCore && (
+        <PerCore
+          lanes={lanes}
+          entrants={entrants}
+          ours={ours}
+          title={claims.perCore}
+          speed={claims.speed}
+          memory={claims.memory}
+          notes={claims.limited}
+        />
+      )}
+      {claims.totalCpu && (
+        <Band
+          id="database"
+          ground="raised"
+          title={claims.totalCpu}
+          lead={
+            <>
+              <p>A pipeline can push its work onto the destination. This adds the CPU that ClickHouse spent on the inserts.</p>
+              <p>Core-minutes for each billion rows. Lower is better.</p>
+            </>
+          }>
+          <CpuStack lanes={lanes} entrants={entrants} />
+          <p className="home-note">
+            Solid is the pipeline and striped is ClickHouse. {claims.databaseCpu} Background merges are not counted.{' '}
+            {claims.limited.join(' ')}
+          </p>
+        </Band>
+      )}
+      {rows.length > 0 && (
+        <Band
+          id="results"
+          title="All the results"
+          lead={
+            <p>Every setup in the test, in order of rows a second per core. The charts above use each system’s default setup.</p>
+          }>
+          <ResultsTable rows={rows} entrants={entrants} basePath={basePath} />
+        </Band>
+      )}
+      {lanes.length > 0 && <Rules {...field} lanes={lanes} env={env} />}
+      <Limits />
+      {env && <RunIt env={env.id} basePath={basePath} repoUrl={repoUrl} />}
     </SiteLayout>
   );
 }

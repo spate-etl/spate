@@ -25,9 +25,6 @@
 //
 // This module imports nothing, so `node --test` can load it directly.
 
-/** Units whose magnitude suffix is printed in the cell rather than the header. */
-const INLINE_UNITS = new Set(['us']);
-
 /**
  * Format one measurement.
  *
@@ -77,19 +74,6 @@ export function fmt(v: number, unit: string): string {
 }
 
 /**
- * The unit as it belongs in a column header.
- *
- * Empty for units the cell prints for itself. A header reading "µs" over a
- * column of `174 ms` would be worse than no header at all.
- */
-export function unitLabel(unit: string): string {
-  if (INLINE_UNITS.has(unit)) return '';
-  if (unit === 'records/s') return 'rows/s';
-  if (unit === 'bytes') return 'bytes';
-  return unit;
-}
-
-/**
  * What the sub-line under a figure says about its repetitions.
  *
  * Reporting "range not defined at zero" whenever the median is zero is accurate
@@ -114,52 +98,3 @@ export function fmtReps(m: {
   return `range ${(m.spread * 100).toFixed(1)}%`;
 }
 
-/**
- * An arm's label with the facts the row states elsewhere taken out of it.
- *
- * A descriptor may repeat the released version in an arm's label —
- * "Flink 2.2.1 · RowBinary" — because a descriptor cannot know where its arms
- * will be drawn, and on a row whose meta line already carries the measured
- * version that part of the label is the same fact spelled a second time.
- * `armLabel` already makes this argument for the system name; this is the rest
- * of it.
- *
- * The removal is matched against what the ROW actually carries rather than
- * against a pattern, so a label cannot be mangled by coincidence: the version
- * is dropped only when it is byte-identical to the one read out of the image
- * that produced the number — and it is that measured one the meta line prints,
- * not the descriptor's claim about itself.
- *
- * Falls back to the untouched label if stripping would leave nothing.
- */
-export function displayLabel(
-  label: string,
-  row: {version: string | null},
-): string {
-  let out = label;
-  if (row.version) {
-    const v = row.version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    // Only as a whole token, so "2.2.1" never eats part of a longer number.
-    out = out.replace(new RegExp(`(^|[\\s·:—-])${v}(?=$|[\\s·:—-])`, 'g'), '$1');
-  }
-  out = out.replace(/^[\s·:—-]+|[\s·:—-]+$/g, '').replace(/[\s·]*·[\s·]*/g, ' · ').trim();
-  return out || label;
-}
-
-/**
- * The footer's count of arms drawn without a rank ordinal.
- *
- * Shared between the build and the enhancer rather than written twice, because
- * the enhancer has to rewrite it: the server counts every unranked arm in the
- * group, and the reader then hides some of them with the Show control. A count
- * the filter has invalidated is the same defect as a stale axis tick — a printed
- * number that describes a page the reader is no longer looking at — and that one
- * is already rewritten unconditionally for exactly this reason.
- *
- * Returns the empty string at zero, so the caller renders nothing rather than
- * "0 arms are shown without one".
- */
-export function unrankedNote(n: number): string {
-  if (n <= 0) return '';
-  return `${n} arm${n === 1 ? ' is' : 's are'} shown without one. `;
-}

@@ -9,6 +9,7 @@ import {
   iso,
   isRanked,
   laneRank,
+  limitedBy,
   unrankedBecause,
   variantOf,
   type Data,
@@ -86,9 +87,7 @@ export default function SystemPage({profile}: Props): React.JSX.Element {
     .map((g) => {
       const all = (data.rows as Row[]).filter((r) => r.group === g.key);
       const {order, ranked} = laneRank(all, byId);
-      // `order` is the same ordering the results table uses, so this system's
-      // arms appear here in the order a reader just saw them in — ranked first,
-      // by the primary metric. Filtering `data.rows` directly would list them by
+      // `order` is the ordering of the results table. Filtering `data.rows` directly would list them by
       // timestamp, which puts an unranked arm above a ranked one for no reason
       // a reader could see.
       const mine = order.filter((r) => r.entrant === id) as Row[];
@@ -257,6 +256,7 @@ export default function SystemPage({profile}: Props): React.JSX.Element {
                   <tbody>
                     {c.mine.map((r) => {
                       const why = unrankedBecause(r);
+                      const limit = limitedBy(r);
                       return (
                         <tr key={r.key}>
                           <th scope="row">
@@ -264,6 +264,7 @@ export default function SystemPage({profile}: Props): React.JSX.Element {
                             {why && (
                               <span className="bench-note"> · shown, not ranked: {why}</span>
                             )}
+                            {limit && <span className="bench-note"> · {limit} slowed this run</span>}
                           </th>
                           <td>
                             {isRanked(r) ? (
@@ -376,8 +377,7 @@ export default function SystemPage({profile}: Props): React.JSX.Element {
           return (
             <p className="bench-note">
               This system also reports {measured.map((m) => specOf(m.id).label).join(', ')}.
-              Those figures are on each arm&rsquo;s own disclosure in{' '}
-              <Link to={baseUrl}>the results table</Link>.
+              Those figures are in <a href={`${repo}/tree/main/results`}>the published records</a>.
             </p>
           );
         })()}

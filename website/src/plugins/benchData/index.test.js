@@ -366,3 +366,27 @@ test('routes and links live under the configured base path', async () => {
   assert.ok(routes.length > 0, 'one route per entrant');
   for (const r of routes) assert.match(r, /^\/benchmarks\/systems\/[^/]+$/);
 });
+
+test('a reason is dropped when the result it was written about has changed', () => {
+  const {explanationsFor} = require('./index.js').__testonly;
+  const about = (x) => ({
+    explanations: [{about: 'infra_bound', variant: 'native', version: '1.0', knobs: {max_rows: 10}, text: 'Small inserts.', ...x}],
+  });
+  const rec = {sut: {variant_id: 'native', version: '1.0'}, variant: {max_rows: 10, threads: 4}};
+  assert.deepEqual(explanationsFor(about({}), rec, 'infra_bound'), [{about: 'infra_bound', text: 'Small inserts.'}]);
+  for (const differs of [{variant: 'rowbinary'}, {version: '1.1'}, {knobs: {max_rows: 20}}, {knobs: {max_rows: 10, other: 1}}]) {
+    assert.deepEqual(explanationsFor(about(differs), rec, 'infra_bound'), [], JSON.stringify(differs));
+  }
+  // Nothing limited this run, so only a reason for another figure holds.
+  assert.deepEqual(explanationsFor(about({}), rec, 'ok'), []);
+  assert.equal(explanationsFor(about({about: 'peak_anon_bytes'}), rec, 'ok').length, 1);
+  assert.deepEqual(explanationsFor(undefined, rec, 'ok'), []);
+});
+
+test('the landed rows are the count that the harness divided by', () => {
+  const {landedRows} = require('./index.js').__testonly;
+  // A landing table makes ClickHouse write more rows than the system landed.
+  const metrics = {ch_cpu_us: {value: 2940}, ch_cpu_us_per_row: {value: 0.3}, ch_written_rows: {value: 9990}};
+  assert.equal(landedRows(metrics), 9800);
+  assert.equal(landedRows({ch_written_rows: {value: 9990}}), null);
+});

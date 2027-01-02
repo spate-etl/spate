@@ -116,9 +116,9 @@ mod registry_stub;
 use decode_rig::{
     BatchRig, Rig, batch_datum_rig, batch_value_rig, confluent_cached_rig, confluent_poisoned_rig,
     confluent_unknown_rig, decode_batch, decode_once, decode_once_err, evolution_rig,
-    flat_datum_rig, flat_serde_rig, flat_value_malformed_rig, flat_value_rig, long_text_rig,
-    map_heavy_rig, nested_optional_rig, recursive_rig, shapes_rig, stale_fingerprint_rig,
-    truncated_datum_rig, truncated_serde_rig,
+    flat_datum_rig, flat_serde_rig, flat_value_malformed_rig, flat_value_rig, large_map_rig,
+    long_text_rig, map_heavy_rig, nested_maps_rig, nested_optional_rig, recursive_rig, shapes_rig,
+    stale_fingerprint_rig, truncated_datum_rig, truncated_serde_rig,
 };
 
 // Each case returns its rig rather than dropping it: a value moved into the
@@ -208,9 +208,19 @@ fn decode_shapes(
 
 #[library_benchmark]
 #[bench::map_heavy(map_heavy_rig())]
+#[bench::large_map(large_map_rig())]
 fn decode_map_heavy(
     mut rig: BatchRig<AvroDatumDeserializer<Owned<corpora::MapHeavy>>>,
 ) -> BatchRig<AvroDatumDeserializer<Owned<corpora::MapHeavy>>> {
+    decode_batch(&mut rig);
+    rig
+}
+
+#[library_benchmark]
+#[bench::nested_maps(nested_maps_rig())]
+fn decode_nested_maps(
+    mut rig: BatchRig<AvroDatumDeserializer<Owned<corpora::NestedMaps>>>,
+) -> BatchRig<AvroDatumDeserializer<Owned<corpora::NestedMaps>>> {
     decode_batch(&mut rig);
     rig
 }
@@ -276,7 +286,7 @@ library_benchmark_group!(name = evolution; benchmarks = decode_resolved, decode_
 
 library_benchmark_group!(
     name = shapes;
-    benchmarks = decode_shapes, decode_map_heavy, decode_recursive, decode_long_text
+    benchmarks = decode_shapes, decode_map_heavy, decode_nested_maps, decode_recursive, decode_long_text
 );
 
 #[library_benchmark]

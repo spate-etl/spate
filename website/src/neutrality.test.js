@@ -121,7 +121,7 @@ test('the vendor disclosure is driven by a descriptor field that some entrant se
   assert.equal(own.length, 1, 'exactly one entrant is run by the vendor of this benchmark');
 
   const component = fs.readFileSync(
-    path.join(SITE, 'src/components/benchmarks/Field.tsx'),
+    path.join(SITE, 'src/components/benchmarks/headline.ts'),
     'utf8',
   );
   assert.match(

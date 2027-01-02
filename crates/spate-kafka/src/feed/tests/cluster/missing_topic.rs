@@ -16,6 +16,17 @@ fn stopped_by(core: &Core) -> Option<String> {
     core.lock().signal.latched().map(|e| e.reason().to_owned())
 }
 
+/// Assert that `lines` report the unknown topic once, with an error that does
+/// not say the feed failed.
+fn assert_asks_again(lines: &[String]) {
+    let asks: Vec<_> = lines
+        .iter()
+        .filter(|line| line.contains("does not know one of the feed's topics"))
+        .collect();
+    assert_eq!(asks.len(), 1, "{lines:?}");
+    assert!(asks[0].contains("feed error (Retryable)"), "{asks:?}");
+}
+
 /// Pins that a follower whose first offset lookup a broker refuses as an
 /// unknown topic reads the attempt topic from its start, and reports the
 /// answer. Regression for #3219.
@@ -49,12 +60,15 @@ fn a_follower_refused_its_first_lookup_reads_from_the_start() {
     cluster.request_errors(RDKafkaApiKey::ListOffsets, &[UNKNOWN]);
     let mut follower = Follower::new(&config, Arc::clone(&core)).unwrap();
     let ledger = follower.ledger();
-    wait_until(HANG, "the follower has read every record", || {
-        follower.step();
-        counts
-            .iter()
-            .all(|&(identity, attempts)| lock(&ledger).count(identity) == attempts)
+    let lines = spate_test::capture_logs(tracing::Level::WARN, || {
+        wait_until(HANG, "the follower has read every record", || {
+            follower.step();
+            counts
+                .iter()
+                .all(|&(identity, attempts)| lock(&ledger).count(identity) == attempts)
+        });
     });
+    assert_asks_again(&lines);
     assert!(core.lock().missing.is_some(), "the answer was not reported");
     assert_eq!(stopped_by(&core), None);
 }
@@ -70,9 +84,14 @@ fn a_member_refused_its_first_lookup_reads_on_unless_denied() {
         let group = spate_test::unique_name("member-unknown");
         cluster.request_errors(RDKafkaApiKey::ListOffsets, &[answer]);
         let (_config, core, _producer, mut d) = parts_for(&cluster.bootstrap_servers(), &group);
-        drive(&mut d, "the unit is read or the feed stops", |d| {
-            d.core.latched() || !d.core.lock().gating.is_empty()
+        let lines = spate_test::capture_logs(tracing::Level::WARN, || {
+            drive(&mut d, "the unit is read or the feed stops", |d| {
+                d.core.latched() || !d.core.lock().gating.is_empty()
+            });
         });
+        if !stops {
+            assert_asks_again(&lines);
+        }
         let stopped = stopped_by(&core);
         assert_eq!(stopped.is_some(), stops, "{answer:?}: {stopped:?}");
         assert_eq!(core.lock().missing.is_some(), !stops, "{answer:?}");

@@ -1375,22 +1375,29 @@ struct BlockSeqAccess<'a, 'de> {
 }
 
 impl<'a, 'de> BlockSeqAccess<'a, 'de> {
+    /// Reads the first block header, so [`size_hint`](de::SeqAccess::size_hint)
+    /// carries that block's count and a `Vec` is allocated once. A `Vec` that
+    /// grows calls `realloc`, and glibc before 2.42 can keep a thread growing
+    /// its blocks in another thread's arena, under that arena's lock.
     fn new(
         cur: &'a mut Cursor<'de>,
         item: &'a Schema,
         names: &'a Names,
         enclosing: Option<&'a str>,
         depth: u16,
-    ) -> Self {
-        BlockSeqAccess {
+    ) -> Result<Self, DatumError> {
+        let mut done = false;
+        let mut remaining = 0;
+        Self::refill(cur, &mut done, &mut remaining)?;
+        Ok(BlockSeqAccess {
             cur,
             item,
             names,
             enclosing,
             depth,
-            remaining: 0,
-            done: false,
-        }
+            remaining,
+            done,
+        })
     }
 
     /// An exhausted sequence: the union-null-into-seq case.
@@ -1473,9 +1480,7 @@ impl<'a, 'de> BlockMapAccess<'a, 'de> {
     /// Reads the first block header, so [`size_hint`](de::MapAccess::size_hint)
     /// carries that block's count before the visitor builds its table. A table
     /// grows by rehashing every entry, so one reservation pays for the header
-    /// read. [`BlockSeqAccess`] leaves its header to the first element on
-    /// purpose: a `Vec` grows through `realloc`, which an allocator that
-    /// extends in place serves for almost nothing.
+    /// read.
     fn new(
         cur: &'a mut Cursor<'de>,
         value: &'a Schema,
@@ -1697,7 +1702,7 @@ impl<'de> de::Deserializer<'de> for DatumDeserializer<'_, 'de> {
                     self.names,
                     enclosing,
                     depth,
-                ))
+                )?)
             }
             Schema::Map(m) => {
                 let depth = self.deeper()?;
@@ -1884,7 +1889,7 @@ impl<'de> de::Deserializer<'de> for DatumDeserializer<'_, 'de> {
                     self.names,
                     enclosing,
                     depth,
-                ))
+                )?)
             }
             Schema::Union(u) => {
                 let (_, branch) = Self::union_branch(self.cur, u)?;
@@ -2148,6 +2153,71 @@ mod tests {
     }
 
     const LONG_ARRAY: &str = r#"{"type":"array","items":"long"}"#;
+
+    /// The size hint an array gives a visitor that reads no element.
+    #[derive(Debug, PartialEq)]
+    struct ArrayHint(Option<usize>);
+
+    impl<'de> Deserialize<'de> for ArrayHint {
+        fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            struct V;
+            impl<'de> de::Visitor<'de> for V {
+                type Value = ArrayHint;
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("an array this visitor never reads")
+                }
+                fn visit_seq<A: de::SeqAccess<'de>>(self, seq: A) -> Result<ArrayHint, A::Error> {
+                    Ok(ArrayHint(seq.size_hint()))
+                }
+            }
+            d.deserialize_seq(V)
+        }
+    }
+
+    /// An array's size hint is its first block's count before any element is
+    /// read, so a `Vec` is allocated once.
+    #[test]
+    fn an_array_hints_its_first_block_before_an_element_is_read() {
+        let mut plain = zig(3);
+        plain.extend([2, 4, 6, 0]);
+        assert_eq!(
+            decode::<ArrayHint>(&schema(LONG_ARRAY), &plain).unwrap(),
+            ArrayHint(Some(3))
+        );
+        let mut sized = zig(-3);
+        sized.extend(zig(3));
+        sized.extend([2, 4, 6, 0]);
+        assert_eq!(
+            decode::<ArrayHint>(&schema(LONG_ARRAY), &sized).unwrap(),
+            ArrayHint(Some(3))
+        );
+        assert_eq!(
+            decode::<ArrayHint>(&schema(LONG_ARRAY), &zig(0)).unwrap(),
+            ArrayHint(Some(0))
+        );
+    }
+
+    /// A count above the bytes left hints only those bytes, which bounds what
+    /// a hostile count can reserve.
+    #[test]
+    fn an_array_hint_is_capped_by_the_bytes_left() {
+        let mut datum = zig(1000);
+        datum.extend([2, 4, 6]);
+        assert_eq!(
+            decode::<ArrayHint>(&schema(LONG_ARRAY), &datum).unwrap(),
+            ArrayHint(Some(3))
+        );
+    }
+
+    /// As `non_consuming_map_visitor_still_validates_the_header`, for an array.
+    #[test]
+    fn non_consuming_array_visitor_still_validates_the_header() {
+        let err = decode::<ArrayHint>(&schema(LONG_ARRAY), &[]).unwrap_err();
+        assert!(err.0.contains("truncated"), "{err}");
+
+        let err = decode::<ArrayHint>(&schema(LONG_ARRAY), &zig(1_000_000)).unwrap_err();
+        assert!(err.0.contains("item budget"), "{err}");
+    }
 
     #[test]
     fn multi_block_array_concatenates() {

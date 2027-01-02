@@ -171,7 +171,7 @@ pub struct SensorBatch<'a> {
     pub batch_ts_ms: i64,
     /// When it was sent, in microseconds since the Unix epoch.
     pub send_ts_us: i64,
-    /// Its events. Decoding grows this `Vec` one event at a time.
+    /// Its events.
     #[serde(borrow)]
     pub events: Vec<Event<'a>>,
 }

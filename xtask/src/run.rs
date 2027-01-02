@@ -259,19 +259,22 @@ pub(crate) struct Bounded {
     pub(crate) stopped: bool,
 }
 
-/// How long a child sent SIGINT at its budget has to exit before it is sent
+/// How long a child sent SIGTERM at its budget has to exit before it is sent
 /// SIGKILL.
 const GRACE: Duration = Duration::from_secs(60);
 
-/// Runs one step with both streams inherited, and sends the child SIGINT when
+/// Runs one step with both streams inherited, and sends the child SIGTERM when
 /// `budget` runs out, then SIGKILL if it is still running [`GRACE`] later.
 /// Blocks until the child has exited either way.
+///
+/// SIGINT would not stop every child: a non-interactive shell's `&` starts its
+/// command with SIGINT ignored, and children inherit that.
 pub(crate) fn complete_within(
     root: &Path,
     step: &Step<'_>,
     budget: Duration,
 ) -> Result<Bounded, Error> {
-    stop_within(root, step, budget, "INT", GRACE)
+    stop_within(root, step, budget, "TERM", GRACE)
 }
 
 /// [`complete_within`] with the first signal and the grace before SIGKILL as
@@ -574,7 +577,7 @@ mod tests {
         assert_eq!(done.stderr, "");
     }
 
-    /// A child still running when its budget runs out is sent SIGINT and
+    /// A child still running when its budget runs out is sent SIGTERM and
     /// reported as stopped, with the status that signal left.
     #[cfg(unix)]
     #[test]
@@ -583,11 +586,11 @@ mod tests {
         let step = Step::new("sleep", ["1000"]);
         let got = complete_within(&root, &step, Duration::ZERO).unwrap();
         assert!(got.stopped);
-        assert_eq!(got.completed.code, 128 + 2);
+        assert_eq!(got.completed.code, 128 + 15);
     }
 
     /// A child that outlives the first signal by its grace is sent SIGKILL, so
-    /// the wait ends. SIGCONT stands in for a SIGINT the child ignores.
+    /// the wait ends. SIGCONT stands in for a first signal the child ignores.
     #[cfg(unix)]
     #[test]
     fn a_child_that_survives_the_first_signal_is_killed() {

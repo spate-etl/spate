@@ -186,10 +186,13 @@ export function pageClaims(rows: Row[], attempts: Attempt[], entrants: Entrant[]
   const us = name(ours);
   const on = (m: keyof typeof MEASURES) => standing(ours, lanes, MEASURES[m]);
   const names = (rs: Row[]) => list(rs.map(name));
-  const finished = run(ours);
-  if (finished) claims.title = `${(finished.rows / 1e9).toFixed(2)} billion rows in ${durationInWords(finished.seconds)}`;
-
   const [speed, cpu, memory, totalCpu, databaseCpu] = [on('speed'), on('cpu'), on('memory'), on('totalCpu'), on('databaseCpu')];
+  // A heading without a name reads as the best result of the test, so it has one unless the system leads.
+  const finished = run(ours);
+  if (finished) {
+    const wrote = `${(finished.rows / 1e9).toFixed(2)} billion rows in ${durationInWords(finished.seconds)}`;
+    claims.title = speed?.kind === 'leads' ? wrote : `${us} wrote ${wrote}`;
+  }
   if (speed?.kind === 'leads') claims.summary.push(`${us} finished first.`);
   const fraction = memory?.kind === 'leads' ? fractionInWords(memory.times) : null;
   const used = [
@@ -199,7 +202,7 @@ export function pageClaims(rows: Row[], attempts: Attempt[], entrants: Entrant[]
   if (used.length) claims.summary.push(`${claims.summary.length ? 'It' : us} used ${used.join(', and ')}.`);
 
   const perCore = MEASURES.perCore.of(ours);
-  if (perCore) claims.perCore = `Each core moves ${rate(perCore.value)} rows a second`;
+  if (perCore) claims.perCore = `Each ${on('perCore')?.kind === 'leads' ? '' : `${us} `}core moves ${rate(perCore.value)} rows a second`;
 
   if (speed?.kind === 'leads') {
     const times = timesInWords(speed.times);

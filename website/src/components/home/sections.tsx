@@ -13,7 +13,7 @@ import {specOf} from '../Results/columns';
 import {laneRank, PRIMARY, type Row} from '../Results/data';
 import {fmt} from '../Results/format';
 import Bars from '../benchmarks/Bars';
-import {limitNotes, measuredOn} from '../benchmarks/claims';
+import {limitNotes, measuredOn, pageClaims} from '../benchmarks/claims';
 import type {Field} from '../benchmarks/field';
 import {headlineLanes, vendorLane} from '../benchmarks/headline';
 import {RecordedRun} from '../charts/RecordedRun';
@@ -233,7 +233,7 @@ export function Failures(): React.JSX.Element {
 }
 
 /** The headline configuration of each system in the benchmark's largest group. Without one of Spate's there is no section. */
-export function Speed({rows, entrants, environments, basePath}: Field): React.JSX.Element | null {
+export function Speed({rows, attempts, entrants, environments, basePath}: Field): React.JSX.Element | null {
   const lanes = headlineLanes(rows, entrants);
   const ours = vendorLane(lanes, entrants);
   if (!ours) return null;
@@ -244,7 +244,7 @@ export function Speed({rows, entrants, environments, basePath}: Field): React.JS
   return (
     <Band
       id="speed"
-      title={`Each core moves ${fmt(of(ours).value, of(ours).unit)} rows a second`}
+      title={pageClaims(rows, attempts, entrants).perCore}
       lead={
         <>
           <p>Built for a production workload at tens of millions of events a second.</p>

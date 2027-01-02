@@ -104,6 +104,8 @@ test('a system that leads everywhere says so', () => {
 test('when another system leads, every claim names it and the summary is empty', () => {
   const c = claimsOf([row('Alpha', figures(5e6, 2, 0.9, 9e9), {landed_rows: 3e9}), beta, row('Gamma', figures(3e7, 0.5, 0.4, 1e9))]);
   assert.deepEqual(c.summary, []);
+  assert.equal(c.title, 'Alpha wrote 3.00 billion rows in 10 minutes');
+  assert.equal(c.perCore, 'Each Alpha core moves 500k rows a second');
   assert.equal(c.speed, 'Gamma is the fastest');
   assert.equal(c.memory, 'Gamma uses the least memory');
   assert.equal(c.totalCpu, 'Count ClickHouse too, and Gamma uses the least CPU');
